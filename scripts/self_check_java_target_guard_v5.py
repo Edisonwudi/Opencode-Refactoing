@@ -17,10 +17,12 @@ sys.path.insert(0, str(ROOT / "runtime" / "python"))
 
 from smell_core import checkpoint_adapters  # noqa: E402
 from smell_core.checkpoint_adapters import CHECKPOINT_SMELLS, detector_profile_for  # noqa: E402
+from smell_core.checkpoint_contract import evaluate_checkpoint_contract  # noqa: E402
 from smell_core.checkpoints import _require_current_checkpoint_versions  # noqa: E402
 from smell_core.config import ResolvedRunConfig  # noqa: E402
 from smell_core.guard_scope import GuardVerificationScope  # noqa: E402
 from smell_core.java.target_guard import (  # noqa: E402
+    _normalize,
     capture_java_target_guard,
     evaluate_java_target_guard,
 )
@@ -108,9 +110,61 @@ def _profile_matrix() -> None:
         assert profile["smell_discovery"] == "forbidden", profile
         if smell == "data_clumps":
             assert profile["minimum_group_size"] == 3, profile
-            assert profile["active_parse_file_limit"] == 1, profile
+            assert profile["relocation_check"] == (
+                "exact-group-in-controller-explicit-source-scope-v1"
+            ), profile
+            assert "active_parse_file_limit" not in profile, profile
             assert "scope_file_limit" not in profile, profile
             assert "scope_byte_limit" not in profile, profile
+
+
+def _candidate_guard_failure_is_unresolved() -> None:
+    normalized = _normalize(
+        "long_method",
+        {
+            "ok": False,
+            "guard_rule_id": "java-target-guard/long_method/v5",
+            "target_match_count": 1,
+            "target_smell_present": False,
+            "target_missing": False,
+            "objectives": {},
+            "entity_identity": {},
+            "witness": {
+                "predicate_id": "java-target-guard/long_method/v5",
+                "selection": "ERROR",
+                "error": "TARGET_METRIC_UNAVAILABLE",
+            },
+            "guard_violations": [],
+        },
+    )
+    closure = normalized["semantic_closure"]
+    assert closure["status"] == "unavailable", closure
+    assert closure["violations"] == [], closure
+    assert normalized["guard_violations"] == [], normalized
+    assert normalized["guard_evaluation"]["status"] == "unresolved", normalized
+    assert normalized["guard_evaluation"]["reasons"] == [
+        "TARGET_METRIC_UNAVAILABLE"
+    ], normalized
+    evaluated = evaluate_checkpoint_contract(
+        {
+            "ok": True,
+            "target_match_count": 1,
+            "target_smell_present": True,
+            "objectives": {"ast_ncss": 147},
+            "semantic_closure": {
+                "contract_id": closure["contract_id"],
+                "status": "passed",
+                "violations": [],
+            },
+        },
+        normalized,
+        has_production_diff=True,
+        smell="long_method",
+    )
+    assert evaluated.reason == "CURRENT_DETECTOR_UNAVAILABLE", evaluated
+    assert evaluated.semantic_contract_delta["contract_failure"] == (
+        "GUARD_CONTRACT_UNAVAILABLE"
+    ), evaluated
 
 
 def _feature_envy_dispatch() -> None:
@@ -181,6 +235,14 @@ class Subject extends MissingBase {
         assert evaluated["ok"] is True, evaluated
         assert evaluated["target_smell_present"] is False, evaluated
         assert not evaluated["guard_violations"], evaluated
+        resolved_delta = evaluate_checkpoint_contract(
+            captured,
+            evaluated,
+            has_production_diff=True,
+            smell="feature_envy",
+            changed_production_source_files=("Fixture.java",),
+        )
+        assert resolved_delta.reason == "METRIC_PROGRESS", resolved_delta
 
         source.write_text(changed_diff, encoding="utf-8")
         config.guard_scope = GuardVerificationScope(
@@ -191,11 +253,15 @@ class Subject extends MissingBase {
             changed_line_ranges=(("Fixture.java", 7, 9),),
         )
         changed = checkpoint_adapters.capture_metric_snapshot(config, "")
-        assert any(
-            str(item).startswith("FEATURE_ENVY_RELOCATED:")
-            and "#Subject#unrelatedFlow(long)" in str(item)
-            for item in changed["guard_violations"]
-        ), changed
+        assert changed["guard_violations"] == [], changed
+        relocated_delta = evaluate_checkpoint_contract(
+            captured,
+            changed,
+            has_production_diff=True,
+            smell="feature_envy",
+            changed_production_source_files=("Fixture.java",),
+        )
+        assert relocated_delta.reason == "METRIC_PROGRESS", relocated_delta
 
 
 def _guard_evidence_hard_limit() -> None:
@@ -533,14 +599,15 @@ class Subject extends MissingBase implements Capability {
 def main() -> int:
     try:
         _require_current_checkpoint_versions(
-            {"schema_version": 5, "contract_version": 4}
+            {"schema_version": 5, "contract_version": 7}
         )
     except ValueError as exc:
-        assert "checkpoint contract v5" in str(exc), exc
+        assert "checkpoint contract v8" in str(exc), exc
     else:
-        raise AssertionError("checkpoint contract v4 did not require recapture")
+        raise AssertionError("checkpoint contract v7 did not require recapture")
 
     _profile_matrix()
+    _candidate_guard_failure_is_unresolved()
     _feature_envy_dispatch()
     _guard_evidence_hard_limit()
     _changed_noise_is_not_an_eager_parse_scope()
@@ -559,9 +626,9 @@ def main() -> int:
             "public class FixtureBehaviorTest {\n"
             "  public static void main(String[] args) throws Exception {\n"
             "    new Fixture().target();\n"
-            "    Files.createDirectories(Path.of(\".smell-test-reports\"));\n"
+            "    Files.createDirectories(Path.of(\"target/surefire-reports\"));\n"
             "    Files.writeString(\n"
-            "        Path.of(\".smell-test-reports/TEST-FixtureBehaviorTest.xml\"),\n"
+            "        Path.of(\"target/surefire-reports/TEST-FixtureBehaviorTest.xml\"),\n"
             "        \"<testsuite tests=\\\"1\\\" failures=\\\"0\\\" errors=\\\"0\\\" skipped=\\\"0\\\">\"\n"
             "            + \"<testcase classname=\\\"example.FixtureBehaviorTest\\\" name=\\\"target\\\"/>\"\n"
             "            + \"</testsuite>\\n\");\n"
@@ -608,7 +675,7 @@ def main() -> int:
         manifest_path = Path(baseline["artifacts"]["baseline_manifest"])
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         assert manifest["schema_version"] == 5, manifest
-        assert manifest["contract_version"] == 6, manifest
+        assert manifest["contract_version"] == 8, manifest
         assert "guard_contract" in manifest and "finding_contract" not in manifest
         assert "baseline_finding_catalog" not in json.dumps(manifest)
         assert "baseline_occurrence_contract" not in json.dumps(manifest)
@@ -633,7 +700,7 @@ def main() -> int:
 
     print(
         "java-target-guard-v5 self-check PASS "
-        "smells=11 schema=5 contract=6 full_scan=blocked "
+        "smells=11 schema=5 contract=8 full_scan=blocked "
         "decision_lt_64KiB evidence_lt_2MiB verify_full=removed"
     )
     return 0

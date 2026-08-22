@@ -127,6 +127,7 @@ function cleanSmellIdentityEnv(env) {
     "SMELL_COMMAND_LOOP_STATE_JSON",
     "SMELL_BASELINE_SEAL",
     "SMELL_SESSION_STATE_ROOT",
+    "SMELL_MODEL_STREAM_HEARTBEAT_FILE",
   ]) {
     delete cleaned[key]
   }
@@ -319,7 +320,7 @@ async function makeFixtureProject() {
       "    if (!Modifier.isPublic(method.getModifiers())) {",
       "      throw new AssertionError(\"add must remain public\");",
       "    }",
-      "    var report = Path.of(\".smell-test-reports\", \"TEST-SelfCheckSampleBehaviorTest.xml\");",
+      "    var report = Path.of(\"target/surefire-reports\", \"TEST-SelfCheckSampleBehaviorTest.xml\");",
       "    Files.createDirectories(report.getParent());",
       "    Files.writeString(report, \"<testsuite name='SelfCheckSampleBehaviorTest' tests='1' failures='0' errors='0' skipped='0'><testcase name='publicAdd'/></testsuite>\\n\");",
       "    var ignoredOutput = Path.of(\"ignored-build\", \"controller.tmp\");",
@@ -1016,8 +1017,10 @@ elif command == "verify":
         "project_full_executed": True,
         "status": "PASS",
         "resolution": "resolved",
+        "smell_guard": {"success": True, "outcome": "passed", "failure_count": 0, "unresolved_count": 0},
+        "candidate_edit_guard": {"success": True, "status": "PRODUCTION_EDIT_PRESENT", "has_production_diff": True, "changed_production_source_file_count": 1},
         "formal_verification_receipt": {
-            "schema_version": "smell.formal-verification-receipt/v1",
+            "schema_version": "smell.formal-verification-receipt/v2",
             "terminal_stage": "formal_verify",
             "status": "PASS",
             "success": True,
@@ -1032,7 +1035,8 @@ elif command == "verify":
             },
             "outcome": "pass",
             "diagnostic_signature": "PASS",
-            "guard": {"success": True, "failure_count": 0},
+            "guard": {"success": True, "outcome": "passed", "failure_count": 0, "unresolved_count": 0},
+            "candidate_edit": {"success": True, "status": "PRODUCTION_EDIT_PRESENT", "has_production_diff": True, "changed_production_source_file_count": 1},
             "build_test": {"success": True, "project_full_executed": True, "test_status": "passed"},
             "fresh_isolation": None,
             "artifact_refs": {},
@@ -2710,6 +2714,18 @@ function runCommandPolicyDecisionSelfCheck(pluginModule) {
     test_tree: testTree,
     verification_config_tree: verificationConfigTree,
   })
+  const passedSmellGuard = () => ({
+    success: true,
+    outcome: "passed",
+    failure_count: 0,
+    unresolved_count: 0,
+  })
+  const presentCandidateEdit = () => ({
+    success: true,
+    status: "PRODUCTION_EDIT_PRESENT",
+    has_production_diff: true,
+    changed_production_source_file_count: 1,
+  })
   const formalReceipt = ({
     status,
     success,
@@ -2721,7 +2737,7 @@ function runCommandPolicyDecisionSelfCheck(pluginModule) {
     testTree = "test-tree-a",
     verificationConfigTree = "verification-config-tree-a",
   }) => ({
-    schema_version: "smell.formal-verification-receipt/v1",
+    schema_version: "smell.formal-verification-receipt/v2",
     terminal_stage: "formal_verify",
     status,
     success,
@@ -2731,10 +2747,10 @@ function runCommandPolicyDecisionSelfCheck(pluginModule) {
     outcome,
     diagnostic_signature: diagnosticSignature,
     guard: {
-      success: true,
-      failure_count: 0,
+      ...passedSmellGuard(),
       artifact_ref: "/tmp/artifacts/guard-evidence.json",
     },
+    candidate_edit: presentCandidateEdit(),
     build_test: {
       success,
       reason: success ? "" : "TEST_FAILED",
@@ -2762,6 +2778,8 @@ function runCommandPolicyDecisionSelfCheck(pluginModule) {
     status: "TEST_FAILED",
     resolution: "unresolved",
     failure_fingerprint: diagnosticSignature,
+    smell_guard: passedSmellGuard(),
+    candidate_edit_guard: presentCandidateEdit(),
     failure_pack: {
       failure_category: "TEST_BEHAVIOR_REGRESSION",
       failure_group: "test",
@@ -2791,6 +2809,8 @@ function runCommandPolicyDecisionSelfCheck(pluginModule) {
     project_full_executed: true,
     status: "PASS",
     resolution: "resolved",
+    smell_guard: passedSmellGuard(),
+    candidate_edit_guard: presentCandidateEdit(),
     formal_verification_receipt: formalReceipt({
       status: "PASS",
       success: true,
@@ -2826,6 +2846,125 @@ function runCommandPolicyDecisionSelfCheck(pluginModule) {
       confirmationRequired: false,
     },
     terminalReceipt: null,
+  })
+
+  const editRequiredState = newFormalState()
+  const editRequiredReceipt = formalReceipt({
+    status: "EDIT_REQUIRED",
+    success: false,
+    accepted: false,
+    resolution: "unresolved",
+    outcome: "failed",
+    diagnosticSignature: "EDIT_REQUIRED",
+    productionDiff: "empty-production-diff-identity",
+  })
+  editRequiredReceipt.build_test = {
+    ...editRequiredReceipt.build_test,
+    success: true,
+    reason: "",
+    build_status: "passed",
+    test_status: "passed",
+  }
+  editRequiredReceipt.candidate_edit = {
+    success: false,
+    status: "EDIT_REQUIRED",
+    has_production_diff: false,
+    changed_production_source_file_count: 0,
+  }
+  const editRequiredResult = {
+    output: JSON.stringify({
+      success: false,
+      accepted: false,
+      progress: false,
+      status: "EDIT_REQUIRED",
+      resolution: "unresolved",
+      smell_guard: {
+        success: true,
+        outcome: "passed",
+        failure_count: 0,
+        unresolved_count: 0,
+      },
+      candidate_edit_guard: editRequiredReceipt.candidate_edit,
+      build_test_guard: { success: true },
+      failure_pack: {
+        failure_category: "EDIT_REQUIRED",
+        failure_group: "",
+        retryable: false,
+        retryable_by_model: false,
+        verify_status: "EDIT_REQUIRED",
+      },
+      formal_verification_receipt: editRequiredReceipt,
+    }),
+    metadata: {},
+  }
+  hooks.applyCommandLoopDecision(editRequiredResult, editRequiredState)
+  const editRequiredPayload = JSON.parse(editRequiredResult.output)
+  assertEqual("formal_edit_required_stops", editRequiredPayload.loop.decision, "stop", "decision")
+  assertEqual(
+    "formal_edit_required_is_not_smell_failure",
+    editRequiredPayload.loop.failure_category,
+    "EDIT_REQUIRED",
+    "failure_category",
+  )
+  assertEqual(
+    "formal_edit_required_does_not_consume_smell_loop",
+    editRequiredPayload.loop.continuation,
+    0,
+    "continuation",
+  )
+  assertEqual(
+    "formal_edit_required_is_nonrepairable",
+    editRequiredPayload.loop.termination_reason,
+    "NON_REPAIRABLE_FAILURE",
+    "termination_reason",
+  )
+
+  const assertTamperedPassRejected = (name, mutate) => {
+    const tampered = formalPass()
+    mutate(tampered)
+    const result = { output: JSON.stringify(tampered), metadata: {} }
+    hooks.applyCommandLoopDecision(result, newFormalState())
+    assertEqual(
+      name,
+      JSON.parse(result.output).status,
+      "FORMAL_VERIFICATION_RECEIPT_INVALID",
+      "status",
+    )
+  }
+  assertTamperedPassRejected("formal_guard_unresolved_outcome_rejected", (payload) => {
+    payload.smell_guard.outcome = "unresolved"
+    payload.formal_verification_receipt.guard.outcome = "unresolved"
+  })
+  assertTamperedPassRejected("formal_guard_unresolved_count_rejected", (payload) => {
+    payload.smell_guard.unresolved_count = 1
+    payload.formal_verification_receipt.guard.unresolved_count = 1
+  })
+  assertTamperedPassRejected("formal_guard_receipt_mismatch_rejected", (payload) => {
+    payload.formal_verification_receipt.guard.outcome = "unresolved"
+  })
+  assertTamperedPassRejected("formal_candidate_edit_missing_rejected", (payload) => {
+    delete payload.candidate_edit_guard
+    delete payload.formal_verification_receipt.candidate_edit
+  })
+  assertTamperedPassRejected("formal_candidate_edit_false_rejected", (payload) => {
+    payload.candidate_edit_guard = {
+      success: false,
+      status: "EDIT_REQUIRED",
+      has_production_diff: false,
+      changed_production_source_file_count: 0,
+    }
+    payload.formal_verification_receipt.candidate_edit = {
+      ...payload.candidate_edit_guard,
+    }
+  })
+  assertTamperedPassRejected("formal_candidate_receipt_mismatch_rejected", (payload) => {
+    payload.formal_verification_receipt.candidate_edit.changed_production_source_file_count = 2
+  })
+  assertTamperedPassRejected("formal_build_test_false_rejected", (payload) => {
+    payload.formal_verification_receipt.build_test.success = false
+  })
+  assertTamperedPassRejected("formal_build_test_null_rejected", (payload) => {
+    payload.formal_verification_receipt.build_test.success = null
   })
 
   const flakyState = newFormalState()
@@ -3226,7 +3365,7 @@ function runCommandPolicyDecisionSelfCheck(pluginModule) {
       && !routeLockedPrompt.includes("Mandatory Refused Bequest route lock:")
       && routeLockedPrompt.includes("Baseline capture must uniquely confirm the requested smell at the supplied target")
       && routeLockedPrompt.includes("context selects the entity but never supplies a verdict")
-      && routeLockedPrompt.includes("substantive production-source refactoring")
+      && routeLockedPrompt.includes("smell gate passes only when the current detector reliably reports the frozen finding absent")
       && !routeLockedPrompt.includes("production-Java"),
     "dataset route metadata entered the command contract",
   )
@@ -3313,8 +3452,9 @@ function runCommandPolicyDecisionSelfCheck(pluginModule) {
       && featureTargetIdentityPrompt.includes("passing_exclusive_max=5")
       && featureTargetIdentityPrompt.includes("required_reduction=5")
       && featureTargetIdentityPrompt.includes("unit=foreign accesses")
-      && featureTargetIdentityPrompt.includes("necessary planning information, not acceptance authority")
-      && featureTargetIdentityPrompt.includes("performs only the source check")
+      && featureTargetIdentityPrompt.includes("planning and diagnostic information only")
+      && featureTargetIdentityPrompt.includes("only when the project manifest declares one")
+      && featureTargetIdentityPrompt.includes("isolated focused preflight")
       && featureTargetIdentityPrompt.includes("cannot accept the sample or execute project_full")
       && featureTargetIdentityPrompt.includes("Do not manually run a heavy project build in the candidate source tree")
       && featureTargetIdentityPrompt.includes("same smell_verify call advances to final acceptance")
@@ -3385,9 +3525,8 @@ function runCommandPolicyDecisionSelfCheck(pluginModule) {
   const secondPayload = JSON.parse(second.output)
   assertEqual("command_decision_no_progress_uses_loop_budget", secondPayload.loop.decision, "continue", "decision")
 
-  // An IMPROVED result keeps the loop running toward
-  // resolved (with the bridge continue_hint), and only identical best-partial
-  // objectives across verifies count as no-progress.
+  // IMPROVED is active progress but still has no acceptance path. Its explicit
+  // smell failure pack keeps the ordinary bounded repair loop running.
   const improvedState = {
     ...state,
     startedAt: Date.now(),
@@ -3409,13 +3548,13 @@ function runCommandPolicyDecisionSelfCheck(pluginModule) {
       failure_group: "smell",
       retryable: true,
     },
-    checkpoint: { best_partial: { objectives: { loc: 400 } } },
+    checkpoint: { delta: { objectives: { loc: { before: 500, after: 400 } } } },
   }
   const improvedFirst = { output: JSON.stringify(improved), metadata: {} }
   hooks.applyCommandLoopDecision(improvedFirst, improvedState)
   const improvedFirstPayload = JSON.parse(improvedFirst.output)
   assertEqual("improved_decision_continue", improvedFirstPayload.loop.decision, "continue", "decision")
-  assertEqual("improved_instruction_hint", improvedFirstPayload.loop.instruction, "keep going to resolved", "instruction")
+  assertEqual("improved_uses_continue_hint", improvedFirstPayload.loop.instruction, "keep going to resolved", "instruction")
   const improvedSecond = { output: JSON.stringify(improved), metadata: {} }
   hooks.applyCommandLoopDecision(improvedSecond, improvedState)
   const improvedSecondPayload = JSON.parse(improvedSecond.output)
@@ -3564,6 +3703,41 @@ async function runPluginSelfCheck(fixtureRoot, artifactRoot) {
       if (typeof systemHook !== "function") {
         throw new SelfCheckError("controller_system_hook", "experimental.chat.system.transform hook was not registered.", {})
       }
+      const streamHeartbeatFile = path.join(tempRoot, "model-stream-heartbeat.json")
+      process.env.SMELL_MODEL_STREAM_HEARTBEAT_FILE = streamHeartbeatFile
+      const privateDelta = "private-model-fragment"
+      await plugin.event({
+        event: {
+          type: "message.part.updated",
+          properties: {
+            part: {
+              id: "part-stream-heartbeat-self-check",
+              sessionID: "stream-heartbeat-self-check",
+              messageID: "message-stream-heartbeat-self-check",
+              type: "reasoning",
+              text: "",
+            },
+            delta: privateDelta,
+          },
+        },
+      })
+      const streamHeartbeatText = await readFile(streamHeartbeatFile, "utf8")
+      const streamHeartbeat = JSON.parse(streamHeartbeatText)
+      assertEqual("model_stream_heartbeat_schema", streamHeartbeat.schema_version, 1, "schema version")
+      assertEqual("model_stream_heartbeat_session", streamHeartbeat.session_id, "stream-heartbeat-self-check", "session id")
+      assertEqual("model_stream_heartbeat_part_type", streamHeartbeat.part_type, "reasoning", "part type")
+      assertEqual("model_stream_heartbeat_delta_events", streamHeartbeat.delta_events, 1, "delta events")
+      assertEqual(
+        "model_stream_heartbeat_delta_bytes",
+        streamHeartbeat.delta_bytes,
+        Buffer.byteLength(privateDelta, "utf8"),
+        "delta bytes",
+      )
+      assertCond(
+        "model_stream_heartbeat_omits_content",
+        !streamHeartbeatText.includes(privateDelta),
+        "model stream heartbeat persisted private delta content",
+      )
       try {
         await smellVerify.execute(
           {
@@ -3620,8 +3794,13 @@ async function runPluginSelfCheck(fixtureRoot, artifactRoot) {
         "controller_system_context_has_first_edit_budget",
         controllerContexts[0].includes("Immutable numeric edit budget")
           && controllerContexts[0].includes("required_reduction=")
-          && controllerContexts[0].includes("necessary planning information, not acceptance authority")
-          && controllerContexts[0].includes("performs only the source check")
+          && controllerContexts[0].includes("planning and diagnostic information only")
+          && controllerContexts[0].includes("frozen target-Guard finding remains")
+          && controllerContexts[0].includes("Metric, target-continuity, successor, and semantic-closure signals are diagnostics")
+          && controllerContexts[0].includes("Only after the source Guard returns passed (neither remains nor unresolved)")
+          && controllerContexts[0].includes("an absent production-source diff is then EDIT_REQUIRED, never a smell failure")
+          && controllerContexts[0].includes("only when the project manifest declares one")
+          && controllerContexts[0].includes("isolated focused preflight")
           && controllerContexts[0].includes("cannot accept the sample or execute project_full")
           && controllerContexts[0].includes("Do not manually run a heavy project build in the candidate source tree")
           && controllerContexts[0].includes("same smell_verify call advances to final acceptance")
@@ -4010,7 +4189,8 @@ elif guard_progress_only:
     state_path = Path(os.environ["SMELL_PREFLIGHT_STATE"])
     count = int(state_path.read_text(encoding="utf-8") or "0") + 1
     state_path.write_text(str(count), encoding="utf-8")
-    ready = count > int(case.get("early_calls", 0))
+    unresolved = bool(case.get("guard_unresolved"))
+    ready = not unresolved and count > int(case.get("early_calls", 0))
     budget = dict(case.get("budget", {}))
     if ready:
         budget["required_reduction"] = 0
@@ -4023,12 +4203,22 @@ elif guard_progress_only:
     payload = {
         "schema_version": "smell.guard-progress/v1",
         "success": ready,
-        "status": "GUARD_PROGRESS_PASSED" if ready else "GUARD_PROGRESS_REQUIRED",
+        "status": (
+            "GUARD_PROGRESS_UNRESOLVED"
+            if unresolved
+            else "GUARD_PROGRESS_PASSED" if ready else "GUARD_PROGRESS_REQUIRED"
+        ),
         "applicable": True,
         "checkpoint_required": True,
-        "source_guard_passed": ready,
-        "ready_for_project_full": ready,
+        "source_guard_passed": None if unresolved else ready,
+        "source_guard_outcome": "unresolved" if unresolved else "passed" if ready else "remains",
+        "ready_for_project_full": unresolved or ready,
         "project_full_executed": False,
+        "focused_preflight_declared": bool(case.get("focused_preflight_declared")),
+        "focused_preflight_eligible": (
+            case.get("language") in {"python", "c", "cpp"}
+            and case.get("verification_mode", "project_full") == "project_full"
+        ),
         "metric_budget": [budget],
         "next_action": "continue one narrow production edit" if not ready else "",
         "source_guard_feedback": {
@@ -4080,12 +4270,13 @@ elif command == "verify":
         "status": "PASS",
         "resolution": "resolved",
         "continue_hint": "",
-        "smell_guard": {"success": True, "failure_count": 0, "results": []},
+        "smell_guard": {"success": True, "outcome": "passed", "failure_count": 0, "unresolved_count": 0, "results": []},
+        "candidate_edit_guard": {"success": True, "status": "PRODUCTION_EDIT_PRESENT", "has_production_diff": True, "changed_production_source_file_count": 1},
         "build_test_guard": {"success": True},
         "snapshot": None,
         "artifacts": {},
         "formal_verification_receipt": {
-            "schema_version": "smell.formal-verification-receipt/v1",
+            "schema_version": "smell.formal-verification-receipt/v2",
             "terminal_stage": "formal_verify",
             "status": "PASS",
             "success": True,
@@ -4100,7 +4291,8 @@ elif command == "verify":
             },
             "outcome": "pass",
             "diagnostic_signature": "PASS",
-            "guard": {"success": True, "failure_count": 0},
+            "guard": {"success": True, "outcome": "passed", "failure_count": 0, "unresolved_count": 0},
+            "candidate_edit": {"success": True, "status": "PRODUCTION_EDIT_PRESENT", "has_production_diff": True, "changed_production_source_file_count": 1},
             "build_test": {"success": True, "project_full_executed": True, "test_status": "passed"},
             "fresh_isolation": None,
             "artifact_refs": {},
@@ -4806,6 +4998,50 @@ if guard_progress_only and case.get("guard_progress_exit_code"):
     }
     await unownedPlugin.dispose?.()
 
+    // An unavailable detector/controller result is not a smell failure. The
+    // cheap gate must let formal build/test run so the independent failure is
+    // reported by the formal bridge instead of consuming a smell-edit cycle.
+    const unresolvedRoot = path.join(tempRoot, "guard-unresolved")
+    await mkdir(unresolvedRoot, { recursive: true })
+    await writeFile(stateFile, "0", "utf8")
+    await writeFile(logFile, "", "utf8")
+    process.env.SMELL_PREFLIGHT_CASE = JSON.stringify({
+      name: "guard-unresolved",
+      project_root: unresolvedRoot,
+      language: "python",
+      smell: "long_method",
+      location: "sample.py:method=target|line=1",
+      checkpoint_required: true,
+      guard_unresolved: true,
+      budget: {},
+    })
+    const unresolvedPlugin = await pluginModule.SmellPlugin({ worktree: unresolvedRoot })
+    const unresolvedSession = "guard-progress-unresolved"
+    await unresolvedPlugin["command.execute.before"](
+      {
+        command: "smell-refactor-run",
+        sessionID: unresolvedSession,
+        arguments: `--verification-mode=project_full -- Project root: ${unresolvedRoot}; Language: python; Smell type: long_method; Target location: sample.py:method=target|line=1`,
+      },
+      { parts: [] },
+    )
+    const unresolvedResult = await unresolvedPlugin.tool.smell_verify.execute(
+      {
+        projectRoot: unresolvedRoot,
+        smell: "long_method",
+        location: "sample.py:method=target|line=1",
+        verificationMode: "project_full",
+      },
+      { sessionID: unresolvedSession, agent: "smell-refactor-agent", directory: unresolvedRoot },
+    )
+    const unresolvedPayload = parseJson("guard_progress_unresolved_formal", unresolvedResult.output)
+    assertEqual("guard_progress_unresolved_reaches_formal", unresolvedPayload.status, "PASS", "status")
+    const unresolvedCommands = (await readFile(logFile, "utf8"))
+      .trim().split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line))
+    assertEqual("guard_progress_unresolved_cheap_count", unresolvedCommands.filter((item) => item.command === "guard-progress").length, 1, "guard-progress count")
+    assertEqual("guard_progress_unresolved_formal_count", unresolvedCommands.filter((item) => item.command === "verify").length, 1, "verify count")
+    await unresolvedPlugin.dispose?.()
+
     const replayCases = [
       {
         name: "55",
@@ -5464,6 +5700,7 @@ elif command == "verify" and "--guard-progress-only" in sys.argv:
         "applicable": True,
         "checkpoint_required": True,
         "source_guard_passed": True,
+        "source_guard_outcome": "passed",
         "ready_for_project_full": True,
         "project_full_executed": False,
     }
@@ -5475,11 +5712,12 @@ elif command == "verify":
         "project_full_executed": True,
         "status": "PASS",
         "resolution": "resolved",
-        "smell_guard": {"success": True, "failure_count": 0, "results": []},
+        "smell_guard": {"success": True, "outcome": "passed", "failure_count": 0, "unresolved_count": 0, "results": []},
+        "candidate_edit_guard": {"success": True, "status": "PRODUCTION_EDIT_PRESENT", "has_production_diff": True, "changed_production_source_file_count": 1},
         "build_test_guard": {"success": True, "project_full_executed": True},
         "artifacts": {},
         "formal_verification_receipt": {
-            "schema_version": "smell.formal-verification-receipt/v1",
+            "schema_version": "smell.formal-verification-receipt/v2",
             "terminal_stage": "formal_verify",
             "status": "PASS",
             "success": True,
@@ -5494,7 +5732,8 @@ elif command == "verify":
             },
             "outcome": "pass",
             "diagnostic_signature": "PASS",
-            "guard": {"success": True, "failure_count": 0},
+            "guard": {"success": True, "outcome": "passed", "failure_count": 0, "unresolved_count": 0},
+            "candidate_edit": {"success": True, "status": "PRODUCTION_EDIT_PRESENT", "has_production_diff": True, "changed_production_source_file_count": 1},
             "build_test": {"success": True, "project_full_executed": True, "test_status": "passed"},
             "fresh_isolation": None,
             "artifact_refs": {},

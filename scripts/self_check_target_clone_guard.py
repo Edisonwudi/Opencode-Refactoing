@@ -14,7 +14,8 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "runtime" / "python"))
 
-from smell_core.java import semantic_detector  # noqa: E402
+from smell_core.checkpoint_contract import checkpoint_gate_result  # noqa: E402
+from smell_core.java import semantic_detector, target_guard  # noqa: E402
 from smell_core.java import target_clone_guard as guard  # noqa: E402
 from smell_core.location import parse_location_descriptor  # noqa: E402
 
@@ -128,6 +129,133 @@ def _forbidden(*_args: object, **_kwargs: object) -> object:
     raise AssertionError("clone Guard invoked discovery or a project detector")
 
 
+def _baseline_peer_regressions() -> None:
+    with tempfile.TemporaryDirectory(prefix="target-clone-baseline-peer-") as temp_dir:
+        project = Path(temp_dir)
+        left = project / "Left.java"
+        right = project / "Right.java"
+        peer = project / "Peer.java"
+        shared_a = project / "SharedA.java"
+        shared_b = project / "SharedB.java"
+        moved_peer = project / "MovedPeer.java"
+        _write(left, _class("Left", _body()))
+        _write(right, _class("Right", _body()))
+        _write(peer, _class("Peer", _body()))
+        locations = [
+            parse_location_descriptor("Left.java:method=work(int value)", project),
+            parse_location_descriptor("Right.java:method=work(int value)", project),
+        ]
+        captured = guard.capture_code_clone_type1(
+            project,
+            locations,
+            analysis_files=[peer],
+        )
+        _schema(captured)
+        assert captured["ok"] is True, captured
+        identity = captured["entity_identity"]
+        baseline_peers = identity["baseline_exact_peer_identities"]
+        assert len(baseline_peers) == 1, identity
+        assert baseline_peers[0]["file"] == "Peer.java", baseline_peers
+
+        _write(left, _delegate("Left", "SharedA"))
+        _write(right, _delegate("Right", "SharedA"))
+        _write(shared_a, _class("SharedA", _body(), static=True))
+
+        # Touching a c000 exact peer does not turn it into a new relocation.
+        touched_peer = guard.evaluate_code_clone_type1(
+            project,
+            locations,
+            identity,
+            analysis_files=[peer, shared_a],
+            changed_line_ranges={
+                peer: [(2, 20)],
+                shared_a: [(2, 20)],
+            },
+        )
+        _schema(touched_peer)
+        assert touched_peer["target_smell_present"] is False, touched_peer
+        assert touched_peer["guard_violations"] == [], touched_peer
+        assert touched_peer["objectives"]["baseline_exact_copy_count"] == 1.0, (
+            touched_peer
+        )
+
+        # Rename and move of that same c000 peer remain baseline-peer drift,
+        # not a newly introduced target copy.
+        _write(peer, _class("RenamedPeer", _body()))
+        renamed_peer = guard.evaluate_code_clone_type1(
+            project,
+            locations,
+            identity,
+            analysis_files=[peer, shared_a],
+            changed_line_ranges={peer: [(1, 20)], shared_a: [(2, 20)]},
+        )
+        _schema(renamed_peer)
+        assert renamed_peer["target_smell_present"] is False, renamed_peer
+        assert renamed_peer["guard_violations"] == [], renamed_peer
+
+        _write(peer, "class PeerSourceRemoved {}\n")
+        _write(moved_peer, _class("Peer", _body()))
+        moved = guard.evaluate_code_clone_type1(
+            project,
+            locations,
+            identity,
+            analysis_files=[peer, moved_peer, shared_a],
+            changed_line_ranges={
+                peer: [(1, 1)],
+                moved_peer: [(1, 20)],
+                shared_a: [(2, 20)],
+            },
+        )
+        _schema(moved)
+        assert moved["target_smell_present"] is False, moved
+        assert moved["guard_violations"] == [], moved
+
+        # The c000 peer is excluded, but two genuinely new exact carriers are
+        # still a high-confidence relocation of the frozen clone window.
+        _write(peer, _class("Peer", _body()))
+        _write(shared_b, _class("SharedB", _body(), static=True))
+        relocated = guard.evaluate_code_clone_type1(
+            project,
+            locations,
+            identity,
+            analysis_files=[peer, shared_a, shared_b],
+            changed_line_ranges={
+                shared_a: [(2, 20)],
+                shared_b: [(2, 20)],
+            },
+        )
+        _schema(relocated)
+        assert relocated["target_smell_present"] is True, relocated
+        assert "BASELINE_CLONE_RELOCATED" in {
+            item["code"] for item in relocated["guard_violations"]
+        }, relocated
+        assert relocated["objectives"]["baseline_exact_copy_count"] == 2.0, (
+            relocated
+        )
+
+        # If the stable c000 peer still exists but no longer carries the exact
+        # window, its old quota cannot hide two genuinely new copies.
+        _write(peer, _class("Peer", _body(changed_literal=True)))
+        peer_no_longer_exact = guard.evaluate_code_clone_type1(
+            project,
+            locations,
+            identity,
+            analysis_files=[peer, shared_a, shared_b],
+            changed_line_ranges={
+                peer: [(2, 20)],
+                shared_a: [(2, 20)],
+                shared_b: [(2, 20)],
+            },
+        )
+        _schema(peer_no_longer_exact)
+        assert peer_no_longer_exact["target_smell_present"] is True, (
+            peer_no_longer_exact
+        )
+        assert peer_no_longer_exact["objectives"][
+            "baseline_exact_copy_count"
+        ] == 2.0, peer_no_longer_exact
+
+
 def _run() -> None:
     module_source = inspect.getsource(guard)
     assert "clone_closure" not in module_source
@@ -189,8 +317,21 @@ def _run() -> None:
             identity = captured["entity_identity"]
             assert len(identity["endpoints"]) == 2, identity
             assert len(identity["pair_fingerprint"]) == 64, identity
-            assert 0 < len(identity["token_sketch"]) <= 64, identity
+            assert "token_sketch" not in identity, identity
             assert set(java_reads) == {left.resolve(), right.resolve()}, java_reads
+
+            _write(right, "class Right { int work(int broken { }\n")
+            parse_unresolved = guard.evaluate_code_clone_type1(
+                project,
+                locations,
+                identity,
+            )
+            _schema(parse_unresolved)
+            assert parse_unresolved["ok"] is False, parse_unresolved
+            assert parse_unresolved["witness"]["error"] == (
+                "SCOPED_SOURCE_PARSE_UNRESOLVED"
+            ), parse_unresolved
+            _write(right, _class("Right", _body()))
 
             stale_identity = dict(identity)
             stale_identity["profile_id"] = "java-target-clone-guard/v1"
@@ -224,7 +365,7 @@ def _run() -> None:
             assert resolved["target_match_count"] == 1, resolved
             assert resolved["target_smell_present"] is False, resolved
             assert resolved["guard_violations"] == [], resolved
-            assert resolved["objectives"]["baseline_like_copy_count"] == 1.0, resolved
+            assert resolved["objectives"]["baseline_exact_copy_count"] == 1.0, resolved
             assert set(java_reads) == {
                 left.resolve(),
                 right.resolve(),
@@ -248,7 +389,7 @@ def _run() -> None:
             _schema(outside_only)
             assert outside_only["guard_violations"] == [], outside_only
             assert (
-                outside_only["objectives"]["baseline_like_copy_count"] == 1.0
+                outside_only["objectives"]["baseline_exact_copy_count"] == 1.0
             ), outside_only
             diff_filter = outside_only["witness"]["baseline_copy_scan"]["diff_filter"]
             assert diff_filter == {
@@ -286,9 +427,9 @@ def _run() -> None:
             )
             _schema(method_changed)
             codes = {item["code"] for item in method_changed["guard_violations"]}
-            assert "BASELINE_CLONE_RELOCATED_OR_PERTURBED" in codes, method_changed
+            assert "BASELINE_CLONE_RELOCATED" in codes, method_changed
             assert (
-                method_changed["objectives"]["baseline_like_copy_count"] == 2.0
+                method_changed["objectives"]["baseline_exact_copy_count"] == 2.0
             ), method_changed
 
             # A second exact copy in an explicitly changed file is relocation.
@@ -303,11 +444,26 @@ def _run() -> None:
             )
             _schema(relocated)
             codes = {item["code"] for item in relocated["guard_violations"]}
-            assert "BASELINE_CLONE_RELOCATED_OR_PERTURBED" in codes, relocated
-            assert relocated["objectives"]["baseline_like_copy_count"] == 2.0, relocated
+            assert "BASELINE_CLONE_RELOCATED" in codes, relocated
+            assert relocated["target_smell_present"] is True, relocated
+            assert relocated["objectives"]["baseline_exact_copy_count"] == 2.0, relocated
+            normalized_relocated = target_guard._normalize(
+                "code_clone_type1",
+                relocated,
+            )
+            relocated_gate = checkpoint_gate_result(
+                "code_clone_type1",
+                {
+                    "required": True,
+                    "current_metrics": normalized_relocated,
+                    "delta": {},
+                },
+            )
+            assert relocated_gate is not None, normalized_relocated
+            assert relocated_gate["outcome"] == "remains", relocated_gate
 
-            # One-token perturbation must not evade the bounded fingerprint
-            # witness even though the exact SHA-256 changes.
+            # One-token perturbation is not a Type-1 clone. Similarity remains
+            # diagnostic territory and must not be a hard Guard failure.
             _write(shared_b, _class("SharedB", _body(changed_literal=True), static=True))
             perturbed = guard.evaluate_code_clone_type1(
                 project,
@@ -316,11 +472,13 @@ def _run() -> None:
                 analysis_files=[shared_a, shared_b],
             )
             _schema(perturbed)
-            codes = {item["code"] for item in perturbed["guard_violations"]}
-            assert "BASELINE_CLONE_RELOCATED_OR_PERTURBED" in codes, perturbed
+            assert perturbed["guard_violations"] == [], perturbed
+            assert perturbed["objectives"]["baseline_exact_copy_count"] == 1.0, (
+                perturbed
+            )
             scan = perturbed["witness"]["baseline_copy_scan"]
             assert scan["exact_match_count"] == 1, scan
-            assert scan["near_match_count"] == 1, scan
+            assert "near_match_count" not in scan, scan
 
             # CPD-style Type-1 findings are exact contiguous windows inside
             # the two selected methods. The complete method bodies need not be
@@ -404,4 +562,5 @@ def _run() -> None:
 
 if __name__ == "__main__":
     _run()
+    _baseline_peer_regressions()
     print("target clone guard self-check passed")

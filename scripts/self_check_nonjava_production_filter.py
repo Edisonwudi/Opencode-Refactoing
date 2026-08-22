@@ -10,9 +10,8 @@ Covers four integration gaps found by the non-Java checkpoint audit:
 3. Python has no switch statement; the switch_statements objective must count
    dispatch branches (if/elif chains, match statements) via tree-sitter, not
    the word "case" inside ``#`` comments.
-4. God Class finding/PASS uses one source-derived multi-metric predicate.  The
-   5% relative reduction is only the minimum for an ``IMPROVED`` continuation;
-   a smaller edit may still PASS when it crosses the actual finding boundary.
+4. God Class metric reduction is diagnostic only; while the frozen finding
+   remains, the target Guard still fails.
 """
 from __future__ import annotations
 
@@ -202,6 +201,9 @@ def check_python_switch_metric() -> None:
         delta = repaired["checkpoint"]["delta"]
         assert delta["has_production_diff"] is True and delta["metric_progress"] is True, delta
         cases = delta["objectives"]["switch_case_count"]
+        # The same frozen declaration now has only one ordinary conditional.
+        # That diagnostic count may remain non-zero; the old multi-branch
+        # finding is nevertheless gone.
         assert cases["before"] == 10.0 and cases["after"] == 1.0, cases
     print("  scenario python-switch-metric: baseline_cases=10 repaired=PASS cases 10->1")
 
@@ -222,7 +224,7 @@ def _py_god_class(methods: int, padding: int = 8) -> str:
     return "\n".join(lines)
 
 
-def check_god_class_min_reduction() -> None:
+def check_god_class_improvement_status() -> None:
     with tempfile.TemporaryDirectory(prefix="god-class-floor-") as raw:
         project = Path(raw)
         source = project / "big.py"
@@ -241,34 +243,36 @@ def check_god_class_min_reduction() -> None:
         baseline_loc = float(baseline["metrics"]["objectives"]["loc"])
         assert baseline_loc > 100, baseline
 
-        # Token extraction (<5% of the class) must be rejected by the guard
-        # AND must not be rescued by the improvement gate.
+        # Any strict metric reduction is progress while the finding remains;
+        # the old smell-specific 5% floor is intentionally gone.
         trimmed = source.read_text(encoding="utf-8").splitlines()
         del trimmed[3:7]  # drop four body lines (~3% reduction)
         source.write_text("\n".join(trimmed) + "\n", encoding="utf-8")
         marginal = run_bridge(project, "verify", *common, "--skip-build-test")
         assert marginal["success"] is False, marginal
-        assert marginal["status"] == "SMELL_GUARD_FAILED", marginal
+        assert marginal["status"] == "IMPROVED", marginal
+        assert marginal["progress"] is True, marginal
         guard = marginal["smell_guard"]["results"][0]
         assert guard["type"] == "god_class" and guard["success"] is False, guard
-        assert "IMPROVED, not PASS" in guard["message"], guard
+        assert "frozen target-Guard finding is still present" in guard["message"], guard
         delta = marginal["checkpoint"]["delta"]
         assert delta["metric_progress"] is True, delta  # contract still sees the progress
         reduction = delta["objectives"]["loc"]["relative_reduction"]
         assert 0 < reduction < 0.05, delta
 
-        # A cohesive extraction above the progress floor is IMPROVED while the
-        # same multi-metric finding remains.
+        # A larger reduction has the same non-accepting progress semantics.
         source.write_text(_py_god_class(10), encoding="utf-8")
         improved = run_bridge(project, "verify", *common, "--skip-build-test")
-        assert improved["success"] is False and improved["status"] == "IMPROVED", improved
+        assert improved["success"] is False, improved
+        assert improved["status"] == "IMPROVED", improved
+        assert improved["progress"] is True, improved
         reduction = improved["checkpoint"]["delta"]["objectives"]["loc"]["relative_reduction"]
         assert reduction >= 0.05, reduction
 
         source.write_text(_py_god_class(8), encoding="utf-8")
         repaired = run_bridge(project, "verify", *common, "--skip-build-test")
         assert repaired["success"] is True and repaired.get("resolution") == "resolved", repaired
-    print("  scenario god-class-floor: marginal=below-progress-floor split=IMPROVED detector_clear=PASS")
+    print("  scenario god-class-progress: strict_reduction=IMPROVED detector_clear=PASS")
 
 
 def _py_god_class_boundary(field_count: int) -> str:
@@ -312,7 +316,7 @@ def check_god_class_pass_uses_finding_boundary() -> None:
 
         # Removing one field is only a 1% LOC reduction, but it removes the
         # second triggered signal (LOC) and therefore crosses the real product
-        # predicate.  The 5% IMPROVED floor must not veto this PASS.
+        # predicate. Metric magnitude does not veto this PASS.
         source.write_text(_py_god_class_boundary(48), encoding="utf-8")
         repaired = run_bridge(project, "verify", *common, "--skip-build-test")
         assert repaired["success"] is True, repaired
@@ -368,8 +372,9 @@ def check_god_class_requires_unique_definition() -> None:
         malformed_metrics = malformed["checkpoint"]["current_metrics"]
         assert malformed["success"] is False, malformed
         assert malformed["checkpoint"]["delta"]["reason"] == (
-            "SEMANTIC_CONTRACT_REGRESSION"
+            "CURRENT_DETECTOR_UNAVAILABLE"
         ), malformed
+        assert malformed["status"] == "CURRENT_DETECTOR_UNAVAILABLE", malformed
         assert malformed_metrics["target_match_count"] == 1, malformed_metrics
         assert malformed_metrics["target_parseable_match_count"] == 0, (
             malformed_metrics
@@ -479,7 +484,7 @@ def check_god_class_frozen_parser_recovery() -> None:
             rejected = run_bridge(project, "verify", *common, "--skip-build-test")
             assert rejected["success"] is False, rejected
             assert rejected["checkpoint"]["delta"]["reason"] == (
-                "SEMANTIC_CONTRACT_REGRESSION"
+                "CURRENT_DETECTOR_UNAVAILABLE"
             ), rejected
     print(
         "  scenario god-class-parser-recovery: frozen_c_cpp=accepted "
@@ -492,7 +497,7 @@ def main() -> int:
     check_cpp_header_is_production()
     check_build_dir_not_production()
     check_python_switch_metric()
-    check_god_class_min_reduction()
+    check_god_class_improvement_status()
     check_god_class_pass_uses_finding_boundary()
     check_god_class_requires_unique_definition()
     check_god_class_frozen_parser_recovery()

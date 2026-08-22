@@ -69,7 +69,7 @@ def _base_result(evidence_path: Path) -> dict[str, object]:
             "success": True,
             "status": "BASELINE_CAPTURED",
             "verification_policy": {
-                "contract_version": 5,
+                "contract_version": 6,
                 "verification_mode": "project_full",
                 "sample_test_command_present": True,
             },
@@ -156,7 +156,7 @@ def main() -> int:
             root,
             "baseline verification contract version mismatch",
         )
-        print("  ok   smoke requires c000 verification contract v5")
+        print("  ok   smoke requires c000 verification contract v6")
 
         profile_mismatch = copy.deepcopy(ordinary_guard_failure)
         profile_verify = profile_mismatch["attempts"][0]["verify_payload"]
@@ -207,6 +207,45 @@ def main() -> int:
             }
         )
         _validate(passed, root / "pass" / "result.json", root)
+
+        improved = copy.deepcopy(passed)
+        improved.update(
+            {
+                "status": "IMPROVED",
+                "accepted": False,
+                "progress": True,
+                "resolution": "improved",
+            }
+        )
+        improved_attempt = improved["attempts"][0]
+        improved_attempt["status"] = "IMPROVED"
+        improved_verify = improved_attempt["verify_payload"]
+        improved_verify.update(
+            {
+                "success": False,
+                "status": "IMPROVED",
+                "accepted": False,
+                "progress": True,
+                "resolution": "improved",
+                "smell_guard": {
+                    "success": False,
+                    "outcome": "remains",
+                    "failure_count": 1,
+                    "results": [],
+                },
+                "checkpoint": {
+                    "accepted": False,
+                    "resolution": "improved",
+                    "verify_status": "IMPROVED",
+                    "build_test_success": True,
+                    "delta": {
+                        "metric_progress": True,
+                        "has_production_diff": True,
+                    },
+                },
+            }
+        )
+        _validate(improved, root / "improved" / "result.json", root)
 
         missing_sample_stage = copy.deepcopy(passed)
         del missing_sample_stage["attempts"][0]["verify_payload"]["build_test_guard"][

@@ -1,0 +1,21 @@
+diff --git a/src/test/java/org/apache/commons/text/lookup/UrlStringLookupTest.java b/src/test/java/org/apache/commons/text/lookup/UrlStringLookupTest.java
+--- a/src/test/java/org/apache/commons/text/lookup/UrlStringLookupTest.java
++++ b/src/test/java/org/apache/commons/text/lookup/UrlStringLookupTest.java
+@@ -40,7 +40,7 @@ class UrlStringLookupTest {
+ 
+     @Test
+     void testBadEncoding() {
+-        assertThrows(IllegalArgumentException.class, () -> UrlStringLookup.INSTANCE.apply("FOO:https://www.google.com"));
++        assertThrows(IllegalArgumentException.class, () -> UrlStringLookup.INSTANCE.apply("FOO:https://www.google.cn"));
+     }
+ 
+     @Test
+@@ -61,7 +61,7 @@ class UrlStringLookupTest {
+     @Test
+     void testHttpScheme() {
+         Assertions.assertNotNull(UrlStringLookup.INSTANCE.apply("UTF-8:https://www.apache.org"));
+-        Assertions.assertNotNull(UrlStringLookup.INSTANCE.apply("UTF-8:https://www.google.com"));
++        Assertions.assertNotNull(UrlStringLookup.INSTANCE.apply("UTF-8:https://www.google.cn"));
+     }
+ 
+     @Test

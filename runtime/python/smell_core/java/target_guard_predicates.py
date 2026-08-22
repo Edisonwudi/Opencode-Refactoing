@@ -35,6 +35,19 @@ _PREDICATE_IDS = {
     "mysterious_name": "java-target/mysterious-name/strict-v1",
 }
 
+_ZERO_OBJECTIVES = {
+    _PREDICATE_IDS["long_method"]: {"ast_ncss": 0.0},
+    _PREDICATE_IDS["nested_complexity"]: {"cognitive_complexity": 0.0},
+    _PREDICATE_IDS["switch_statements"]: {
+        "switch_count": 0.0,
+        "switch_case_count": 0.0,
+        "switch_density": 0.0,
+    },
+    _PREDICATE_IDS["mysterious_name"]: {
+        "target_suspicious_name_present": 0.0
+    },
+}
+
 
 @dataclass(frozen=True)
 class _TargetFile:
@@ -264,6 +277,12 @@ def evaluate_mysterious_name(
     selector_map = dict(selector or {})
     if not _selector_file_matches(target, selector_map):
         return _missing_result(predicate_id, target)
+    if syntax.java_source_has_parse_errors(target.file_path):
+        return _error_result(
+            predicate_id,
+            target,
+            "SCOPED_SOURCE_PARSE_UNRESOLVED",
+        )
     try:
         classes, methods = syntax.load_project_model(
             target.root,
@@ -370,6 +389,12 @@ def _prepare_method_target(
     selector_map = dict(selector or {})
     if not _selector_file_matches(target, selector_map):
         return _missing_result(predicate_id, target)
+    if syntax.java_source_has_parse_errors(target.file_path):
+        return _error_result(
+            predicate_id,
+            target,
+            "SCOPED_SOURCE_PARSE_UNRESOLVED",
+        )
     try:
         _, methods = syntax.load_project_model(target.root, [target.file_path])
     except (OSError, RuntimeError, UnicodeError, ValueError) as exc:
@@ -554,7 +579,9 @@ def _method_selection_result(
         "target_match_count": count,
         "target_smell_present": False,
         "target_missing": count == 0,
-        "objectives": {},
+        "objectives": (
+            dict(_ZERO_OBJECTIVES.get(predicate_id, {})) if count == 0 else {}
+        ),
         "entity_identity": {},
         "witness": _witness(
             predicate_id,
@@ -723,7 +750,7 @@ def _missing_result(
         "target_match_count": 0,
         "target_smell_present": False,
         "target_missing": True,
-        "objectives": {},
+        "objectives": dict(_ZERO_OBJECTIVES.get(predicate_id, {})),
         "entity_identity": {},
         "witness": _witness(predicate_id, target, "NOT_FOUND"),
     }

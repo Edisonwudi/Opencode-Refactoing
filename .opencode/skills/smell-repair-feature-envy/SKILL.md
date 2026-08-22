@@ -23,7 +23,7 @@ Read exactly one language route. The Java IDEA backend adds one mechanics refere
 3. Choose the real ownership boundary. Prefer the receiver owner; use a focused workflow/adapter only when the receiver is an external or stable protocol or the behavior spans collaborators.
 4. Move the complete access cluster and leave at most one semantically named interaction at the source entrypoint.
 5. Remove copied fallbacks, bulk snapshots, accessor gaming, and same-owner helper relocation.
-6. Call `smell_verify`; if it returns `IMPROVED`, finish the returned receiver/access residual on the same route.
+6. Call `smell_verify`; if it reports that the frozen finding remains, finish the returned receiver/access residual on the same route.
 
 ## Verification contract
 

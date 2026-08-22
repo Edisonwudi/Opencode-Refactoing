@@ -57,8 +57,8 @@ Workflow:
 5. Call `smell_verify` as the acceptance gate.
    Do not run Maven or Gradle directly during this command. `smell_verify` owns
    the pinned offline build/test invocation and avoids duplicate validation.
-   Verification is either `sample_optimized` or `project_full`; every PASS and
-   every recorded IMPROVED result requires the configured build/test command.
+   Verification is either `sample_optimized` or `project_full`; every PASS
+   requires the configured build/test command.
 6. If `smell_verify` returns `success: false`, read `failure_pack` before
    editing again. If the smell guard fails, continue repairing the smell. If
    strict build/test verification fails, repair the compile/test regression or

@@ -32,7 +32,7 @@ FEATURE_ENVY_MIN_LOC = 5
 FEATURE_ENVY_MIN_FOREIGN_ACCESS = 4
 FEATURE_ENVY_FOREIGN_RATIO = 0.6
 FEATURE_ENVY_RATIO_DENOMINATOR_CONTRACT = (
-    "baseline-capped-current-member-access-v1"
+    "current-member-access-v1"
 )
 
 _LOCAL_RECEIVERS = {
@@ -63,10 +63,10 @@ def feature_envy_metric_budget(
 
     Feature Envy remains present only while all three finding conditions hold.
     Consequently the receiver-side pass condition is an OR: either access is
-    below four or the ratio is strictly below 0.6.  The ratio denominator is
-    capped at the frozen baseline member-access count.  Current source may use
-    fewer accesses, but newly added unrelated member/self accesses cannot
-    dilute the ratio.
+    below four or the ratio is strictly below 0.6.  By default the ratio uses
+    the current detector's complete member-access denominator.  The optional
+    cap is retained only for callers that want a diagnostic comparison; the
+    target Guard does not freeze it as an acceptance condition.
 
     ``receiver_ratio_required_access_reduction`` is the smallest receiver
     access reduction that crosses the ratio boundary while other current

@@ -180,6 +180,39 @@ with tempfile.TemporaryDirectory() as tmp:
     else:
         failures.append("missing_method_selector_fails_fast: invalid row was accepted")
 
+    incomplete_sample_test = Path(tmp) / "incomplete-sample-test.csv"
+    incomplete_sample_test.write_text(
+        "sample_id,language,smell_type,project_name,project_path,location,"
+        "target_context_json,test_file,test_command,verification_mode\n"
+        + '1,java,long_method,p,/tmp/p,src/Foo.java:method=target|line=42,'
+        + '"{}",,mvn-test,project_full\n',
+        encoding="utf-8",
+    )
+    try:
+        R._load_samples(incomplete_sample_test)
+    except ValueError as exc:
+        check_true(
+            "sample_test_spec_must_be_a_complete_pair",
+            "SAMPLE_TEST_SPEC_INCOMPLETE" in str(exc),
+        )
+    else:
+        failures.append(
+            "sample_test_spec_must_be_a_complete_pair: command-only project_full "
+            "row was accepted"
+        )
+
+    project_full_without_sample_test = Path(tmp) / "project-full-only.csv"
+    project_full_without_sample_test.write_text(
+        "sample_id,language,smell_type,project_name,project_path,location,"
+        "target_context_json,test_file,test_command,verification_mode\n"
+        + '1,java,long_method,p,/tmp/p,src/Foo.java:method=target|line=42,'
+        + '"{}",,,project_full\n',
+        encoding="utf-8",
+    )
+    project_full_only = R._load_samples(project_full_without_sample_test)
+    check("project_full_sample_test_location_optional", project_full_only[0].test_location, "")
+    check("project_full_sample_test_command_optional", project_full_only[0].test_command, "")
+
     data_clumps = Path(tmp) / "data-clumps.csv"
     data_clumps.write_text(
         "sample_id,language,smell_type,project_name,project_path,location,target_context_json\n"
@@ -239,6 +272,32 @@ check_true(
     and "communicate(timeout=" in inspect.getsource(R._run),
 )
 
+original_subprocess_run = R.subprocess.run
+snapshot_timeouts: list[float | None] = []
+
+
+def _blocked_process_snapshot(*args, **kwargs):
+    snapshot_timeouts.append(kwargs.get("timeout"))
+    raise subprocess.TimeoutExpired(args[0], kwargs.get("timeout"))
+
+
+R.subprocess.run = _blocked_process_snapshot
+try:
+    snapshot_started = time.monotonic()
+    snapshot_rows, snapshot_descendants = R._process_tree_snapshot(987654321)
+finally:
+    R.subprocess.run = original_subprocess_run
+check("blocked_process_snapshot_rows", snapshot_rows, {})
+check("blocked_process_snapshot_descendants", snapshot_descendants, set())
+check_true(
+    "process_snapshot_has_hard_timeout",
+    snapshot_timeouts == [R.PROCESS_SNAPSHOT_TIMEOUT_SECONDS],
+)
+check_true(
+    "blocked_process_snapshot_returns_promptly",
+    time.monotonic() - snapshot_started < 1,
+)
+
 
 class _NeverReapedProcess:
     pid = 987654321
@@ -293,6 +352,12 @@ check(
 parser = R.build_parser()
 parsed = parser.parse_args(["--dataset", "/tmp/input.csv", "--sample-deadline", "2400"])
 check("sample_deadline_public_entry", parsed.sample_deadline, 2400)
+check(
+    "final_verify_reserve_default",
+    parsed.final_verify_reserve,
+    R.DEFAULT_FINAL_VERIFY_RESERVE_SECONDS,
+)
+check("agent_phase_excludes_final_reserve", R._agent_phase_seconds(parsed), 2100)
 original_monotonic = R.time.monotonic
 R.time.monotonic = lambda: 17.0
 try:
@@ -775,16 +840,19 @@ for name, raw in [
         failures.append(f"{name}: expected ValueError")
     except ValueError as exc:
         check_true(name, str(exc).startswith("INVALID_LOOP_POLICY:"))
-try:
-    parse_command_policy(
-        "--verification-mode=sample_optimized --allow-test-changes -- task"
-    )
-    failures.append("test_changes_require_project_full: expected ValueError")
-except ValueError as exc:
-    check_true(
-        "test_changes_require_project_full",
-        str(exc).startswith("TEST_CHANGE_REQUIRES_PROJECT_FULL:"),
-    )
+sample_test_changes = parse_command_policy(
+    "--verification-mode=sample_optimized --allow-test-changes -- task"
+)
+check(
+    "explicit_sample_mode_allows_test_changes",
+    sample_test_changes.verification_mode,
+    "sample_optimized",
+)
+check(
+    "explicit_sample_mode_freezes_test_change_policy",
+    sample_test_changes.allow_test_changes,
+    True,
+)
 
 print("== _parse_session_id_from_json_events ==")
 # Real --format json event format: sessionID is a TOP-LEVEL field.
@@ -838,7 +906,7 @@ def command_state(
             **terminal_receipt,
             "formalVerificationReceipt": (
                 {
-                    "schema_version": "smell.formal-verification-receipt/v1",
+                    "schema_version": "smell.formal-verification-receipt/v2",
                     "terminal_stage": "formal_verify",
                     "status": "PASS",
                     "success": True,
@@ -847,7 +915,19 @@ def command_state(
                     "candidate_identity": candidate_identity,
                     "outcome": "pass",
                     "diagnostic_signature": "PASS",
-                    "guard": {"success": True, "failure_count": 0, "artifact_ref": "/tmp/guard.json"},
+                    "guard": {
+                        "success": True,
+                        "outcome": "passed",
+                        "failure_count": 0,
+                        "unresolved_count": 0,
+                        "artifact_ref": "/tmp/guard.json",
+                    },
+                    "candidate_edit": {
+                        "success": True,
+                        "status": "PRODUCTION_EDIT_PRESENT",
+                        "has_production_diff": True,
+                        "changed_production_source_file_count": 1,
+                    },
                     "build_test": {
                         "success": True,
                         "reason": "",
@@ -973,7 +1053,19 @@ def formal_pass_payload(loop: dict, state: dict) -> dict:
         "status": "PASS",
         "resolution": "resolved",
         "project_full_executed": True,
-        "smell_guard": {"success": True, "failure_count": 0, "results": []},
+        "smell_guard": {
+            "success": True,
+            "outcome": "passed",
+            "failure_count": 0,
+            "unresolved_count": 0,
+            "results": [],
+        },
+        "candidate_edit_guard": {
+            "success": True,
+            "status": "PRODUCTION_EDIT_PRESENT",
+            "has_production_diff": True,
+            "changed_production_source_file_count": 1,
+        },
         "build_test_guard": {
             "success": True,
             "verification_mode": "project_full",
@@ -2245,10 +2337,10 @@ check_true(
     run_sample_source.index("sample_deadline_monotonic =")
     < run_sample_source.index("_run_capture_baseline("),
 )
-check(
-    "one_absolute_deadline_covers_baseline_and_final",
-    run_sample_source.count("deadline_monotonic=sample_deadline_monotonic"),
-    2,
+check_true(
+    "phase_deadlines_separate_model_from_final",
+    run_sample_source.count("deadline_monotonic=agent_phase_deadline_monotonic") == 1
+    and run_sample_source.count("deadline_monotonic=sample_deadline_monotonic") == 1,
 )
 check_true(
     "timeout_pass_is_normalized_before_persistence",
@@ -2290,8 +2382,10 @@ for failure_name, failure_rc, expected_status in (
     )
 runner_help = R.build_parser().format_help()
 check_true(
-    "sample_deadline_help_has_no_per_phase_or_shutdown_grace",
-    "per-phase" not in runner_help and "60-second" not in runner_help,
+    "sample_deadline_help_declares_final_reserve",
+    "--final-verify-reserve" in runner_help
+    and "reserved exclusively" in runner_help
+    and "independent runner" in runner_help,
 )
 check_true(
     "command_metadata_has_no_shutdown_grace_budget",
@@ -2335,7 +2429,7 @@ loop = {
 terminal = None
 if continued:
     formal_receipt = {
-        "schema_version": "smell.formal-verification-receipt/v1",
+        "schema_version": "smell.formal-verification-receipt/v2",
         "terminal_stage": "formal_verify",
         "status": "PASS",
         "success": True,
@@ -2350,7 +2444,19 @@ if continued:
         },
         "outcome": "pass",
         "diagnostic_signature": "PASS",
-        "guard": {"success": True, "failure_count": 0, "artifact_ref": "/tmp/guard"},
+        "guard": {
+            "success": True,
+            "outcome": "passed",
+            "failure_count": 0,
+            "unresolved_count": 0,
+            "artifact_ref": "/tmp/guard",
+        },
+        "candidate_edit": {
+            "success": True,
+            "status": "PRODUCTION_EDIT_PRESENT",
+            "has_production_diff": True,
+            "changed_production_source_file_count": 1,
+        },
         "build_test": {
             "success": True,
             "reason": "",
@@ -2694,7 +2800,8 @@ print(json.dumps({"type": "message", "sessionID": "ses_zero_verify"}))
         opencode_auth_json="disabled",
         opencode_base_url="",
         projects="",
-        sample_deadline=60,
+        sample_deadline=600,
+        final_verify_reserve=60,
         allow_test_changes=False,
         refactoring_backend="idea",
         loop_mode="verify-failure",
@@ -2728,14 +2835,19 @@ print(json.dumps({"type": "message", "sessionID": "ses_zero_verify"}))
         (artifacts / "command.json").read_text(encoding="utf-8")
     )
     check(
-        "command_audits_shared_sample_deadline_scope",
+        "command_audits_phase_partitioned_scope",
         first_command["time_budget"]["scope"],
-        "baseline-model-continuations-and-runner-final",
+        "phase-partitioned-sample-budget",
     )
     check(
-        "command_audits_remaining_final_budget",
+        "command_audits_reserved_final_budget",
         first_command["time_budget"]["final_verify_budget"],
-        "remaining-sample-budget",
+        "reserved-phase-budget",
+    )
+    check(
+        "command_audits_final_reserve_seconds",
+        first_command["time_budget"]["final_verify_reserved_seconds"],
+        60,
     )
     check("command_audits_event_watchdog", first_command["time_budget"]["idle_watchdog_enabled"], True)
     check(
@@ -2954,6 +3066,54 @@ time.sleep(3)
         and "stdout_drain_ms" in silent_termination["shutdown"],
     )
 
+    heartbeat_only = temp / "fake-opencode-heartbeat-only"
+    heartbeat_only.write_text(
+        """#!/usr/bin/env python3
+import json
+import os
+import time
+from pathlib import Path
+
+heartbeat = Path(os.environ["SMELL_MODEL_STREAM_HEARTBEAT_FILE"])
+for index in range(6):
+    temporary = heartbeat.with_suffix(".tmp")
+    temporary.write_text(json.dumps({"delta_events": index + 1}) + "\\n", encoding="utf-8")
+    temporary.replace(heartbeat)
+    time.sleep(0.35)
+""",
+        encoding="utf-8",
+    )
+    os.chmod(heartbeat_only, 0o755)
+    heartbeat_artifacts = temp / "heartbeat-artifacts"
+    heartbeat_artifacts.mkdir()
+    heartbeat_rc, _, heartbeat_reason = R._run_opencode(
+        Sample(
+            sample_id="heartbeat-only",
+            language="python",
+            smell="long_method",
+            project_name="p",
+            project_root=project,
+            location="a.py:method=f|line=1",
+            evidence="",
+            raw={},
+        ),
+        heartbeat_artifacts,
+        argparse.Namespace(**{**vars(base_args), "opencode_bin": str(heartbeat_only)}),
+        "smell-refactor-agent",
+        "project_full",
+        hard_timeout_seconds=5,
+    )
+    check("model_stream_heartbeat_keeps_turn_alive", heartbeat_rc, 0)
+    check("model_stream_heartbeat_is_not_terminated", heartbeat_reason, "")
+    heartbeat_command = json.loads(
+        (heartbeat_artifacts / "command.json").read_text(encoding="utf-8")
+    )
+    check(
+        "model_stream_heartbeat_watchdog_source",
+        heartbeat_command["time_budget"]["idle_watchdog_activity_sources"],
+        ["opencode_json_event", "model_stream_delta"],
+    )
+
     periodic = temp / "fake-opencode-periodic"
     periodic.write_text(
         """#!/usr/bin/env python3
@@ -3167,8 +3327,24 @@ check_true(
     "Profile-closure protocol" in god_class_skill
     and "combined removal is projected to make the" in god_class_skill
     and "complete target Guard profile false" in god_class_skill
-    and "If verification returns `IMPROVED`" in god_class_skill
+    and "If verification reports that the frozen finding remains" in god_class_skill
     and "next cohesive cluster" in god_class_skill,
+)
+
+active_prompt_paths = sorted(
+    (ROOT / ".opencode" / "agents").rglob("*.md")
+) + sorted((ROOT / ".opencode" / "skills").rglob("*.md"))
+active_improved_prompts = [
+    path.relative_to(ROOT).as_posix()
+    for path in active_prompt_paths
+    if "IMPROVED" in path.read_text(encoding="utf-8")
+]
+check("active_prompts_have_no_improved_protocol", active_improved_prompts, [])
+check_true(
+    "default_config_has_no_improved_threshold",
+    "min_improved_relative_reduction" not in (
+        ROOT / "runtime" / "python" / "smell_core" / "defaults" / "refactor.yaml"
+    ).read_text(encoding="utf-8"),
 )
 
 long_method_skill = primary_java_skill_reference("long_method").read_text(encoding="utf-8")

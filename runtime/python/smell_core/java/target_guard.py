@@ -292,33 +292,55 @@ def _normalize(smell: str, value: Mapping[str, Any]) -> dict[str, Any]:
     identity = result.get("entity_identity")
     if not isinstance(identity, dict):
         identity = {}
-    violations = result.get("guard_violations")
-    if not isinstance(violations, list):
-        violations = []
-    # Presence is the primary Guard verdict and is what distinguishes
-    # IMPROVED from RESOLVED.  It is not a structural regression.
+    raw_violations = result.get("guard_violations")
+    if not isinstance(raw_violations, list):
+        raw_violations = []
+    # Presence is the primary Guard verdict and distinguishes a remaining
+    # frozen finding from a resolved one. It is not a structural regression.
     violations = [
         item
-        for item in violations
+        for item in raw_violations
         if not (
             item == "TARGET_SMELL_REMAINS"
             or isinstance(item, Mapping)
             and str(item.get("code") or "") == "TARGET_SMELL_REMAINS"
         )
     ]
+    unresolved = result.get("ok") is not True
+    unresolved_reasons: list[str] = []
+    if unresolved:
+        for item in raw_violations:
+            reason = (
+                str(item.get("code") or item.get("message") or "").strip()
+                if isinstance(item, Mapping)
+                else str(item).strip()
+            )
+            if reason and reason not in unresolved_reasons:
+                unresolved_reasons.append(reason)
+        error = str(result.get("error") or "").strip()
+        witness = result.get("witness")
+        if not error and isinstance(witness, Mapping):
+            error = str(witness.get("error") or "").strip()
+        if error and error not in unresolved_reasons:
+            unresolved_reasons.append(error)
+        if not unresolved_reasons:
+            unresolved_reasons.append("TARGET_GUARD_EVALUATION_FAILED")
+        # Parser, selector, scope, and contract uncertainty is not evidence that
+        # the frozen smell remains. Preserve it as an unresolved evaluation,
+        # never as a smell-specific semantic violation.
+        violations = []
     target_missing = result.get("target_missing") is True
+    closure_status = (
+        "unavailable" if unresolved else "failed" if violations else "passed"
+    )
+    semantic_closure = {
+        "contract_id": f"{rule_id}/semantic-closure/v1",
+        "status": closure_status,
+        "violations": list(violations),
+    }
     absence_allowed = result.get("target_absence_allowed") is True or (
         target_missing
-        and smell
-        in {
-            "long_parameter_list",
-            "feature_envy",
-            "data_clumps",
-            "code_clone_type1",
-            "refused_bequest",
-            "mysterious_name",
-            "dead_code",
-        }
+        and not unresolved
         and not violations
     )
     return {
@@ -332,6 +354,11 @@ def _normalize(smell: str, value: Mapping[str, Any]) -> dict[str, Any]:
         "entity_identity": identity,
         "witness": result.get("witness") or {},
         "guard_violations": violations,
+        "guard_evaluation": {
+            "status": "unresolved" if unresolved else "evaluated",
+            "reasons": unresolved_reasons,
+        },
+        "semantic_closure": semantic_closure,
         # Temporary wire aliases keep the non-Java bridge/result consumer
         # stable.  They are not a detector fallback and are not frozen in c000.
         "detector": rule_id,

@@ -148,7 +148,13 @@ def _fixture(root: Path) -> tuple[R.Sample, Path, dict[str, object], dict[str, o
                 "verify_status": "PASS",
                 "build_test_success": True,
             },
-            "smell_guard": {"success": True, "failure_count": 0, "results": []},
+            "smell_guard": {
+                "success": True,
+                "outcome": "passed",
+                "failure_count": 0,
+                "unresolved_count": 0,
+                "results": [],
+            },
             "test_changes": test_changes,
         },
     )
@@ -165,7 +171,19 @@ def _fixture(root: Path) -> tuple[R.Sample, Path, dict[str, object], dict[str, o
         "status": "PASS",
         "resolution": "resolved",
         "project_full_executed": True,
-        "smell_guard": {"success": True, "failure_count": 0, "results": []},
+        "smell_guard": {
+            "success": True,
+            "outcome": "passed",
+            "failure_count": 0,
+            "unresolved_count": 0,
+            "results": [],
+        },
+        "candidate_edit_guard": {
+            "success": True,
+            "status": "PRODUCTION_EDIT_PRESENT",
+            "has_production_diff": True,
+            "changed_production_source_file_count": 1,
+        },
         "build_test_guard": {
             **build_test,
             "details": {
@@ -204,7 +222,7 @@ def _fixture(root: Path) -> tuple[R.Sample, Path, dict[str, object], dict[str, o
         "loop": {"decision": "stop"},
     }
     payload["formal_verification_receipt"] = {
-        "schema_version": "smell.formal-verification-receipt/v1",
+        "schema_version": "smell.formal-verification-receipt/v2",
         "terminal_stage": "formal_verify",
         "status": "PASS",
         "success": True,
@@ -221,8 +239,16 @@ def _fixture(root: Path) -> tuple[R.Sample, Path, dict[str, object], dict[str, o
         "diagnostic_signature": "PASS",
         "guard": {
             "success": True,
+            "outcome": "passed",
             "failure_count": 0,
+            "unresolved_count": 0,
             "artifact_ref": str(paths["guard_evidence"]),
+        },
+        "candidate_edit": {
+            "success": True,
+            "status": "PRODUCTION_EDIT_PRESENT",
+            "has_production_diff": True,
+            "changed_production_source_file_count": 1,
         },
         "build_test": {
             "success": True,
@@ -414,7 +440,7 @@ def _pass_payload(*, language: str = "python") -> dict[str, object]:
         "diff": "/tmp/diff.patch",
     }
     receipt = {
-        "schema_version": "smell.formal-verification-receipt/v1",
+        "schema_version": "smell.formal-verification-receipt/v2",
         "terminal_stage": "formal_verify",
         "status": "PASS",
         "success": True,
@@ -431,8 +457,16 @@ def _pass_payload(*, language: str = "python") -> dict[str, object]:
         "diagnostic_signature": "PASS",
         "guard": {
             "success": True,
+            "outcome": "passed",
             "failure_count": 0,
+            "unresolved_count": 0,
             "artifact_ref": artifacts["guard_evidence"],
+        },
+        "candidate_edit": {
+            "success": True,
+            "status": "PRODUCTION_EDIT_PRESENT",
+            "has_production_diff": True,
+            "changed_production_source_file_count": 1,
         },
         "build_test": {
             "success": True,
@@ -453,7 +487,19 @@ def _pass_payload(*, language: str = "python") -> dict[str, object]:
         "resolution": "resolved",
         "termination_reason": "PASS",
         "project_full_executed": True,
-        "smell_guard": {"success": True, "failure_count": 0, "results": []},
+        "smell_guard": {
+            "success": True,
+            "outcome": "passed",
+            "failure_count": 0,
+            "unresolved_count": 0,
+            "results": [],
+        },
+        "candidate_edit_guard": {
+            "success": True,
+            "status": "PRODUCTION_EDIT_PRESENT",
+            "has_production_diff": True,
+            "changed_production_source_file_count": 1,
+        },
         "build_test_guard": {
             "success": True,
             "verification_mode": "project_full",
@@ -558,6 +604,78 @@ def _authorized_receipt_fixture(
     return sample, sample_dir, payload, trace, history
 
 
+def _check_receipt_v2_tampering() -> None:
+    baseline = _pass_payload()
+    baseline["smell_guard"].update({
+        "outcome": "passed",
+        "unresolved_count": 0,
+    })
+    baseline["formal_verification_receipt"]["guard"].update({
+        "outcome": "passed",
+        "unresolved_count": 0,
+    })
+    candidate_edit = {
+        "success": True,
+        "status": "PRODUCTION_EDIT_PRESENT",
+        "has_production_diff": True,
+        "changed_production_source_file_count": 1,
+    }
+    baseline["candidate_edit_guard"] = copy.deepcopy(candidate_edit)
+    baseline["formal_verification_receipt"]["candidate_edit"] = copy.deepcopy(
+        candidate_edit
+    )
+    assert validate_formal_verification_decision(baseline) is not None, baseline
+
+    unresolved_outcome = copy.deepcopy(baseline)
+    unresolved_outcome["smell_guard"]["outcome"] = "unresolved"
+    unresolved_outcome["formal_verification_receipt"]["guard"]["outcome"] = (
+        "unresolved"
+    )
+    assert validate_formal_verification_decision(unresolved_outcome) is None
+
+    unresolved_count = copy.deepcopy(baseline)
+    unresolved_count["smell_guard"]["unresolved_count"] = 1
+    unresolved_count["formal_verification_receipt"]["guard"][
+        "unresolved_count"
+    ] = 1
+    assert validate_formal_verification_decision(unresolved_count) is None
+
+    mismatched_guard = copy.deepcopy(baseline)
+    mismatched_guard["formal_verification_receipt"]["guard"]["outcome"] = (
+        "unresolved"
+    )
+    assert validate_formal_verification_decision(mismatched_guard) is None
+
+    missing_candidate_edit = copy.deepcopy(baseline)
+    missing_candidate_edit.pop("candidate_edit_guard")
+    missing_candidate_edit["formal_verification_receipt"].pop("candidate_edit")
+    assert validate_formal_verification_decision(missing_candidate_edit) is None
+
+    false_candidate_edit = copy.deepcopy(baseline)
+    false_candidate_edit["candidate_edit_guard"].update({
+        "success": False,
+        "status": "EDIT_REQUIRED",
+        "has_production_diff": False,
+        "changed_production_source_file_count": 0,
+    })
+    false_candidate_edit["formal_verification_receipt"]["candidate_edit"] = (
+        copy.deepcopy(false_candidate_edit["candidate_edit_guard"])
+    )
+    assert validate_formal_verification_decision(false_candidate_edit) is None
+
+    mismatched_candidate_edit = copy.deepcopy(baseline)
+    mismatched_candidate_edit["formal_verification_receipt"]["candidate_edit"][
+        "changed_production_source_file_count"
+    ] = 2
+    assert validate_formal_verification_decision(mismatched_candidate_edit) is None
+
+    legacy_v1 = copy.deepcopy(baseline)
+    legacy_v1["formal_verification_receipt"]["schema_version"] = (
+        "smell.formal-verification-receipt/v1"
+    )
+    assert validate_formal_verification_decision(legacy_v1) is None
+
+
 def _check_receipt_reuse(root: Path) -> None:
     sample, sample_dir, payload, trace, history = _authorized_receipt_fixture(root)
     args = argparse.Namespace(projects="", sample_deadline=60, allow_test_changes=True)
@@ -632,8 +750,10 @@ def _check_receipt_reuse(root: Path) -> None:
         R._capture_candidate_snapshot = original_snapshot
         R._run_verify = original_run_verify
     assert snapshot_deadlines == [deadline], snapshot_deadlines
-    assert verify_deadlines == [deadline], verify_deadlines
-    assert timeout_rc == 124 and timeout_payload["accepted"] is False, timeout_payload
+    assert verify_deadlines == [], verify_deadlines
+    assert timeout_rc != 0 and timeout_payload["accepted"] is False, timeout_payload
+    assert timeout_payload["status"] == "FINAL_VERIFY_BUDGET_EXHAUSTED", timeout_payload
+    assert timeout_audit["reason"] == "FINAL_VERIFY_BUDGET_EXHAUSTED", timeout_audit
     assert timeout_audit["reuse_rejected_reason"] == "SAMPLE_DEADLINE_REACHED", timeout_audit
 
     java_root = root / "java-direct-output-cleanup"
@@ -735,6 +855,19 @@ def _check_receipt_reuse(root: Path) -> None:
         assert receipt["reused"] is False, (reason, receipt)
         assert receipt["reuse_rejected_reason"] == reason, (reason, receipt)
         return decision, receipt
+
+    original_snapshot = R._capture_candidate_snapshot
+
+    def no_production_snapshot(*snapshot_args, **snapshot_kwargs):
+        current = original_snapshot(*snapshot_args, **snapshot_kwargs)
+        current["change_audit"]["category_counts"]["production"] = 0
+        return current
+
+    R._capture_candidate_snapshot = no_production_snapshot
+    try:
+        assert_fresh("CURRENT_DIFF_MISMATCH")
+    finally:
+        R._capture_candidate_snapshot = original_snapshot
 
     assert_fresh(
         "IDEA_REQUIRES_FRESH_VERIFY",
@@ -850,13 +983,26 @@ def _check_receipt_reuse(root: Path) -> None:
         "status": "OPENCODE_TIMEOUT",
         "resolution": "rejected",
     }
-    deadline_decision, _ = assert_fresh(
-        "SAMPLE_DEADLINE_REACHED",
-        deadline_monotonic=time.monotonic() - 1,
-        fresh_payload=timeout_payload,
-        fresh_returncode=124,
-    )
+    calls.clear()
+    R._run_verify = unexpected_verify
+    try:
+        _, deadline_decision, deadline_audit = R._runner_final_verify(
+            sample,
+            sample_dir,
+            args,
+            "project_full",
+            baseline_seal="c000-seal",
+            deadline_monotonic=time.monotonic() - 1,
+            opencode_returncode=0,
+            last_trace=trace,
+            agent_verification_history=history,
+        )
+    finally:
+        R._run_verify = original_run_verify
+    assert calls == [], calls
     assert deadline_decision["accepted"] is False, deadline_decision
+    assert deadline_decision["status"] == "FINAL_VERIFY_BUDGET_EXHAUSTED", deadline_decision
+    assert deadline_audit["reuse_rejected_reason"] == "SAMPLE_DEADLINE_REACHED", deadline_audit
 
     runtime_decision, _ = assert_fresh(
         "OPENCODE_NONZERO",
@@ -866,6 +1012,7 @@ def _check_receipt_reuse(root: Path) -> None:
 
 
 def main() -> int:
+    _check_receipt_v2_tampering()
     with tempfile.TemporaryDirectory(prefix="runner-confirm-only-") as raw:
         root = Path(raw)
         reuse_root = root / "reuse"
@@ -1207,6 +1354,29 @@ def main() -> int:
         assert nonaccept_decision["accepted"] is False, nonaccept_decision
         assert nonaccept_audit["reason"] == "FRESH_VERIFY_SKIPPED_INSUFFICIENT_BUDGET", nonaccept_audit
         assert nonaccept_audit["source"] == "agent_formal_terminal", nonaccept_audit
+
+        calls.clear()
+        R._run_verify = unexpected_fresh
+        try:
+            exhausted_rc, exhausted_decision, exhausted_audit = R._runner_final_verify(
+                sample,
+                sample_dir,
+                args,
+                "sample_optimized",
+                baseline_seal="c000-seal",
+                deadline_monotonic=time.monotonic() + 1,
+                opencode_returncode=0,
+                last_trace=formal_trace,
+                agent_verification_history=[],
+            )
+        finally:
+            R._run_verify = original_run_verify
+        assert calls == [], calls
+        assert exhausted_rc != 0, exhausted_rc
+        assert exhausted_decision["status"] == "FINAL_VERIFY_BUDGET_EXHAUSTED", exhausted_decision
+        assert exhausted_decision["accepted"] is False, exhausted_decision
+        assert exhausted_audit["reason"] == "FINAL_VERIFY_BUDGET_EXHAUSTED", exhausted_audit
+        assert exhausted_audit["promotion_authorized"] is False, exhausted_audit
 
         stale_state = _state(
             generation=2,

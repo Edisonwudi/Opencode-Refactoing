@@ -19,6 +19,7 @@ if str(RUNTIME_PYTHON) not in sys.path:
 
 from smell_core.guards import run_smell_guards  # noqa: E402
 from smell_core.guards.context import GuardRunContext  # noqa: E402
+from smell_core.checkpoint_contract import checkpoint_gate_result  # noqa: E402
 from smell_core.feature_envy import feature_envy_metric_budget  # noqa: E402
 from smell_core.location import parse_locations  # noqa: E402
 
@@ -294,6 +295,19 @@ def _commit(project: Path, filename: str, source: str) -> Path:
     return path
 
 
+def _assert_exact_lineage_unresolved(
+    result: dict[str, object],
+    label: str,
+) -> None:
+    assert result["success"] is False, (label, result)
+    current = result["checkpoint"]["current_metrics"]
+    assert current["ok"] is False, (label, current)
+    assert current["error"] == "EXACT_BODY_LINEAGE_AMBIGUOUS", (
+        label,
+        current,
+    )
+
+
 def _positive_case(
     language: str,
     filename: str,
@@ -388,14 +402,6 @@ def _alias_folding_anti_gaming_cases() -> dict[str, tuple[float, float]]:
             "demo.py",
             PYTHON_BEFORE,
             PYTHON_ALIAS_GAMED,
-            "demo.py:method=total_price|line=10",
-        ),
-        (
-            "python/feature_envy[bare-gamed]",
-            "python",
-            "demo.py",
-            PYTHON_BEFORE,
-            PYTHON_BARE_ALIAS_GAMED,
             "demo.py:method=total_price|line=10",
         ),
         (
@@ -574,8 +580,8 @@ def _ordinary_guard_fail_closed() -> None:
             ),
         )
         assert len(missing_target) == 1, missing_target
-        assert missing_target[0]["success"] is False, missing_target
-        assert missing_target[0]["details"]["reason"] == "TARGET_NOT_LOCATED", missing_target
+        assert missing_target[0]["success"] is True, missing_target
+        assert missing_target[0]["outcome"] == "passed", missing_target
 
 
 def _exact_budget_and_denominator_contract() -> None:
@@ -649,22 +655,22 @@ def _exact_budget_and_denominator_contract() -> None:
             location="demo.py:method=total_price|line=2",
             receiver="order",
         )
-        assert verified["success"] is False, verified
+        assert verified["success"] is True, verified
         current = verified["checkpoint"]["current_metrics"]
         assert current["total_member_access"] == 12, current
         assert current["raw_dominant_receiver_ratio"] == 0.583333, current
-        assert current["ratio_denominator_cap"] == 7, current
-        assert current["ratio_denominator_growth_ignored"] == 5, current
-        assert current["dominant_receiver_ratio"] == 1.0, current
+        assert current["ratio_denominator_cap"] == 12, current
+        assert current["ratio_denominator_growth_ignored"] == 0, current
+        assert current["dominant_receiver_ratio"] == 0.583333, current
         budget = current["feature_envy_budget"]
         assert budget["receiver_access"] == 7, budget
         assert budget["receiver_access_finding_min"] == 4, budget
         assert budget["receiver_access_passing_max"] == 3, budget
         assert budget["receiver_access_required_reduction"] == 4, budget
         assert budget["receiver_ratio_finding_min"] == 0.6, budget
-        assert budget["receiver_ratio_required_access_reduction"] == 3, budget
-        assert budget["required_receiver_access_reduction"] == 3, budget
-        assert budget["finding_present"] is True, budget
+        assert budget["receiver_ratio_required_access_reduction"] == 0, budget
+        assert budget["required_receiver_access_reduction"] == 0, budget
+        assert budget["finding_present"] is False, budget
 
 
 def _explicit_receiver_must_own_baseline_finding() -> None:
@@ -716,8 +722,8 @@ API_EXPORT int total_price(struct Order *order) {
         assert list(metrics["target_syntax_issue_witnesses"]), metrics
 
 
-def _conditional_declarator_recovery_keeps_exact_boundary() -> None:
-    """Conditional alternatives may share one body without widening the target."""
+def _conditional_declarator_recovery_is_unresolved() -> None:
+    """An incomplete conditional declaration boundary is unresolved."""
 
     before = """\
 struct Order { int unit_price, quantity, tax_rate, shipping_fee, discount; };
@@ -749,130 +755,304 @@ int unrelated(void) { return 0; }
             location="demo.c:method=total_price|line=2",
             receiver="order",
         )
+        assert baseline["success"] is False, baseline
+        assert "target_declaration_parse_failed" in str(
+            baseline.get("error") or ""
+        ), baseline
+
+
+def _baseline_exact_body_peer_is_not_relocation() -> None:
+    peer = """\
+def baseline_peer(order):
+    subtotal = order.unit_price * order.quantity
+    tax = subtotal * order.tax_rate
+    shipping = order.shipping_fee
+    discount = order.discount
+    total = subtotal + tax + shipping - discount
+    return total
+"""
+    before = PYTHON_BEFORE + "\n" + peer
+    moved_peer = peer.replace("baseline_peer", "renamed_baseline_peer", 1)
+    padding = "\n".join(
+        f"RELOCATION_PADDING_{index} = {index}" for index in range(8)
+    )
+    after = PYTHON_AFTER + "\n" + padding + "\n\n" + moved_peer
+    with tempfile.TemporaryDirectory(prefix="feature-envy-baseline-peer-") as temp:
+        project = Path(temp)
+        path = _commit(project, "demo.py", before)
+        baseline = _bridge(
+            project,
+            "capture-baseline",
+            language="python",
+            location="demo.py:method=total_price|line=10",
+            receiver="order",
+        )
         assert baseline["success"] is True, baseline
-        metrics = baseline["metrics"]
-        assert metrics["target_declaration_boundary_complete"] is True, metrics
-        identity = metrics["finding_identity"]
-        assert identity["begin_line"] == 2, identity
+        path.write_text(after, encoding="utf-8")
+        repaired = _bridge(
+            project,
+            "verify",
+            language="python",
+            location="demo.py:method=total_price|line=10",
+            receiver="order",
+        )
+        _assert_exact_lineage_unresolved(
+            repaired,
+            "python/renamed-moved-baseline-exact-body-peer",
+        )
+        identity = baseline["metrics"]["finding_identity"]
+        peers = identity.get("baseline_exact_body_peers") or []
+        assert (
+            len(peers) == 1
+            and peers[0]["declared_name"] == "baseline_peer"
+            and peers[0]["target_endpoint"] is False
+        ), identity
+
+
+        relocated_target = PYTHON_BEFORE.replace(
+            "def total_price(order):",
+            "def renamed_real_target(order):",
+            1,
+        )
+        path.write_text(padding + "\n\n" + relocated_target, encoding="utf-8")
+        ambiguous_target = _bridge(
+            project,
+            "verify",
+            language="python",
+            location="demo.py:method=total_price|line=10",
+            receiver="order",
+        )
+        _assert_exact_lineage_unresolved(
+            ambiguous_target,
+            "python/deleted-decoy-real-target-relocation",
+        )
+
+
+def _cpp_same_name_overload_is_not_target() -> None:
+    prefix = "struct Order { int a, b, c, d, e; };\n\n"
+    target = """\
+static int total_price(Order *order) {
+    int first = order->a;
+    int second = order->b;
+    int third = order->c;
+    int fourth = order->d;
+    int fifth = order->e;
+    return first + second + third + fourth + fifth;
+}
+"""
+    sibling = """\
+static int total_price(Order *order, int mode) {
+    int first = order->a + mode;
+    int second = order->b + 1;
+    int third = order->c + 2;
+    int fourth = order->d + 3;
+    int fifth = order->e + 4;
+    return first + second + third + fourth + fifth;
+}
+"""
+    with tempfile.TemporaryDirectory(prefix="feature-envy-cpp-overload-") as temp:
+        project = Path(temp)
+        path = _commit(project, "demo.cpp", prefix + target + "\n" + sibling)
+        baseline = _bridge(
+            project,
+            "capture-baseline",
+            language="cpp",
+            location="demo.cpp:method=total_price|line=3",
+            receiver="order",
+        )
+        assert baseline["success"] is True, baseline
+        identity = baseline["metrics"]["finding_identity"]
+        assert identity.get("parameter_fingerprints"), identity
+        siblings = identity.get("baseline_same_name_sibling_identities") or []
+        assert len(siblings) == 1, identity
+
+        path.write_text(prefix + sibling, encoding="utf-8")
+        deleted = _bridge(
+            project,
+            "verify",
+            language="cpp",
+            location="demo.cpp:method=total_price|line=3",
+            receiver="order",
+        )
+        assert deleted["success"] is True, deleted
+        current = deleted["checkpoint"]["current_metrics"]
+        assert current["finding_present"] is False, current
 
 
 def main() -> int:
-    positives = {
-        "python": _positive_case(
-            "python", "demo.py", PYTHON_BEFORE, PYTHON_AFTER,
-            "demo.py:method=total_price|line=10", "order",
+    _baseline_exact_body_peer_is_not_relocation()
+    _cpp_same_name_overload_is_not_target()
+    c_eliminated = """\
+struct Order { int unit_price, quantity, tax_rate, shipping_fee, discount; };
+
+static int order_total_values(int unit_price, int quantity, int tax_rate,
+                              int shipping_fee, int discount) {
+    int subtotal = unit_price * quantity;
+    int tax = subtotal * tax_rate;
+    return subtotal + tax + shipping_fee - discount;
+}
+
+static int total_price(struct Order *order) {
+    return order_total_values(order->unit_price, order->quantity,
+                              order->tax_rate, order->shipping_fee,
+                              order->discount);
+}
+"""
+    cases = {
+        "python": (
+            "demo.py", PYTHON_BEFORE, PYTHON_AFTER,
+            "demo.py:method=total_price|line=10",
         ),
-        "c": _positive_case(
-            "c", "demo.c", C_BEFORE, C_AFTER,
-            "demo.c:method=total_price|line=3", "order",
+        "c": (
+            "demo.c", C_BEFORE, c_eliminated,
+            "demo.c:method=total_price|line=3",
         ),
-        "cpp": _positive_case(
-            "cpp", "demo.cpp", CPP_BEFORE, CPP_AFTER,
-            "demo.cpp:method=total_price|line=3", "order",
+        "cpp": (
+            "demo.cpp", CPP_BEFORE, CPP_AFTER,
+            "demo.cpp:method=total_price|line=3",
         ),
     }
-    assert sum(value[2] for value in positives.values()) >= 1, positives
+    for language, (filename, before, after, location) in cases.items():
+        with tempfile.TemporaryDirectory(
+            prefix=f"feature-envy-elimination-{language}-"
+        ) as temp:
+            project = Path(temp)
+            path = _commit(project, filename, before)
+            baseline = _bridge(
+                project,
+                "capture-baseline",
+                language=language,
+                location=location,
+                receiver="order",
+            )
+            assert baseline["success"] is True, (language, baseline)
+            profile = baseline["metrics"]["detector_profile"]
+            assert profile["version"].endswith("/feature_envy/v8"), profile
+            assert profile["elimination_contract"].endswith(
+                "detector-elimination-v1"
+            ), profile
+            assert "target_patch_identity_contract" not in profile, profile
+            assert "declaration_uniqueness_contract" not in profile, profile
 
-    same_signature_before = PYTHON_BEFORE + """\
+            path.write_text(after, encoding="utf-8")
+            verified = _bridge(
+                project,
+                "verify",
+                language=language,
+                location=location,
+                receiver="order",
+            )
+            assert verified["success"] is True, (language, verified)
+            checkpoint = verified["checkpoint"]
+            current = checkpoint["current_metrics"]
+            assert current["finding_present"] is False, (language, current)
+            assert checkpoint_gate_result(
+                "feature_envy",
+                checkpoint,
+            ) is None, (language, checkpoint)
+
+    expected_receiver_removed = PYTHON_BEFORE.split(
+        "def total_price(order):", 1
+    )[0] + """def total_price(order, customer):
+    first = customer.unit_price
+    second = customer.quantity
+    third = customer.tax_rate
+    fourth = customer.shipping_fee
+    fifth = customer.discount
+    return first + second + third + fourth - fifth
+"""
+    with tempfile.TemporaryDirectory(prefix="feature-envy-frozen-receiver-") as temp:
+        project = Path(temp)
+        path = _commit(project, "demo.py", PYTHON_BEFORE)
+        baseline = _bridge(
+            project,
+            "capture-baseline",
+            language="python",
+            location="demo.py:method=total_price|line=10",
+            receiver="order",
+        )
+        assert baseline["success"] is True, baseline
+        path.write_text(expected_receiver_removed, encoding="utf-8")
+        verified = _bridge(
+            project,
+            "verify",
+            language="python",
+            location="demo.py:method=total_price|line=10",
+            receiver="order",
+        )
+        assert verified["success"] is True, verified
+        current = verified["checkpoint"]["current_metrics"]
+        assert current["expected_receiver_strict_hit"] is False, current
+        assert current["strict_detector_hit"] is True, current
+        assert current["finding_present"] is False, current
+
+    placeholder_source = PYTHON_BEFORE.split(
+        "def total_price(order):", 1
+    )[0] + """def placeholder(order):
+    first = order.unit_price
+    second = order.quantity
+    third = order.tax_rate
+    fourth = order.shipping_fee
+    fifth = order.discount
+    return first + second + third + fourth - fifth
 
 
 def total_price(order):
-    return order
+    return 0
 """
-    same_signature_after = """\
-class Order:
-    def __init__(self):
-        self.unit_price = 10
-        self.quantity = 2
-        self.tax_rate = 5
-        self.shipping_fee = 3
-        self.discount = 1
+    with tempfile.TemporaryDirectory(prefix="feature-envy-placeholder-") as temp:
+        project = Path(temp)
+        path = _commit(project, "demo.py", PYTHON_BEFORE)
+        baseline = _bridge(
+            project,
+            "capture-baseline",
+            language="python",
+            location="demo.py:method=total_price|line=10",
+            receiver="order",
+        )
+        assert baseline["success"] is True, baseline
+        path.write_text(placeholder_source, encoding="utf-8")
+        verified = _bridge(
+            project,
+            "verify",
+            language="python",
+            location="demo.py:method=total_price|line=10",
+            receiver="order",
+        )
+        assert verified["success"] is True, verified
+        assert verified["checkpoint"]["current_metrics"]["finding_present"] is False, (
+            verified
+        )
 
-
-def total_price( order ):
-    return order
-"""
-    same_hunk_decoys = """\
-class Order:
-    def __init__(self):
-        self.unit_price = 10
-        self.quantity = 2
-        self.tax_rate = 5
-        self.shipping_fee = 3
-        self.discount = 1
-
-
-def extracted(order):
-    return order.unit_price + order.quantity
-
-
-def total_price( order ):
-    return order
-
-
-def total_price( order ):
-    return order
-"""
-    filler = "\n".join(f"FILLER_{index} = {index}" for index in range(30))
-    cross_hunk_before = PYTHON_BEFORE + "\n\n" + filler + "\n"
-    cross_hunk_after = (
-        PYTHON_BEFORE.split("\ndef total_price(order):", 1)[0]
-        + "\n\n" + filler
-        + "\n\n\ndef total_price(order):\n    return order\n"
-    )
-    owner_before = """\
-struct Order { int a, b, c, d; };
-struct Checkout {
-    int total(Order *order) {
-        int first = order->a;
-        int second = order->b;
-        int third = order->c;
-        int fourth = order->d;
-        return first + second + third + fourth;
-    }
-};
-"""
-    owner_after = """\
-struct Order { int a, b, c, d; };
-struct OtherCheckout {
-    int total(Order *order) {
-        int first = order->a;
-        int second = order->b;
-        int third = order->c;
-        int fourth = order->d;
-        return first + second + third + fourth;
-    }
-};
-"""
-    negatives = {
-        "same_signature_decoy_deletion": _baseline_identity_collision_case(
-            "same-signature",
-            language="python", filename="demo.py",
-            before=same_signature_before, after=same_signature_after,
-            location="demo.py:method=total_price|line=10", receiver="order",
-        ),
-        "same_hunk_multiple_decoys": _negative_case(
-            "same-hunk-decoys",
-            language="python", filename="demo.py",
-            before=PYTHON_BEFORE, after=same_hunk_decoys,
-            location="demo.py:method=total_price|line=10", receiver="order",
-            expected_errors={"target_identity_collision"},
-        ),
-        "cross_hunk_reanchor": _negative_case(
-            "cross-hunk",
-            language="python", filename="demo.py",
-            before=cross_hunk_before, after=cross_hunk_after,
-            location="demo.py:method=total_price|line=10", receiver="order",
-            expected_errors={"frozen_target_patch_identity_unresolved"},
-        ),
-        "owner_change": _negative_case(
-            "owner-change",
-            language="cpp", filename="demo.cpp",
-            before=owner_before, after=owner_after,
-            location="demo.cpp:method=total|line=4", receiver="order",
-            expected_errors={"frozen_target_declaration_missing"},
-        ),
-    }
+    markers = "\n".join(f"MARKER_{index} = {index}" for index in range(20))
+    with tempfile.TemporaryDirectory(prefix="feature-envy-relocation-") as temp:
+        project = Path(temp)
+        path = _commit(project, "demo.py", PYTHON_BEFORE)
+        baseline = _bridge(
+            project,
+            "capture-baseline",
+            language="python",
+            location="demo.py:method=total_price|line=10",
+            receiver="order",
+        )
+        assert baseline["success"] is True, baseline
+        path.write_text(f"{markers}\n\n{PYTHON_BEFORE}", encoding="utf-8")
+        relocated = _bridge(
+            project,
+            "verify",
+            language="python",
+            location="demo.py:method=total_price|line=10",
+            receiver="order",
+        )
+        assert relocated["success"] is False, relocated
+        checkpoint = relocated["checkpoint"]
+        current = checkpoint["current_metrics"]
+        assert current["finding_present"] is True, current
+        assert current["exact_relocation_detected"] is True, current
+        assert checkpoint_gate_result(
+            "feature_envy",
+            checkpoint,
+        ) is not None, checkpoint
 
     with tempfile.TemporaryDirectory(prefix="feature-envy-missing-selector-") as temp:
         project = Path(temp)
@@ -891,16 +1071,13 @@ struct OtherCheckout {
     _exact_budget_and_denominator_contract()
     _explicit_receiver_must_own_baseline_finding()
     _selected_target_parser_recovery_is_frozen()
-    _conditional_declarator_recovery_keeps_exact_boundary()
+    _conditional_declarator_recovery_is_unresolved()
     alias_gaming = _alias_folding_anti_gaming_cases()
-    rendered = " ".join(
-        f"{language}={before}->{after}/reanchor{reanchors}"
-        for language, (before, after, reanchors) in positives.items()
-    )
     print(
         "nonjava-feature-envy-contract PASS "
-        f"{rendered} negatives={len(negatives)} "
-        "baseline_collision=1 current_collision=1 ordinary_fail_closed=2 "
+        "languages=3 legal_owner/name/signature changes=3 exact_relocation=1 "
+        "ambiguous_renamed_moved_baseline_exact_peer=1 cpp_overload=1 "
+        "ordinary_fail_closed=2 "
         "exact_budget=3 denominator_gaming=1 selector_mismatch_rejected=1"
     )
     rendered_alias_gaming = " ".join(

@@ -15,14 +15,14 @@ behavior allows it.
 3. Preserve branch effects, loop control, exceptions, resource cleanup, and state-write order
    while completing that set. Do not verify after a cosmetic first extraction when the ledger
    still projects the finding.
-4. If verification returns `IMPROVED`, use the current complexity and returned residual
+4. If verification reports that the frozen finding remains, use the current complexity and returned residual
    deficit to choose the next hotspot. Do not rework an already flattened branch or switch to
    an opaque compound condition.
 
 ## Common verification fit
 
 - The frozen method must fall below the target Guard complexity boundary. Lower complexity
-  while the same finding remains is `IMPROVED`, not PASS.
+  while the same finding remains is not a resolved result or PASS.
 - Cosmetic extraction without flattening the target method is not enough.
 
 ## Common avoid

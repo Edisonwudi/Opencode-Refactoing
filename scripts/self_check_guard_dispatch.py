@@ -77,6 +77,7 @@ def main() -> int:
     missing = run_smell_guards(java)
     assert len(missing) == 1 and missing[0]["success"] is False, missing
     assert missing[0]["details"]["reason"] == "BASELINE_CHECKPOINT_MISSING", missing
+    assert missing[0]["outcome"] == "unresolved", missing
 
     mismatch = run_smell_guards(
         java,
@@ -110,17 +111,33 @@ def main() -> int:
         ),
     )
     assert len(resolved) == 1 and resolved[0]["success"] is True, resolved
+    assert resolved[0]["outcome"] == "passed", resolved
     assert resolved[0]["details"]["guard"] == "checkpoint_contract", resolved
 
     no_guards = _java_config(guards=[])
     guard_failure = run_smell_guards(no_guards)
     assert guard_failure[0]["success"] is False, guard_failure
+    assert guard_failure[0]["outcome"] == "unresolved", guard_failure
     assert "JAVA_GUARD_COUNT_INVALID" in _violation_codes(guard_failure[0]), guard_failure
 
     wrong_guard = _java_config(guards=[{"type": "nested_complexity"}])
     mismatch_failure = run_smell_guards(wrong_guard)
     assert mismatch_failure[0]["success"] is False, mismatch_failure
+    assert mismatch_failure[0]["outcome"] == "unresolved", mismatch_failure
     assert "JAVA_GUARD_SMELL_MISMATCH" in _violation_codes(mismatch_failure[0]), mismatch_failure
+
+    # Build/test configuration belongs exclusively to the formal build/test
+    # guard and must not contaminate the smell verdict.
+    build_disabled_smell = run_smell_guards(
+        _java_config(run_build=False),
+        GuardRunContext(
+            checkpoint_required=True,
+            checkpoint_smell="long_method",
+            checkpoint=checkpoint,
+        ),
+    )
+    assert len(build_disabled_smell) == 1, build_disabled_smell
+    assert build_disabled_smell[0]["outcome"] == "passed", build_disabled_smell
 
     build_disabled = run_build_test_guard(_java_config(run_build=False))
     assert build_disabled["success"] is False, build_disabled
@@ -181,6 +198,7 @@ def main() -> int:
 
     nonjava_missing = run_smell_guards(nonjava)
     assert len(nonjava_missing) == 1 and nonjava_missing[0]["success"] is False, nonjava_missing
+    assert nonjava_missing[0]["outcome"] == "unresolved", nonjava_missing
     assert nonjava_missing[0]["details"]["reason"] == "BASELINE_CHECKPOINT_MISSING", nonjava_missing
 
     nonjava_mismatch = run_smell_guards(
@@ -216,11 +234,13 @@ def main() -> int:
     # PASS is represented once: no second legacy dispatcher may append another
     # success result after the authoritative checkpoint gate.
     assert len(nonjava_resolved) == 1 and nonjava_resolved[0]["success"] is True, nonjava_resolved
+    assert nonjava_resolved[0]["outcome"] == "passed", nonjava_resolved
     assert nonjava_resolved[0]["details"]["guard"] == "checkpoint_contract", nonjava_resolved
 
     unknown = SimpleNamespace(**{**vars(nonjava), "smell": "future_smell", "profile": _profile("future_smell")})
     unknown_result = run_smell_guards(unknown)
     assert len(unknown_result) == 1 and unknown_result[0]["success"] is False, unknown_result
+    assert unknown_result[0]["outcome"] == "unresolved", unknown_result
     assert "Unknown guard type" in str(unknown_result[0]["message"]), unknown_result
 
     nonjava_build = run_build_test_guard(nonjava)

@@ -1,10 +1,10 @@
 """Generic checkpoint acceptance contract.
 
-Adapters expose continuous, threshold-independent metrics.  This module owns
-the single smell verdict shared by every migrated Java smell: an unchanged
-production tree never passes, at least one objective must strictly decrease,
-and the frozen target-Guard finding must disappear. Build/test is the only
-separate final gate.
+Adapters expose continuous, threshold-independent metrics.  Those metrics,
+production-diff checks, target-continuity signals, and semantic-closure checks
+remain diagnostics.  The shared smell verdict itself has one authority: the
+current result for the frozen target-Guard finding.  Build/test is a separate
+final gate.
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from .java.catalog_identity import (
 from .resolution_plan import resolution_plan_next_action
 
 
-CHECKPOINT_CONTRACT_VERSION = 6
+CHECKPOINT_CONTRACT_VERSION = 8
 
 
 @dataclass(frozen=True)
@@ -91,6 +91,9 @@ def evaluate_checkpoint_contract(
             else None
         ),
     )
+    semantic_contract_failure = str(
+        semantic_contract.get("contract_failure") or ""
+    ).strip()
     semantic_contract_preserved = not bool(semantic_contract.get("regressions"))
     current_detector_failure = _current_detector_failure(current)
     progress = bool(
@@ -107,6 +110,8 @@ def evaluate_checkpoint_contract(
         reason = "BASELINE_METRIC_UNAVAILABLE"
     elif current_detector_failure:
         reason = current_detector_failure
+    elif semantic_contract_failure:
+        reason = semantic_contract_failure
     elif target_unlocated:
         reason = "TARGET_NOT_LOCATED"
     elif not current_metric_available:
@@ -128,72 +133,82 @@ def evaluate_checkpoint_contract(
 
 
 def checkpoint_gate_result(smell: str, checkpoint: Mapping[str, Any]) -> dict[str, Any] | None:
-    """Return a guard failure when the shared contract blocks acceptance."""
+    """Return ``remains`` or ``unresolved`` for the frozen finding.
+
+    ``None`` is the compatibility representation of ``passed`` used by the
+    dispatcher.  Metric movement, production diffs, target continuity, and
+    semantic regressions stay in the attached diagnostics but do not decide
+    whether the smell finding disappeared.
+    """
     delta = dict(checkpoint.get("delta") or {})
     current_metrics = checkpoint.get("current_metrics")
-    current_detector_failure = ""
-    if checkpoint.get("required") is True:
-        if not isinstance(current_metrics, Mapping):
-            current_detector_failure = "CURRENT_DETECTOR_UNAVAILABLE"
-        else:
-            current_detector_failure = _current_detector_failure(
-                current_metrics,
-                require_candidate_count=True,
-            )
-    finding_remains = bool(
-        isinstance(current_metrics, Mapping)
-        and current_metrics.get(
-            "target_smell_present", current_metrics.get("finding_present")
-        )
-        is True
-    )
-    data_clumps_project_full_required = bool(
-        smell == "data_clumps"
-        and isinstance(current_metrics, Mapping)
-        and current_metrics.get("project_full_required") is True
-        and str(checkpoint.get("verification_mode") or "").strip()
-        != "project_full"
-    )
-    if (
-        not current_detector_failure
-        and delta.get("metric_progress") is True
-        and not finding_remains
-        and not data_clumps_project_full_required
-    ):
-        return None
     checkpoint_reason = str(checkpoint.get("reason") or "").strip()
-    if checkpoint.get("required") is False and checkpoint_reason:
+    if checkpoint.get("required") is not True:
         reason = checkpoint_reason.upper()
-    elif current_detector_failure:
-        reason = current_detector_failure
-    elif finding_remains and delta.get("metric_progress") is True:
-        reason = "FINDING_REMAINS"
-    elif data_clumps_project_full_required and delta.get("metric_progress") is True:
-        reason = "DATA_CLUMPS_PROJECT_FULL_REQUIRED"
+        reason = reason or "BASELINE_CHECKPOINT_MISSING"
+        outcome = "unresolved"
+    elif not isinstance(current_metrics, Mapping):
+        reason = "CURRENT_DETECTOR_UNAVAILABLE"
+        outcome = "unresolved"
     else:
-        reason = str(delta.get("reason") or "NO_STRUCTURAL_PROGRESS")
+        detector_failure = _current_detector_failure(
+            current_metrics,
+            require_candidate_count=True,
+        )
+        semantic_contract = delta.get("semantic_contract")
+        contract_failure = (
+            str(semantic_contract.get("contract_failure") or "").strip()
+            if isinstance(semantic_contract, Mapping)
+            else ""
+        )
+        if not contract_failure and str(delta.get("reason") or "") in {
+            "GUARD_CONTRACT_UNAVAILABLE",
+            "GUARD_CONTRACT_MISMATCH",
+        }:
+            contract_failure = str(delta.get("reason") or "")
+        if detector_failure:
+            reason = detector_failure
+            outcome = "unresolved"
+        elif contract_failure:
+            reason = contract_failure
+            outcome = "unresolved"
+        else:
+            finding_present = current_metrics.get(
+                "target_smell_present", current_metrics.get("finding_present")
+            )
+            if not isinstance(finding_present, bool):
+                reason = "CURRENT_DETECTOR_RESULT_INVALID"
+                outcome = "unresolved"
+            elif finding_present:
+                reason = "FINDING_REMAINS"
+                outcome = "remains"
+            else:
+                return None
     messages = {
-        "EDIT_REQUIRED": "the unchanged production baseline is not an accepted repair",
         "BASELINE_CHECKPOINT_MISSING": (
             "the immutable baseline checkpoint is missing; verification cannot "
             "fall back to an unfrozen threshold"
         ),
-        "BASELINE_METRIC_UNAVAILABLE": "the immutable baseline has no comparable continuous metric",
         "CURRENT_DETECTOR_UNAVAILABLE": (
             "the target Guard could not produce a valid current snapshot"
         ),
-        "CURRENT_METRIC_UNAVAILABLE": (
-            "the current target Guard snapshot has no metric comparable with "
-            "the immutable baseline"
-        ),
         "CURRENT_DETECTOR_RESULT_INVALID": (
             "the target Guard returned an invalid current match count"
+        ),
+        "GUARD_CONTRACT_UNAVAILABLE": (
+            "the selected Guard provider could not produce its declared semantic closure"
+        ),
+        "GUARD_CONTRACT_MISMATCH": (
+            "the current Guard semantic closure contract differs from c000"
         ),
         "TARGET_AMBIGUOUS": (
             "the current source matches multiple candidates for the frozen finding"
         ),
         "DETECTOR_PROFILE_MISMATCH": (
             "the Guard implementation or profile changed; recapture the immutable baseline"
+        ),
+        "GUARD_PROFILE_MISMATCH": (
+            "the Java Guard implementation or profile differs from the immutable baseline"
         ),
         "CHECKPOINT_RECAPTURE_REQUIRED": (
             "the checkpoint predates schema v4; recapture c000 before editing"
@@ -211,19 +226,22 @@ def checkpoint_gate_result(smell: str, checkpoint: Mapping[str, Any]) -> dict[st
             "the live target selector differs from the selection_context frozen in c000"
         ),
         "FINDING_REMAINS": (
-            "the same frozen target improved but its smell is still present; record this result as IMPROVED, not PASS"
-        ),
-        "NO_STRUCTURAL_PROGRESS": "production source changed, but no checkpoint objective decreased",
-        "TARGET_NOT_LOCATED": "the target entity could not be located after the edits; re-anchor it or restore the target signature instead of making it unreachable",
-        "SEMANTIC_CONTRACT_REGRESSION": "the refactoring violated a smell-specific structural contract",
-        "DATA_CLUMPS_PROJECT_FULL_REQUIRED": (
-            "the controlled declaration migration requires verification_mode=project_full"
+            "the same frozen target-Guard finding is still present"
         ),
     }
+    message = messages.get(reason)
+    if message is None:
+        message = (
+            f"the frozen target finding could not be evaluated ({reason})"
+            if outcome == "unresolved"
+            else messages["FINDING_REMAINS"]
+        )
     return {
         "type": smell,
         "success": False,
-        "message": f"{smell} checkpoint contract: {messages.get(reason, messages['NO_STRUCTURAL_PROGRESS'])}.",
+        "outcome": outcome,
+        "reason": reason,
+        "message": f"{smell} checkpoint contract: {message}.",
         "details": {
             "detector": "checkpoint_contract",
             "checkpoint_id": checkpoint.get("checkpoint_id"),
@@ -233,6 +251,7 @@ def checkpoint_gate_result(smell: str, checkpoint: Mapping[str, Any]) -> dict[st
             "metric_delta": delta,
             "has_production_diff": bool(checkpoint.get("production_diff")),
             "reason": reason,
+            "outcome": outcome,
         },
     }
 
@@ -317,9 +336,6 @@ def checkpoint_feedback_highlights(checkpoint: Mapping[str, Any] | None) -> list
         residual = _guard_residual_feedback(checkpoint.get("resolution_plan"))
         if residual:
             objective_line += "; " + residual
-        best_partial = _best_partial_feedback(checkpoint)
-        if best_partial:
-            objective_line += "; " + best_partial
         highlights.append(objective_line)
     return highlights
 
@@ -367,30 +383,6 @@ def _guard_residual_feedback(value: Any) -> str:
     )
 
 
-def _best_partial_feedback(checkpoint: Mapping[str, Any]) -> str:
-    best = checkpoint.get("best_partial")
-    if not isinstance(best, Mapping):
-        return ""
-    checkpoint_id = str(best.get("checkpoint_id") or "").strip()
-    if not checkpoint_id:
-        return ""
-    if best.get("smell_guard_success") is True and best.get("build_test_success") is False:
-        return (
-            f"BEST_PARTIAL {checkpoint_id} already clears the smell; preserve its production structure "
-            "and repair only the build/test regression"
-        )
-    if checkpoint.get("regressed_from_best_partial") is True:
-        patch = str(best.get("production_patch") or "").strip()
-        reference = f" in {patch}" if patch else ""
-        return (
-            f"BEST_PARTIAL {checkpoint_id} is structurally better; inspect its production-only patch"
-            f"{reference} and recover only lost production edits before continuing"
-        )
-    if checkpoint.get("current_is_best_partial") is True:
-        return f"BEST_PARTIAL {checkpoint_id} saved; do not undo these metric gains"
-    return ""
-
-
 def _integer(value: Any) -> int | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
@@ -421,6 +413,9 @@ def _semantic_contract_delta(
     changed_production_source_files: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """Compare route-independent semantic contracts captured by adapters."""
+    declared_closure = _declared_semantic_closure_delta(baseline, current)
+    if declared_closure is not None:
+        return declared_closure
     guard_violations = current.get("guard_violations")
     if isinstance(guard_violations, list) and guard_violations:
         regressions = [
@@ -494,67 +489,6 @@ def _semantic_contract_delta(
                 f"{item.get('method', '')}"
                 for item in additions
             ],
-        }
-    if smell == "data_clumps":
-        if current.get("finding_present") is True:
-            return {"applicable": False, "regressions": []}
-        continuity_ok = current.get("continuity_ok") is True
-        count = _integer(current.get("continuity_occurrence_count"))
-        passing_max = _integer(current.get("passing_max"))
-        occurrences = current.get("continuity_occurrences")
-        inline_copy_ok = current.get("inline_copy_analysis_ok") is True
-        inline_copy_expansions = current.get("inline_copy_expansions")
-        if not continuity_ok or count is None or passing_max is None:
-            return {
-                "applicable": True,
-                "regressions": ["parameter_group_continuity_unavailable"],
-            }
-        surviving: list[str] = []
-        if isinstance(occurrences, list):
-            for item in occurrences[:8]:
-                if not isinstance(item, Mapping):
-                    continue
-                file_name = str(item.get("file") or "")
-                method = str(item.get("method") or "")
-                surviving.append(f"{file_name}#{method}".rstrip("#"))
-        regressions = (
-            [f"parameter_group_remains:{item}" for item in surviving]
-            if count > passing_max
-            else []
-        )
-        if count > passing_max and not regressions:
-            regressions = [f"parameter_group_remains:{count}"]
-        if not inline_copy_ok:
-            regressions.append("inline_copy_analysis_unavailable")
-        expanded_windows: list[dict[str, Any]] = []
-        if isinstance(inline_copy_expansions, list):
-            for item in inline_copy_expansions[:8]:
-                if not isinstance(item, Mapping):
-                    continue
-                expanded_windows.append(dict(item))
-                source_file = str(item.get("source_file") or "")
-                source_method = str(item.get("source_method") or "")
-                before_count = _integer(item.get("baseline_occurrences")) or 0
-                after_count = _integer(item.get("current_occurrences")) or 0
-                expansion_reason = str(item.get("reason") or "")
-                regressions.append(
-                    (
-                        "inlined_body_window_relocated:"
-                        if expansion_reason == "source_window_relocated"
-                        else "inlined_body_window_expanded:"
-                    )
-                    + f"{source_file}#{source_method}:{before_count}->{after_count}"
-                )
-        return {
-            "applicable": True,
-            "continuity_occurrence_count": count,
-            "passing_max": passing_max,
-            "surviving_signatures": surviving,
-            "inline_copy_contract_available": bool(
-                current.get("inline_copy_contract_available")
-            ),
-            "expanded_body_windows": expanded_windows,
-            "regressions": regressions,
         }
     if smell == "code_clone_type1":
         if current.get("finding_present") is True:
@@ -639,6 +573,91 @@ def _semantic_contract_delta(
             "regressions": regressions,
         }
     return {"applicable": False, "regressions": []}
+
+
+def _declared_semantic_closure_delta(
+    baseline: Mapping[str, Any],
+    current: Mapping[str, Any],
+) -> dict[str, Any] | None:
+    """Validate one provider-owned semantic closure declaration.
+
+    The generic checkpoint layer owns only the envelope.  The selected Guard
+    provider owns the smell- and language-specific proof placed inside it.
+    Older providers that do not yet declare this envelope continue through
+    their existing checkpoint contract until they are migrated.
+    """
+    before = baseline.get("semantic_closure")
+    after = current.get("semantic_closure")
+    if before is None and after is None:
+        return None
+    if not isinstance(before, Mapping) or not isinstance(after, Mapping):
+        return {
+            "applicable": True,
+            "contract_failure": "GUARD_CONTRACT_UNAVAILABLE",
+            "regressions": ["GUARD_CONTRACT_UNAVAILABLE"],
+        }
+    before_id = str(before.get("contract_id") or "").strip()
+    after_id = str(after.get("contract_id") or "").strip()
+    if not before_id or not after_id:
+        return {
+            "applicable": True,
+            "contract_failure": "GUARD_CONTRACT_UNAVAILABLE",
+            "regressions": ["GUARD_CONTRACT_UNAVAILABLE"],
+        }
+    if before_id != after_id:
+        return {
+            "applicable": True,
+            "contract_failure": "GUARD_CONTRACT_MISMATCH",
+            "baseline_contract_id": before_id,
+            "current_contract_id": after_id,
+            "regressions": ["GUARD_CONTRACT_MISMATCH"],
+        }
+    status = str(after.get("status") or "").strip().lower()
+    raw_violations = after.get("violations")
+    if not isinstance(raw_violations, list):
+        return {
+            "applicable": True,
+            "contract_id": after_id,
+            "contract_failure": "GUARD_CONTRACT_UNAVAILABLE",
+            "regressions": ["GUARD_CONTRACT_UNAVAILABLE"],
+        }
+    violations = [
+        str(item.get("code") or item.get("message") or item)
+        if isinstance(item, Mapping)
+        else str(item)
+        for item in raw_violations
+        if str(item)
+    ]
+    if status == "unavailable":
+        return {
+            "applicable": True,
+            "contract_id": after_id,
+            "contract_failure": "GUARD_CONTRACT_UNAVAILABLE",
+            "regressions": ["GUARD_CONTRACT_UNAVAILABLE"],
+        }
+    if status not in {"passed", "failed"}:
+        return {
+            "applicable": True,
+            "contract_id": after_id,
+            "contract_failure": "GUARD_CONTRACT_UNAVAILABLE",
+            "regressions": ["GUARD_CONTRACT_UNAVAILABLE"],
+        }
+    if status == "passed" and violations:
+        return {
+            "applicable": True,
+            "contract_id": after_id,
+            "contract_failure": "GUARD_CONTRACT_UNAVAILABLE",
+            "regressions": ["GUARD_CONTRACT_UNAVAILABLE"],
+        }
+    if status == "failed" and not violations:
+        violations = ["SEMANTIC_CLOSURE_FAILED"]
+    return {
+        "applicable": True,
+        "scope": "provider_owned_semantic_closure",
+        "contract_id": after_id,
+        "status": status,
+        "regressions": violations,
+    }
 
 
 def _clone_strict_deduplication(

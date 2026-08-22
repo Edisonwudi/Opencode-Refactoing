@@ -54,6 +54,8 @@ def capture_target_semantic_guard(
             tuple(analysis_files),
             classpath,
         )
+        if semantic.scoped_model_has_parse_errors(model):
+            raise ValueError("SCOPED_SOURCE_PARSE_UNRESOLVED")
         findings = _run_evaluator(normalized_smell, model)
         matches = _capture_matches(
             normalized_smell,
@@ -145,13 +147,13 @@ def evaluate_target_semantic_guard(
     ]
     | None = None,
 ) -> dict[str, Any]:
-    """Re-evaluate a frozen target inside its target-plus-change scope.
+    """Re-evaluate one frozen target inside its target-plus-change scope.
 
-    ``changed_line_ranges`` maps current relative or absolute Java file paths
-    to inclusive ``(start, end)`` pairs (or ``{"start": n, "end": m}``).
-    Feature Envy findings whose method intersects one of those ranges are
-    treated as changed-scope relocation candidates independently of lineage.
+    Changed-line ranges remain accepted for caller compatibility, but do not
+    define target identity.  An unrelated finding in edited code is not proof
+    that the frozen finding moved there.
     """
+    del changed_line_ranges
     normalized_smell = _supported_smell(smell)
     root = Path(project_root).expanduser().resolve()
     validate_target_context(selector)
@@ -170,15 +172,13 @@ def evaluate_target_semantic_guard(
         # Parse the current location as an admission check, but frozen identity
         # is authoritative after capture and is intentionally line-independent.
         parse_location_descriptor(location, root)
-        normalized_changed_ranges = _normalize_changed_line_ranges(
-            root,
-            changed_line_ranges,
-        )
         model = semantic.build_scoped_project_model(
             root,
             tuple(analysis_files),
             classpath,
         )
+        if semantic.scoped_model_has_parse_errors(model):
+            raise ValueError("SCOPED_SOURCE_PARSE_UNRESOLVED")
         findings = _run_evaluator(normalized_smell, model)
         declarations = _identity_declarations(
             normalized_smell,
@@ -202,20 +202,15 @@ def evaluate_target_semantic_guard(
         violations.append("TARGET_SMELL_REMAINS")
     if len(matches) > 1:
         violations.append("TARGET_AMBIGUOUS")
-    if normalized_smell == "god_class" and not declarations:
-        violations.append("TARGET_ENTITY_MISSING")
-
     relocations = _relocations(
         normalized_smell,
         findings,
         matches,
         model,
-        baseline_identity,
         baseline,
-        normalized_changed_ranges,
     )
     violations.extend(
-        f"{_relocation_code(normalized_smell)}:{_finding_label(item)}"
+        f"FEATURE_ENVY_RELOCATED:{_finding_label(item)}"
         for item in relocations
     )
 
@@ -240,7 +235,7 @@ def evaluate_target_semantic_guard(
     return _snapshot(
         ok=len(matches) <= 1,
         target_match_count=len(matches),
-        target_smell_present=bool(matches),
+        target_smell_present=bool(matches or relocations),
         target_missing=not declarations,
         objectives=_objectives(
             normalized_smell,
@@ -444,6 +439,10 @@ def _same_identity(
         baseline.get("parent"), current.get("parent")
     ):
         return False
+    if smell == "dead_code":
+        return str(baseline.get("kind") or "") == str(
+            current.get("kind") or ""
+        )
     return True
 
 
@@ -512,153 +511,33 @@ def _relocations(
     findings: Sequence[semantic.SemanticFinding],
     target_matches: Sequence[semantic.SemanticFinding],
     model: semantic.ProjectModel,
-    baseline_identity: Mapping[str, Any],
     baseline: Mapping[str, Any],
-    changed_line_ranges: Mapping[str, Sequence[tuple[int, int]]],
 ) -> list[semantic.SemanticFinding]:
+    if smell != "feature_envy":
+        return []
+
     excluded = {id(item) for item in target_matches}
     baseline_lineage = _baseline_lineage(baseline)
-    baseline_method = str(baseline_identity.get("method") or "")
-    baseline_parent = str(baseline_identity.get("parent") or "")
-    baseline_type = _baseline_witness_value(baseline, "envied_type")
+    if not baseline_lineage or _baseline_peer_witnesses_truncated(baseline):
+        return []
+
     baseline_peers = _baseline_peer_witnesses(baseline)
     output: list[semantic.SemanticFinding] = []
     for finding in sorted(findings, key=_finding_sort_key):
         if id(finding) in excluded:
             continue
-        identity = _finding_identity(smell, finding, model)
-        feature_envy_method_changed = bool(
-            smell == "feature_envy"
-            and _finding_intersects_changed_ranges(
-                finding,
-                changed_line_ranges,
-            )
-        )
-        is_baseline_peer = any(
+        identity = _finding_identity("feature_envy", finding, model)
+        if any(
             _same_witness_identity(smell, peer, identity)
             for peer in baseline_peers
-        )
-        if is_baseline_peer and not feature_envy_method_changed:
+        ):
             continue
         record = _method_record_for_finding(model, finding)
-        lineage = _method_lineage(record)
-        relocated = False
-        if smell == "feature_envy":
-            relocated = bool(
-                feature_envy_method_changed
-                or (
-                    baseline_method
-                    and _same_method(baseline_method, identity.get("method"))
-                )
-                or (baseline_lineage and lineage == baseline_lineage)
-                or (
-                    baseline_type
-                    and _same_method_name(baseline_method, identity.get("method"))
-                    and _same_class(
-                        baseline_type,
-                        finding.attributes.get("envied_type"),
-                    )
-                )
-            )
-        elif smell == "god_class":
-            relocated = True
-        elif smell == "refused_bequest":
-            same_parent = _same_class(baseline_parent, identity.get("parent"))
-            relocated = bool(
-                same_parent
-                and (
-                    _same_method(baseline_method, identity.get("method"))
-                    or (baseline_lineage and lineage == baseline_lineage)
-                )
-            )
-        elif smell == "dead_code":
-            relocated = bool(
-                _same_method(baseline_method, identity.get("method"))
-                or (baseline_lineage and lineage == baseline_lineage)
-            )
-        if relocated:
+        if _method_lineage(record) == baseline_lineage:
             output.append(finding)
         if len(output) >= WITNESS_LIMIT:
             break
     return output
-
-
-def _normalize_changed_line_ranges(
-    root: Path,
-    changed_line_ranges: Mapping[
-        str | Path,
-        Sequence[Sequence[int] | Mapping[str, int]],
-    ]
-    | None,
-) -> dict[str, tuple[tuple[int, int], ...]]:
-    if changed_line_ranges is None:
-        return {}
-    if not isinstance(changed_line_ranges, Mapping):
-        raise ValueError("CHANGED_LINE_RANGES_INVALID")
-
-    normalized: dict[str, tuple[tuple[int, int], ...]] = {}
-    for raw_file, raw_ranges in changed_line_ranges.items():
-        candidate = Path(raw_file).expanduser()
-        if not candidate.is_absolute():
-            candidate = root / candidate
-        try:
-            relative = candidate.resolve().relative_to(root)
-        except ValueError as exc:
-            raise ValueError(
-                f"CHANGED_LINE_RANGE_OUTSIDE_PROJECT: {raw_file}"
-            ) from exc
-        if isinstance(raw_ranges, (str, bytes)) or not isinstance(
-            raw_ranges,
-            Sequence,
-        ):
-            raise ValueError(f"CHANGED_LINE_RANGES_INVALID: {raw_file}")
-
-        ranges: list[tuple[int, int]] = []
-        for raw_range in raw_ranges:
-            if isinstance(raw_range, Mapping):
-                if set(raw_range) != {"start", "end"}:
-                    raise ValueError(
-                        f"CHANGED_LINE_RANGE_INVALID: {raw_file}"
-                    )
-                start = raw_range["start"]
-                end = raw_range["end"]
-            elif (
-                isinstance(raw_range, Sequence)
-                and not isinstance(raw_range, (str, bytes))
-                and len(raw_range) == 2
-            ):
-                start, end = raw_range
-            else:
-                raise ValueError(f"CHANGED_LINE_RANGE_INVALID: {raw_file}")
-            if (
-                isinstance(start, bool)
-                or isinstance(end, bool)
-                or not isinstance(start, int)
-                or not isinstance(end, int)
-                or start < 1
-                or end < start
-            ):
-                raise ValueError(f"CHANGED_LINE_RANGE_INVALID: {raw_file}")
-            ranges.append((start, end))
-
-        merged: list[tuple[int, int]] = []
-        for start, end in sorted(ranges):
-            if merged and start <= merged[-1][1] + 1:
-                merged[-1] = (merged[-1][0], max(merged[-1][1], end))
-            else:
-                merged.append((start, end))
-        normalized[normalize_path(relative.as_posix())] = tuple(merged)
-    return normalized
-
-
-def _finding_intersects_changed_ranges(
-    finding: semantic.SemanticFinding,
-    changed_line_ranges: Mapping[str, Sequence[tuple[int, int]]],
-) -> bool:
-    ranges = changed_line_ranges.get(normalize_path(_clean_path(finding.file)), ())
-    begin = int(finding.begin_line)
-    end = int(finding.end_line)
-    return any(begin <= range_end and end >= range_start for range_start, range_end in ranges)
 
 
 def _finding_witness(
@@ -814,6 +693,25 @@ def _baseline_peer_witnesses(
     ]
 
 
+def _baseline_peer_witnesses_truncated(
+    baseline: Mapping[str, Any],
+) -> bool:
+    witness = baseline.get("witness")
+    if not isinstance(witness, Sequence) or isinstance(witness, (str, bytes)):
+        return True
+    target = next(
+        (
+            item
+            for item in witness
+            if isinstance(item, Mapping) and item.get("role") == "target"
+        ),
+        None,
+    )
+    return not isinstance(target, Mapping) or bool(
+        target.get("baseline_peer_witness_truncated")
+    )
+
+
 def _same_witness_identity(
     smell: str,
     witness: Mapping[str, Any],
@@ -832,15 +730,6 @@ def _same_witness_identity(
     if smell == "dead_code" and witness.get("kind"):
         return str(witness.get("kind")) == str(identity.get("kind"))
     return True
-
-
-def _relocation_code(smell: str) -> str:
-    return {
-        "feature_envy": "FEATURE_ENVY_RELOCATED",
-        "god_class": "GOD_CLASS_RELOCATED",
-        "refused_bequest": "REFUSED_BEQUEST_RELOCATED",
-        "dead_code": "DEAD_CODE_RELOCATED",
-    }[smell]
 
 
 def _finding_label(finding: semantic.SemanticFinding) -> str:

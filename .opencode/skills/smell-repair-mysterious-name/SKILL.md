@@ -22,7 +22,7 @@ Read exactly one language route. The Java IDEA backend adds one mechanics refere
 2. Infer the new name from production semantics, not length alone; reject protocol, mathematical, iterator, or domain-conventional names unless the source proves them unclear.
 3. Check conflicts and update the complete reference closure with the language-appropriate rename mechanism.
 4. Keep the rename focused; do not combine it with unrelated cleanup or rename a same-named sibling.
-5. Call `smell_verify`; use any returned stale reference or successor diagnostic as the exact repair worklist.
+5. Call `smell_verify`; if the frozen old-name finding remains, use its bounded declaration witness as the next repair target. Parser or identity uncertainty is not a rename worklist.
 
 ## Verification contract
 

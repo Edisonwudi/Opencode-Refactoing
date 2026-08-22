@@ -192,6 +192,11 @@ def method_parameter_type_fingerprint(method: Optional[str]) -> Optional[str]:
     return ",".join(normalized)
 
 
+def java_source_has_parse_errors(file_path: Path) -> bool:
+    source = file_path.read_bytes()
+    return bool(get_parser("java").parse(source).root_node.has_error)
+
+
 def load_project_model(project_root: Path, java_files: Sequence[Path]) -> Tuple[List[JavaClassInfo], List[JavaMethodInfo]]:
     all_classes: List[JavaClassInfo] = []
     all_methods: List[JavaMethodInfo] = []

@@ -122,7 +122,7 @@ def _require_build_test_contract(
 ) -> None:
     require(
         isinstance(build_test, Mapping) and build_test.get("success") is True,
-        "PASS/IMPROVED build/test failed",
+        "PASS build/test failed",
     )
     require(
         str(build_test.get("verification_mode") or expected_mode) == expected_mode,
@@ -193,7 +193,7 @@ def validate_result(
         "baseline verification policy missing",
     )
     require(
-        verification_policy.get("contract_version") == 5,
+        verification_policy.get("contract_version") == 6,
         "baseline verification contract version mismatch",
     )
     require(
@@ -308,11 +308,9 @@ def validate_result(
         )
     elif status == "IMPROVED":
         checkpoint = verify.get("checkpoint")
+        smell_guard = verify.get("smell_guard")
         build_test = verify.get("build_test_guard")
-        require(
-            result.get("resolution") == "improved",
-            "IMPROVED resolution mismatch",
-        )
+        require(result.get("resolution") == "improved", "IMPROVED resolution mismatch")
         require(
             result.get("accepted") is False and result.get("progress") is True,
             "IMPROVED flags invalid",
@@ -324,20 +322,27 @@ def validate_result(
             sample_test_required=sample_test_required,
         )
         require(
-            isinstance(checkpoint, Mapping) and checkpoint.get("accepted") is False,
-            "IMPROVED accepted",
+            isinstance(smell_guard, Mapping)
+            and smell_guard.get("success") is False,
+            "IMPROVED smell Guard passed",
         )
         require(
-            checkpoint.get("resolution") == "improved",
-            "IMPROVED checkpoint mismatch",
+            isinstance(checkpoint, Mapping)
+            and checkpoint.get("accepted") is False,
+            "IMPROVED checkpoint accepted",
         )
         require(
-            checkpoint.get("verify_status") == "IMPROVED",
-            "IMPROVED status mismatch",
+            checkpoint.get("resolution") == "improved"
+            and checkpoint.get("verify_status") == "IMPROVED"
+            and checkpoint.get("build_test_success") is True,
+            "IMPROVED checkpoint status mismatch",
         )
+        delta = checkpoint.get("delta")
         require(
-            checkpoint.get("build_test_success") is True,
-            "IMPROVED build/test false",
+            isinstance(delta, Mapping)
+            and delta.get("metric_progress") is True
+            and delta.get("has_production_diff") is True,
+            "IMPROVED lacks production metric progress",
         )
     else:
         require(

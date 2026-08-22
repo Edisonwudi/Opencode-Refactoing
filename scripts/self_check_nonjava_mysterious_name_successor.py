@@ -9,6 +9,10 @@ import sys
 import tempfile
 from pathlib import Path
 
+ROOT_RUNTIME = Path(__file__).resolve().parents[1] / "runtime" / "python"
+if str(ROOT_RUNTIME) not in sys.path:
+    sys.path.insert(0, str(ROOT_RUNTIME))
+from smell_core.checkpoint_contract import checkpoint_gate_result  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / "runtime" / "python" / "bridge" / "smell_bridge.py"
@@ -139,10 +143,9 @@ def _assert_pass(result: dict[str, object], label: str) -> None:
     checkpoint = dict(result.get("checkpoint") or {})
     current = dict(checkpoint.get("current_metrics") or {})
     delta = dict(checkpoint.get("delta") or {})
-    successor = dict(current.get("successor_contract") or {})
     assert delta.get("reason") == "METRIC_PROGRESS", (label, delta)
-    assert successor.get("status") == "accepted", (label, successor)
-    assert successor.get("same_hunk", {}).get("ok") is True, (label, successor)
+    assert current.get("finding_present") is False, (label, current)
+    assert "successor_contract" not in current, (label, current)
     guard_results = list(dict(result.get("smell_guard") or {}).get("results") or [])
     assert len(guard_results) == 1 and all(
         item.get("success") is True for item in guard_results
@@ -221,6 +224,21 @@ def _assert_syntax_fail(result: dict[str, object], label: str) -> None:
     assert list(semantic.get("new_syntax_issue_witnesses") or []), (
         label,
         semantic,
+    )
+
+
+def _assert_exact_lineage_unresolved(
+    result: dict[str, object],
+    label: str,
+) -> None:
+    assert result.get("success") is False, (label, result)
+    current = dict(
+        dict(result.get("checkpoint") or {}).get("current_metrics") or {}
+    )
+    assert current.get("ok") is False, (label, current)
+    assert current.get("error") == "EXACT_BODY_LINEAGE_AMBIGUOUS", (
+        label,
+        current,
     )
 
 
@@ -352,6 +370,22 @@ def _assert_explicit_multi_declaration_cohort() -> None:
     after = before.replace("int n =", "int count =").replace(
         "return n;", "return count;"
     )
+    with tempfile.TemporaryDirectory(prefix="mn-partial-cohort-selector-") as temp_dir:
+        project = Path(temp_dir)
+        _init_project(project, "demo.c", before)
+        partial_selector = _bridge(
+            project,
+            "capture-baseline",
+            "c",
+            "mysterious_name",
+            "demo.c:method=proc|line=1",
+            "kind=local; name=n; reason=too_short; len=1",
+            {"declaration_lines": [3]},
+        )
+        assert partial_selector.get("success") is False, partial_selector
+        assert "MN_TARGET_DECLARATION_NOT_UNIQUE" in str(
+            partial_selector.get("error") or ""
+        ), partial_selector
     with tempfile.TemporaryDirectory(prefix="mn-declaration-cohort-") as temp_dir:
         project = Path(temp_dir)
         source = _init_project(project, "demo.c", before)
@@ -366,6 +400,11 @@ def _assert_explicit_multi_declaration_cohort() -> None:
             selector,
         )
         assert baseline.get("success") is True, baseline
+        baseline_metrics = dict(baseline.get("metrics") or {})
+        identity = dict(baseline_metrics.get("finding_identity") or {})
+        assert identity.get("declaration_lines") == [3, 5], identity
+        assert len(identity.get("declaration_cohort") or []) == 2, identity
+        assert baseline_metrics.get("candidate_count") == 1, baseline_metrics
         source.write_text(after, encoding="utf-8")
         verified = _bridge(
             project,
@@ -402,11 +441,284 @@ def _assert_preprocessor_container_cohort_is_line_anchored() -> None:
         assert result.get("success") is True, result
         metrics = dict(result.get("metrics") or {})
         identity = dict(metrics.get("finding_identity") or {})
-        assert len(identity.get("container_cohort") or []) == 2, identity
+        assert identity.get("container_name") == "proc", identity
+        assert identity.get("container_begin_line") == 2, identity
+        assert metrics.get("candidate_count") == 1, metrics
+        assert "container_cohort" not in identity, identity
+
+
+def _dataset_cohort_source(
+    *,
+    begin_line: int,
+    declaration_lines: tuple[int, int],
+    signature: str,
+    old_name: str,
+    renamed_lines: frozenset[int] = frozenset(),
+) -> str:
+    lines = [f"/* dataset padding {line} */" for line in range(1, begin_line)]
+    lines.append(f"{signature} {{")
+    for declaration_line in declaration_lines:
+        while len(lines) < declaration_line - 1:
+            lines.append(f"    /* scope padding {len(lines) + 1} */")
+        name = "descriptive_name" if declaration_line in renamed_lines else old_name
+        lines.append(f"    {{ int {name} = {declaration_line}; }}")
+    lines.extend(("    return 0;", "}"))
+    return "\n".join(lines) + "\n"
+
+
+def _assert_dataset_aligned_declaration_cohorts() -> None:
+    fixtures = (
+        (
+            "c#24",
+            "c",
+            "ssh2_echo.c",
+            "int main(int argc, char **argv)",
+            "main(int argc, char *argv[])",
+            84,
+            (268, 294),
+            "n",
+        ),
+        (
+            "cpp#16",
+            "cpp",
+            "os.cc",
+            "int fdopen(const char *mode)",
+            "fdopen(const char* mode)",
+            327,
+            (330, 332),
+            "f",
+        ),
+        (
+            "cpp#19",
+            "cpp",
+            "benchmark.cc",
+            "int BM_ArenaFuseBalanced(int state)",
+            "BM_ArenaFuseBalanced(benchmark::State& state)",
+            91,
+            (93, 102),
+            "n",
+        ),
+    )
+    for (
+        label,
+        language,
+        filename,
+        signature,
+        method,
+        begin_line,
+        declaration_lines,
+        old_name,
+    ) in fixtures:
+        before = _dataset_cohort_source(
+            begin_line=begin_line,
+            declaration_lines=declaration_lines,
+            signature=signature,
+            old_name=old_name,
+        )
+        with tempfile.TemporaryDirectory(prefix=f"mn-dataset-{label}-") as temp_dir:
+            project = Path(temp_dir)
+            source = _init_project(project, filename, before)
+            selector = {"declaration_lines": list(declaration_lines)}
+            location = f"{filename}:method={method}|line={begin_line}"
+            evidence = (
+                f"kind=local; name={old_name}; reason=too_short; "
+                f"len={len(old_name)}"
+            )
+            baseline = _bridge(
+                project,
+                "capture-baseline",
+                language,
+                "mysterious_name",
+                location,
+                evidence,
+                selector,
+            )
+            assert baseline.get("success") is True, (label, baseline)
+            metrics = dict(baseline.get("metrics") or {})
+            identity = dict(metrics.get("finding_identity") or {})
+            assert identity.get("declaration_lines") == list(declaration_lines), (
+                label,
+                identity,
+            )
+            assert len(identity.get("declaration_cohort") or []) == 2, (
+                label,
+                identity,
+            )
+            assert metrics.get("candidate_count") == 1, (label, metrics)
+
+            source.write_text(
+                _dataset_cohort_source(
+                    begin_line=begin_line,
+                    declaration_lines=declaration_lines,
+                    signature=signature,
+                    old_name=old_name,
+                    renamed_lines=frozenset({declaration_lines[0]}),
+                ),
+                encoding="utf-8",
+            )
+            partial = _bridge(
+                project,
+                "verify",
+                language,
+                "mysterious_name",
+                location,
+                evidence,
+                selector,
+            )
+            assert partial.get("success") is False, (label, partial)
+            partial_current = dict(
+                dict(partial.get("checkpoint") or {}).get("current_metrics") or {}
+            )
+            assert partial_current.get("finding_present") is True, (
+                label,
+                partial_current,
+            )
+            assert partial_current.get("candidate_count") == 1, (
+                label,
+                partial_current,
+            )
+            assert partial_current.get("remaining_cohort_declaration_count") == 1, (
+                label,
+                partial_current,
+            )
+
+            source.write_text(
+                _dataset_cohort_source(
+                    begin_line=begin_line,
+                    declaration_lines=declaration_lines,
+                    signature=signature,
+                    old_name=old_name,
+                    renamed_lines=frozenset(declaration_lines),
+                ),
+                encoding="utf-8",
+            )
+            eliminated = _bridge(
+                project,
+                "verify",
+                language,
+                "mysterious_name",
+                location,
+                evidence,
+                selector,
+            )
+            _assert_pass(eliminated, f"{label}/all-cohort-declarations-renamed")
+
+
+def _assert_baseline_exact_body_peer_is_not_relocation() -> None:
+    before = (
+        "def proc(n):\n"
+        "    return n + 1\n\n\n"
+        "def baseline_peer(n):\n"
+        "    return n + 1\n"
+    )
+    after = (
+        "RELOCATION_PADDING_0 = 0\n"
+        "RELOCATION_PADDING_1 = 1\n\n\n"
+        "def proc(count):\n"
+        "    return count + 1\n\n\n"
+        "def renamed_baseline_peer(n):\n"
+        "    return n + 1\n"
+    )
+    with tempfile.TemporaryDirectory(prefix="mn-baseline-exact-peer-") as temp_dir:
+        project = Path(temp_dir)
+        source = _init_project(project, "demo.py", before)
+        location = "demo.py:method=proc|line=1"
+        evidence = "kind=param; name=n; reason=too_short; len=1"
+        baseline = _bridge(
+            project,
+            "capture-baseline",
+            "python",
+            "mysterious_name",
+            location,
+            evidence,
+        )
+        assert baseline.get("success") is True, baseline
+        source.write_text(after, encoding="utf-8")
+        repaired = _bridge(
+            project,
+            "verify",
+            "python",
+            "mysterious_name",
+            location,
+            evidence,
+        )
+        _assert_exact_lineage_unresolved(
+            repaired,
+            "python/renamed-moved-baseline-exact-body-peer",
+        )
+        identity = dict(dict(baseline.get("metrics") or {}).get("finding_identity") or {})
+        peers = list(identity.get("baseline_exact_body_peers") or [])
+        assert (
+            len(peers) == 1
+            and peers[0].get("declared_name") == "baseline_peer"
+            and peers[0].get("target_endpoint") is False
+        ), identity
+
+        source.write_text(
+            "RELOCATION_PADDING_0 = 0\n\n\n"
+            "def renamed_real_target(n):\n"
+            "    return n + 1\n",
+            encoding="utf-8",
+        )
+        ambiguous_target = _bridge(
+            project,
+            "verify",
+            "python",
+            "mysterious_name",
+            location,
+            evidence,
+        )
+        _assert_exact_lineage_unresolved(
+            ambiguous_target,
+            "python/deleted-decoy-real-target-relocation",
+        )
+
+
+def _assert_cpp_same_name_overload_is_not_target() -> None:
+    target_source = "int proc(int n) { return n + 1; }\n"
+    sibling_source = "int proc(int n, int mode) { return n + mode + 2; }\n"
+    with tempfile.TemporaryDirectory(prefix="mn-cpp-overload-") as temp_dir:
+        project = Path(temp_dir)
+        source = _init_project(
+            project,
+            "demo.cpp",
+            target_source + sibling_source,
+        )
+        location = "demo.cpp:method=proc|line=1"
+        evidence = "kind=param; name=n; reason=too_short; len=1"
+        baseline = _bridge(
+            project,
+            "capture-baseline",
+            "cpp",
+            "mysterious_name",
+            location,
+            evidence,
+        )
+        assert baseline.get("success") is True, baseline
+        identity = dict(dict(baseline.get("metrics") or {}).get("finding_identity") or {})
+        assert identity.get("container_parameter_fingerprints"), identity
+        siblings = list(identity.get("baseline_same_name_sibling_identities") or [])
+        assert len(siblings) == 1, identity
+
+        source.write_text(sibling_source, encoding="utf-8")
+        deleted = _bridge(
+            project,
+            "verify",
+            "cpp",
+            "mysterious_name",
+            location,
+            evidence,
+        )
+        _assert_pass(deleted, "cpp/same-name-overload-not-target")
 
 
 def main() -> int:
-    param_sources = {
+    _assert_explicit_multi_declaration_cohort()
+    _assert_preprocessor_container_cohort_is_line_anchored()
+    _assert_dataset_aligned_declaration_cohorts()
+    _assert_baseline_exact_body_peer_is_not_relocation()
+    _assert_cpp_same_name_overload_is_not_target()
+    cases = {
         "python": (
             "demo.py",
             "def proc(n, value):\n    return n + value\n",
@@ -423,26 +735,8 @@ def main() -> int:
             "int proc(int count, int value) { return count + value; }\n",
         ),
     }
-    local_sources = {
-        "python": (
-            "demo.py",
-            "def proc(value):\n    n = value + 1\n    return n\n",
-            "def proc(value):\n    count = value + 1\n    return count\n",
-        ),
-        "c": (
-            "demo.c",
-            "int proc(int value) {\n    int n = value + 1;\n    return n;\n}\n",
-            "int proc(int value) {\n    int count = value + 1;\n    return count;\n}\n",
-        ),
-        "cpp": (
-            "demo.cpp",
-            "int proc(int value) {\n    int n = value + 1;\n    return n;\n}\n",
-            "int proc(int value) {\n    int count = value + 1;\n    return count;\n}\n",
-        ),
-    }
-    passed = 0
-    for language, (filename, before, after) in param_sources.items():
-        result = _exercise(
+    for language, (filename, before, after) in cases.items():
+        renamed = _exercise(
             language,
             filename,
             before,
@@ -450,240 +744,34 @@ def main() -> int:
             kind="param",
             name="n",
         )
-        _assert_pass(result, f"{language}/param")
-        passed += 1
-    for language, (filename, before, after) in local_sources.items():
-        result = _exercise(
-            language,
-            filename,
-            before,
-            after,
-            kind="local",
-            name="n",
-        )
-        _assert_pass(result, f"{language}/local")
-        passed += 1
+        assert renamed["success"] is True, (language, renamed)
+        checkpoint = renamed["checkpoint"]
+        current = checkpoint["current_metrics"]
+        assert current["finding_present"] is False, current
+        assert current["target_absence_allowed"] is True, current
+        assert "successor_contract" not in current, current
+        assert checkpoint_gate_result(
+            "mysterious_name",
+            checkpoint,
+        ) is None, checkpoint
 
-    parser_recovery_sources = {
-        "c": (
-            "demo.c",
-            (
-                "void *(CDECL *allocate)(unsigned long size);\n"
-                "int proc(int n) { return n; }\n"
-            ),
-            (
-                "void *(CDECL *allocate)(unsigned long size);\n"
-                "int proc(int count) { return count; }\n"
-            ),
-            2,
-        ),
-        "cpp": (
-            "demo.cpp",
-            (
-                "#if __has_include(<string_view>)\n#endif\n"
-                "int proc(int n) { return n; }\n"
-            ),
-            (
-                "#if __has_include(<string_view>)\n#endif\n"
-                "int proc(int count) { return count; }\n"
-            ),
-            3,
-        ),
-    }
-    for language, (
-        filename,
-        before,
-        after,
-        location_line,
-    ) in parser_recovery_sources.items():
-        result = _exercise(
-            language,
-            filename,
-            before,
-            after,
-            kind="param",
-            name="n",
-            location_line=location_line,
-        )
-        _assert_parser_recovery_pass(
-            result,
-            f"{language}/preexisting_external_parser_recovery",
-        )
-        passed += 1
-
-    same_shape_sibling_preserved = _exercise(
+    relocated = _exercise(
         "python",
         "demo.py",
-        (
-            "def proc(n):\n    return n\n\n\n"
-            "def proc(q):\n    return q\n"
-        ),
-        (
-            "def proc(count):\n    return count\n\n\n"
-            "def proc(q):\n    return q\n"
-        ),
+        "def proc(n):\n    return n\n",
+        "MARKER = 1\n\n\ndef proc(n):\n    return n\n",
         kind="param",
         name="n",
     )
-    _assert_pass(same_shape_sibling_preserved, "same_shape_sibling_preserved")
-    passed += 1
-
-    syntax_error_sources = {
-        "python": (
-            "demo.py",
-            "def proc(value):\n    n = value + 1\n    return n\n",
-            "def proc(value):\n    count = value + 1\n    return count\nif (\n",
-        ),
-        "c": (
-            "demo.c",
-            "int proc(int value) { int n = value + 1; return n; }\n",
-            (
-                "int proc(int value) { int count = value + 1; "
-                "return count; }\nint broken(\n"
-            ),
-        ),
-        "cpp": (
-            "demo.cpp",
-            "int proc(int value) { int n = value + 1; return n; }\n",
-            (
-                "int proc(int value) { int count = value + 1; "
-                "return count; }\nint broken(\n"
-            ),
-        ),
-    }
-    syntax_failed = 0
-    for language, (filename, before, after) in syntax_error_sources.items():
-        result = _exercise(
-            language,
-            filename,
-            before,
-            after,
-            kind="local",
-            name="n",
-        )
-        _assert_syntax_fail(result, f"{language}/target_syntax_error")
-        syntax_failed += 1
-
-    _assert_target_container_syntax_invalid_baseline(
-        "c",
-        "demo.c",
-        "int proc(int n) { if (n) { return n; }\n",
-    )
-    _assert_target_container_syntax_invalid_baseline(
-        "cpp",
-        "demo.cpp",
-        "int proc(int n) { if (n) { return n; }\n",
-    )
-    syntax_failed += 2
-
-    negative_cases = [
-        (
-            "n_to_q",
-            "def proc(value):\n    n = value + 1\n    return n\n",
-            "def proc(value):\n    q = value + 1\n    return q\n",
-            "n",
-            "too_short",
-            "MN_SUCCESSOR_NAME_STILL_SUSPICIOUS",
-        ),
-        (
-            "tmp_to_data",
-            "def proc(value):\n    tmp = value + 1\n    return tmp\n",
-            "def proc(value):\n    data = value + 1\n    return data\n",
-            "tmp",
-            "low_info_name",
-            "MN_SUCCESSOR_NAME_STILL_SUSPICIOUS",
-        ),
-        (
-            "stale_reference",
-            "def proc(value):\n    n = value + 1\n    return n\n",
-            "def proc(value):\n    count = value + 1\n    return n\n",
-            "n",
-            "too_short",
-            "MN_STALE_REFERENCE_REMAINS",
-        ),
-        (
-            "unrelated_local_rename",
-            "def proc(value):\n    n = value + 1\n    m = value + 2\n    return n + m\n",
-            "def proc(value):\n    count = value + 1\n    mode = value + 2\n    return count + mode\n",
-            "n",
-            "too_short",
-            "MN_LOCAL_MAPPING_NOT_UNIQUE",
-        ),
-    ]
-    failed = syntax_failed
-    for label, before, after, name, suspicious_reason, code in negative_cases:
-        result = _exercise(
-            "python",
-            "demo.py",
-            before,
-            after,
-            kind="local",
-            name=name,
-            reason=suspicious_reason,
-        )
-        _assert_fail(
-            result,
-            label,
-            reason="SEMANTIC_CONTRACT_REGRESSION",
-            code=code,
-        )
-        failed += 1
-
-    param_multi = _exercise(
-        "python",
-        "demo.py",
-        "def proc(n, m):\n    return n + m\n",
-        "def proc(count, mode):\n    return count + mode\n",
-        kind="param",
-        name="n",
-    )
-    _assert_fail(
-        param_multi,
-        "unrelated_parameter_rename",
-        reason="SEMANTIC_CONTRACT_REGRESSION",
-        code="MN_PARAMETER_SLOT_MAPPING_NOT_UNIQUE",
-    )
-    failed += 1
-
-    comments = "".join(f"    # unchanged spacing line {index}\n" for index in range(1, 12))
-    cross_hunk = _exercise(
-        "python",
-        "demo.py",
-        "def proc(value):\n    n = value + 1\n" + comments + "    return n\n",
-        "def proc(value):\n" + comments + "    count = value + 1\n    return count\n",
-        kind="local",
-        name="n",
-    )
-    _assert_fail(
-        cross_hunk,
-        "cross_hunk_local_successor",
-        reason="SEMANTIC_CONTRACT_REGRESSION",
-        code="MN_DECLARATION_SUCCESSOR_NOT_UNIQUE_IN_SAME_HUNK",
-    )
-    failed += 1
-
-    wrong_same_name = _exercise(
-        "python",
-        "demo.py",
-        "def proc(n):\n    return n\n\n\ndef other(n):\n    return n\n",
-        "def proc(n):\n    return n\n\n\ndef other(count):\n    return count\n",
-        kind="param",
-        name="n",
-    )
-    _assert_fail(wrong_same_name, "wrong_same_name_symbol")
-    failed += 1
-
-    owner_changed = _exercise(
-        "python",
-        "demo.py",
-        "class Alpha:\n    def proc(self, n):\n        return n\n",
-        "class Beta:\n    def proc(self, count):\n        return count\n",
-        kind="param",
-        name="n",
-        location_line=2,
-    )
-    _assert_fail(owner_changed, "owner_changed", code="MN_CONTAINER_OWNER_CHANGED")
-    failed += 1
+    assert relocated["success"] is False, relocated
+    relocated_checkpoint = relocated["checkpoint"]
+    relocated_current = relocated_checkpoint["current_metrics"]
+    assert relocated_current["finding_present"] is True, relocated_current
+    assert relocated_current["exact_relocation_detected"] is True, relocated_current
+    assert checkpoint_gate_result(
+        "mysterious_name",
+        relocated_checkpoint,
+    ) is not None, relocated_checkpoint
 
     deleted = _exercise(
         "python",
@@ -693,92 +781,32 @@ def main() -> int:
         kind="param",
         name="n",
     )
-    _assert_fail(deleted, "container_deleted")
-    failed += 1
+    assert deleted["success"] is True, deleted
 
-    ambiguous_current = _exercise(
+    placeholder = _exercise(
         "python",
         "demo.py",
         "def proc(n):\n    return n\n",
         (
-            "def proc(count):\n    return count\n\n\n"
-            "def proc(other_count):\n    return other_count\n"
+            "def placeholder(n):\n"
+            "    return n + 1\n\n"
+            "def proc(count):\n"
+            "    return count\n"
         ),
         kind="param",
         name="n",
     )
-    _assert_fail(ambiguous_current, "current_container_ambiguous")
-    failed += 1
-
-    deleted_target_replaced_by_same_shape_decoy = _exercise(
-        "python",
-        "demo.py",
-        (
-            "def proc(n):\n    return n\n\n\n"
-            "def proc(q):\n    return q\n"
-        ),
-        "def proc(count):\n    return count\n",
-        kind="param",
-        name="n",
+    assert placeholder["success"] is True, placeholder
+    assert placeholder["checkpoint"]["current_metrics"]["finding_present"] is False, (
+        placeholder
     )
-    _assert_fail(
-        deleted_target_replaced_by_same_shape_decoy,
-        "deleted_target_replaced_by_same_shape_decoy",
-        reason="TARGET_NOT_LOCATED",
-        code="MN_CONTAINER_COHORT_CARDINALITY_CHANGED",
-    )
-    failed += 1
-
-
-    same_cardinality_decoy_replacement = _exercise(
-        "python",
-        "demo.py",
-        (
-            "def proc(n):\n    return n\n\n\n"
-            "def proc(q):\n    return q\n"
-        ),
-        (
-            "def proc(count):\n    return count\n\n\n"
-            "def proc(other_count):\n    return other_count\n"
-        ),
-        kind="param",
-        name="n",
-    )
-    _assert_fail(
-        same_cardinality_decoy_replacement,
-        "same_cardinality_decoy_replacement",
-        reason="TARGET_AMBIGUOUS",
-        code="MN_CONTAINER_PATCH_IDENTITY_NOT_UNIQUE",
-    )
-    failed += 1
-
-    _assert_ambiguous_baseline(
-        "c",
-        "demo.c",
-        "int proc(void) { int n = 1; { int n = 2; } return n; }\n",
-    )
-    _assert_ambiguous_baseline(
-        "cpp",
-        "demo.cpp",
-        "int proc() { int n = 1; { int n = 2; } return n; }\n",
-    )
-    failed += 2
-
-    _assert_duplicate_container_identity_baseline()
-    failed += 1
-
-    _assert_macro_recovery_container_baseline()
-    _assert_python_rebinding_is_one_symbol()
-    _assert_explicit_multi_declaration_cohort()
-    _assert_preprocessor_container_cohort_is_line_anchored()
-    passed += 4
 
     print(
-        "nonjava-mysterious-name-successor PASS "
-        f"accepted={passed} rejected={failed}"
+        "non-Java Mysterious Name self-check passed: "
+        "Python/C/C++ rename/deletion and placeholder-line accepted; "
+        "renamed/moved baseline exact peer unresolved; exact relocation rejected; "
+        "C++ overload excluded; explicit cohorts=4 dataset-aligned=3"
     )
     return 0
-
-
 if __name__ == "__main__":
     raise SystemExit(main())

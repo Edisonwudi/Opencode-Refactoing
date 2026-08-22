@@ -57,7 +57,11 @@ def main() -> int:
         assert len(overrides) == 2
         lua = next(item for item in overrides if item.root.as_posix().endswith("/lua"))
         other = next(item for item in overrides if item.root.as_posix().endswith("/other"))
-        assert lua.build.command == "make"
+        assert lua.build.command is None
+        assert lua.build.script is not None
+        assert "make clean" in lua.build.script
+        assert 'make -j"${SMELL_BUILD_JOBS:-1}"' in lua.build.script
+        assert "MYCFLAGS='-std=c99 -DLUA_USE_LINUX'" in lua.build.script
         assert lua.test.command is None
         assert lua.test.script == (
             'python3 /agent-src/scripts/run_lua_project_tests.py '

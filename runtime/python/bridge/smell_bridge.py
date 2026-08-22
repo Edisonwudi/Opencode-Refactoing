@@ -43,12 +43,10 @@ from smell_core.checkpoint_adapters import CHECKPOINT_SMELLS  # noqa: E402
 from smell_core.checkpoint_contract import checkpoint_feedback_highlights  # noqa: E402
 from smell_core.resolution_plan import (  # noqa: E402
     build_source_guard_feedback,
-    resolution_plan_next_action,
 )
 from smell_core.guards import (  # noqa: E402
     GuardRunContext,
     dead_code_checkpoint_absence_allowed,
-    god_class_relative_reduction,
     run_build_test_guard,
     run_focused_preflight,
     run_smell_guards,
@@ -72,12 +70,83 @@ VERIFY_DECISION_SCHEMA = "smell.verify.decision/v1"
 BASELINE_DECISION_SCHEMA = "smell.baseline.decision/v1"
 GUARD_PROGRESS_SCHEMA = "smell.guard-progress/v1"
 FOCUSED_PREFLIGHT_DECISION_SCHEMA = "smell.focused-preflight.decision/v1"
-FORMAL_VERIFICATION_RECEIPT_SCHEMA = "smell.formal-verification-receipt/v1"
+FORMAL_VERIFICATION_RECEIPT_SCHEMA = "smell.formal-verification-receipt/v2"
 DECISION_MAX_BYTES = 64 * 1024
 GUARD_EVIDENCE_MAX_BYTES = 2 * 1024 * 1024
 DECISION_TEXT_LIMIT = 512
 DECISION_HIGHLIGHT_LIMIT = 3
 SAMPLE_DEADLINE_EPOCH_MS_ENV = "SMELL_SAMPLE_DEADLINE_EPOCH_MS"
+SMELL_GUARD_OUTCOMES = frozenset({"passed", "remains", "unresolved"})
+
+
+def _guard_result_outcome(result: Any) -> str:
+    if not isinstance(result, dict):
+        return "unresolved"
+    outcome = str(result.get("outcome") or "").strip()
+    return outcome if outcome in SMELL_GUARD_OUTCOMES else "unresolved"
+
+
+def _aggregate_guard_outcome(
+    results: list[dict[str, Any]],
+    *,
+    empty_outcome: str = "unresolved",
+) -> str:
+    outcomes = [_guard_result_outcome(result) for result in results]
+    if "remains" in outcomes:
+        return "remains"
+    if not outcomes:
+        return empty_outcome
+    if "unresolved" in outcomes:
+        return "unresolved"
+    return "passed"
+
+
+def _candidate_edit_guard(change_audit: Any) -> dict[str, Any]:
+    """Evaluate production delivery independently of the smell detector."""
+    if not isinstance(change_audit, dict) or change_audit.get("success") is not True:
+        return {
+            "success": False,
+            "status": "WORKTREE_CHANGE_AUDIT_FAILED",
+            "has_production_diff": False,
+            "changed_production_source_file_count": 0,
+        }
+    categories = change_audit.get("categories")
+    production = (
+        categories.get("production")
+        if isinstance(categories, dict)
+        and isinstance(categories.get("production"), list)
+        else []
+    )
+    has_production_diff = bool(production)
+    return {
+        "success": has_production_diff,
+        "status": (
+            "PRODUCTION_EDIT_PRESENT" if has_production_diff else "EDIT_REQUIRED"
+        ),
+        "has_production_diff": has_production_diff,
+        "changed_production_source_file_count": len(production),
+    }
+
+
+def _smell_guard_remains(value: Any) -> bool:
+    return isinstance(value, dict) and value.get("outcome") == "remains"
+
+
+def _smell_guard_unresolved_reason(value: Any) -> str:
+    if not isinstance(value, dict) or value.get("outcome") != "unresolved":
+        return ""
+    for result in value.get("results") or []:
+        if not isinstance(result, dict) or _guard_result_outcome(result) != "unresolved":
+            continue
+        details = result.get("details")
+        reason = (
+            str(details.get("reason") or "").strip()
+            if isinstance(details, dict)
+            else ""
+        )
+        if reason:
+            return reason
+    return "GUARD_UNRESOLVED"
 
 
 def _config_path(value: Optional[str], env_name: str, bundled) -> str:
@@ -559,7 +628,13 @@ def _compact_checkpoint(value: Any) -> Optional[dict[str, Any]]:
 
 def _compact_smell_guard(value: Any) -> dict[str, Any]:
     if not isinstance(value, dict):
-        return {"success": False, "failure_count": 1, "results": []}
+        return {
+            "success": False,
+            "outcome": "unresolved",
+            "failure_count": 0,
+            "unresolved_count": 1,
+            "results": [],
+        }
     results: list[dict[str, Any]] = []
     raw_results = value.get("results") if isinstance(value.get("results"), list) else []
     for item in raw_results:
@@ -568,6 +643,7 @@ def _compact_smell_guard(value: Any) -> dict[str, Any]:
         compact: dict[str, Any] = {
             "type": _bounded_text(item.get("type"), limit=128),
             "success": bool(item.get("success")),
+            "outcome": _guard_result_outcome(item),
         }
         if item.get("message") not in (None, ""):
             compact["message"] = _bounded_text(item.get("message"))
@@ -577,6 +653,7 @@ def _compact_smell_guard(value: Any) -> dict[str, Any]:
             for key in (
                 "detector",
                 "reason",
+                "outcome",
                 "checkpoint_id",
                 "has_production_diff",
                 "metric_progress",
@@ -597,9 +674,27 @@ def _compact_smell_guard(value: Any) -> dict[str, Any]:
             break
     return {
         "success": bool(value.get("success")),
+        "outcome": (
+            str(value.get("outcome"))
+            if value.get("outcome") in SMELL_GUARD_OUTCOMES
+            else "unresolved"
+        ),
         "failure_count": int(value.get("failure_count") or 0),
+        "unresolved_count": int(value.get("unresolved_count") or 0),
         "retry_hint": _bounded_text(value.get("retry_hint")),
         "results": results,
+    }
+
+
+def _compact_candidate_edit_guard(value: Any) -> dict[str, Any]:
+    guard = value if isinstance(value, dict) else {}
+    return {
+        "success": guard.get("success") is True,
+        "status": _bounded_text(guard.get("status"), limit=128),
+        "has_production_diff": guard.get("has_production_diff") is True,
+        "changed_production_source_file_count": int(
+            guard.get("changed_production_source_file_count") or 0
+        ),
     }
 
 
@@ -637,6 +732,8 @@ def _compact_failure_pack(value: Any) -> Optional[dict[str, Any]]:
         "failure_category": _bounded_text(value.get("failure_category"), limit=128),
         "failure_group": _bounded_text(value.get("failure_group"), limit=128),
         "retryable": bool(value.get("retryable")),
+        "failure_owner": _bounded_text(value.get("failure_owner"), limit=128),
+        "retryable_by_model": bool(value.get("retryable_by_model")),
         "verify_status": _bounded_text(value.get("verify_status"), limit=128),
         "artifact_paths": {
             str(key): str(path)
@@ -754,11 +851,6 @@ def cmd_capture_baseline(args: argparse.Namespace) -> dict[str, Any]:
         getattr(args, "allow_test_changes", False)
         or os.environ.get("SMELL_ALLOW_TEST_CHANGES") == "1"
     )
-    if allow_test_changes and resolved.verification_mode != "project_full":
-        raise ValueError(
-            "TEST_CHANGE_REQUIRES_PROJECT_FULL: allow_test_changes requires "
-            "project_full verification"
-    )
     if resolved.smell not in CHECKPOINT_SMELLS:
         payload = {
             "success": True,
@@ -810,6 +902,16 @@ def cmd_guard_progress(args: argparse.Namespace) -> dict[str, Any]:
     """Evaluate the frozen source Guard without build/test or snapshots."""
     resolved = _resolve(args)
     language = str(resolved.language or "").strip().lower()
+    focused_preflight = getattr(resolved, "focused_preflight", None)
+    focused_preflight_declared = bool(
+        getattr(focused_preflight, "command", "")
+        or getattr(focused_preflight, "script", "")
+    )
+    focused_preflight_eligible = bool(
+        language in {"python", "c", "cpp"}
+        and str(getattr(resolved, "verification_mode", "") or "").strip()
+        == "project_full"
+    )
     location = str(getattr(args, "location", "") or "").strip().lower()
     java_source = bool(
         language == "java" or re.search(r"\.java(?::|\b)", location)
@@ -829,6 +931,8 @@ def cmd_guard_progress(args: argparse.Namespace) -> dict[str, Any]:
             "source_guard_passed": None,
             "ready_for_project_full": True,
             "project_full_executed": False,
+            "focused_preflight_declared": focused_preflight_declared,
+            "focused_preflight_eligible": focused_preflight_eligible,
             "metric_budget": [],
             "next_action": "",
             "source_guard_feedback": build_source_guard_feedback(
@@ -854,15 +958,19 @@ def cmd_guard_progress(args: argparse.Namespace) -> dict[str, Any]:
     )
     checkpoint_payload = checkpoint if isinstance(checkpoint, dict) else {}
     guard_results = run_smell_guards(resolved, guard_context)
-    failed_guard_count = sum(
-        1
-        for result in guard_results
-        if not isinstance(result, dict) or result.get("success") is not True
+    source_guard_outcome = _aggregate_guard_outcome(guard_results)
+    remains_count = sum(
+        1 for result in guard_results if _guard_result_outcome(result) == "remains"
     )
-    source_guard_passed = bool(
-        checkpoint_payload.get("required") is True
-        and guard_results
-        and failed_guard_count == 0
+    unresolved_count = sum(
+        1 for result in guard_results if _guard_result_outcome(result) == "unresolved"
+    )
+    source_guard_passed: Optional[bool] = (
+        True
+        if source_guard_outcome == "passed"
+        else False
+        if source_guard_outcome == "remains"
+        else None
     )
     resolution_plan = (
         checkpoint_payload.get("resolution_plan")
@@ -883,18 +991,24 @@ def cmd_guard_progress(args: argparse.Namespace) -> dict[str, Any]:
     metric_budget = source_guard_feedback["metric_budget"]
     return _assert_decision_size({
         "schema_version": GUARD_PROGRESS_SCHEMA,
-        "success": source_guard_passed,
+        "success": source_guard_outcome == "passed",
         "status": (
             "GUARD_PROGRESS_PASSED"
-            if source_guard_passed
+            if source_guard_outcome == "passed"
             else "GUARD_PROGRESS_REQUIRED"
+            if source_guard_outcome == "remains"
+            else "GUARD_PROGRESS_UNRESOLVED"
         ),
         "applicable": True,
         "checkpoint_required": True,
         "source_guard_passed": source_guard_passed,
-        "ready_for_project_full": source_guard_passed,
+        "source_guard_outcome": source_guard_outcome,
+        "ready_for_project_full": source_guard_outcome != "remains",
         "project_full_executed": False,
-        "guard_failure_count": failed_guard_count,
+        "focused_preflight_declared": focused_preflight_declared,
+        "focused_preflight_eligible": focused_preflight_eligible,
+        "guard_failure_count": remains_count,
+        "guard_unresolved_count": unresolved_count,
         "metric_budget": metric_budget,
         "next_action": source_guard_feedback["next_action"],
         "source_guard_feedback": source_guard_feedback,
@@ -1029,19 +1143,6 @@ def _checkpoint_context(
     return context, checkpoint
 
 
-def _god_class_min_improved_reduction(resolved) -> float:
-    """Minimum relative metric reduction required only for IMPROVED."""
-    for guard in resolved.profile.guards:
-        if str(guard.get("type", "")).strip() == "god_class":
-            try:
-                return float(
-                    guard.get("min_improved_relative_reduction", 0.05)
-                )
-            except (TypeError, ValueError):
-                return 0.05
-    return 0.05
-
-
 def cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
     if getattr(args, "guard_progress_only", False):
         return cmd_guard_progress(args)
@@ -1070,10 +1171,18 @@ def cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
             "resolution": "unresolved",
             "continue_hint": "",
             "smell_guard": {
-                "success": True,
+                "success": False,
+                "outcome": "unresolved",
                 "results": [],
                 "failure_count": 0,
+                "unresolved_count": 1,
                 "retry_hint": "",
+            },
+            "candidate_edit_guard": {
+                "success": False,
+                "status": "NOT_EVALUATED",
+                "has_production_diff": False,
+                "changed_production_source_file_count": 0,
             },
             "build_test_guard": None,
             "snapshot": None,
@@ -1096,30 +1205,21 @@ def cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
         baseline_seal,
     )
     smell_results = run_smell_guards(resolved, guard_context)
-    failed_smell = [item for item in smell_results if not item.get("success")]
-    # Metric progress is a useful partial result, but only while the same
-    # product-detector finding remains. A different structural guard failure
-    # (for example, relocating a rejected capability) is not IMPROVED.
-    improvement_pass = bool(
-        guard_context is not None
-        and getattr(guard_context, "has_production_diff", False)
-        and getattr(guard_context, "metric_progress", False)
-        and isinstance(getattr(guard_context, "current_metrics", None), dict)
-        and guard_context.current_metrics.get("finding_present") is True
+    smell_outcome = _aggregate_guard_outcome(
+        smell_results,
+        empty_outcome="passed" if guard_context is None else "unresolved",
     )
+    remains_smell = [
+        item for item in smell_results if _guard_result_outcome(item) == "remains"
+    ]
+    unresolved_smell = [
+        item for item in smell_results if _guard_result_outcome(item) == "unresolved"
+    ]
     exact_dead_code_deletion = bool(
         resolved.language in {"python", "c", "cpp"}
         and resolved.smell == "dead_code"
         and dead_code_checkpoint_absence_allowed(guard_context)
     )
-    # God-class PASS is owned entirely by the source-derived multi-metric
-    # finding predicate. While that same finding remains, require a meaningful
-    # reduction before granting another IMPROVED continuation.
-    if improvement_pass and resolved.smell == "god_class" and resolved.language != "java":
-        improvement_pass = (
-            god_class_relative_reduction(guard_context)
-            >= _god_class_min_improved_reduction(resolved)
-        )
     build_test_result = None
     checkpoint_test_changes = (
         dict(checkpoint.get("test_changes") or {})
@@ -1165,6 +1265,7 @@ def cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
             base_commit=baseline_project_commit or "HEAD",
         )
     )
+    candidate_edit_guard = _candidate_edit_guard(change_audit)
     final_diff_generated_artifact_audit = (
         dict(change_audit.get("final_diff_generated_artifact_audit") or {})
         if isinstance(change_audit, dict)
@@ -1192,8 +1293,22 @@ def cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
             test_changes = worktree_test_changes
     else:
         test_changes = worktree_test_changes
+    current_metrics = (
+        checkpoint.get("current_metrics")
+        if isinstance(checkpoint, dict)
+        else None
+    )
+    delta = checkpoint.get("delta") if isinstance(checkpoint, dict) else None
+    improvement_candidate = bool(
+        smell_outcome == "remains"
+        and candidate_edit_guard.get("success") is True
+        and isinstance(current_metrics, dict)
+        and current_metrics.get("finding_present") is True
+        and isinstance(delta, dict)
+        and delta.get("metric_progress") is True
+    )
     validation_allowed = bool(
-        (not failed_smell or improvement_pass)
+        (not remains_smell or improvement_candidate)
         and args.run_build_test
         and resolved.verification_mode != "local"
     )
@@ -1233,54 +1348,50 @@ def cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
                 require_test_execution=require_test_execution,
             )
         elif (
-            resolved.verification_mode == "project_full"
-            and resolved.language == "java"
+            resolved.language == "java"
+            and resolved.verification_mode == "project_full"
         ):
             build_test_result = _run_project_full_in_candidate_with_cleanup(
                 resolved,
                 require_test_execution=require_test_execution,
             )
         else:
-            build_test_result = run_build_test_guard(
+            build_test_result = _run_build_test_in_candidate_with_cleanup(
                 resolved,
                 require_test_execution=require_test_execution,
             )
-            if resolved.verification_mode == "project_full":
-                build_test_result["project_full_executed"] = True
-    behavior_valid = build_test_result is None or bool(build_test_result.get("success"))
-    success = not failed_smell and (
-        build_test_result is None or bool(build_test_result.get("success"))
-    )
-    verified_improvement = _verified_improvement(improvement_pass, behavior_valid)
-    progress = bool(success or verified_improvement)
-    resolution = (
-        "resolved"
-        if success
-        else ("improved" if verified_improvement else "unresolved")
-    )
-    resolution_plan = (
-        checkpoint.get("resolution_plan")
-        if isinstance(checkpoint, dict)
-        and isinstance(checkpoint.get("resolution_plan"), dict)
-        else None
-    )
-    next_action = resolution_plan_next_action(resolution_plan)
-    continue_hint = ""
-    if resolution == "improved":
-        continue_hint = (
-            "Progress recorded but not accepted as final (resolution=improved). "
-            "Preserve the behavior-valid metric gains. Required next action: "
-            + (
-                next_action
-                or "complete the frozen target Guard finding closure"
-            )
-            + ". Then call smell_verify again."
+    success = (
+        smell_outcome == "passed"
+        and candidate_edit_guard.get("success") is True
+        and (
+            build_test_result is None or bool(build_test_result.get("success"))
         )
+    )
+    improved = bool(
+        not success
+        and improvement_candidate
+        and (
+            build_test_result is None
+            or build_test_result.get("success") is True
+        )
+    )
+    progress = bool(success or improved)
+    resolution = (
+        "resolved" if success else "improved" if improved else "unresolved"
+    )
+    continue_hint = (
+        "The frozen finding still remains. Preserve the measured production-source "
+        "progress, continue eliminating that finding, then call smell_verify again."
+        if improved
+        else ""
+    )
     smell_guard = {
-        "success": not failed_smell,
+        "success": smell_outcome == "passed",
+        "outcome": smell_outcome,
         "results": smell_results,
-        "failure_count": len(failed_smell),
-        "retry_hint": resolved.profile.retry_hint_template if failed_smell else "",
+        "failure_count": len(remains_smell),
+        "unresolved_count": len(unresolved_smell),
+        "retry_hint": resolved.profile.retry_hint_template if remains_smell else "",
     }
     full_payload = {
         "success": success,
@@ -1290,11 +1401,13 @@ def cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
             success,
             smell_guard,
             build_test_result,
-            improvement_pass=verified_improvement,
+            candidate_edit_guard,
+            improved=improved,
         ),
         "resolution": resolution,
         "continue_hint": continue_hint,
         "smell_guard": smell_guard,
+        "candidate_edit_guard": candidate_edit_guard,
         "build_test_guard": build_test_result,
         "project_full_executed": bool(
             isinstance(build_test_result, dict)
@@ -1330,11 +1443,6 @@ def cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
         evidence=evidence,
         output_detail=getattr(args, "output_detail", "decision"),
     )
-
-
-def _verified_improvement(metric_improvement: bool, behavior_valid: bool) -> bool:
-    """An IMPROVED outcome requires both detector progress and valid behavior."""
-    return bool(metric_improvement and behavior_valid)
 
 
 def _requires_fresh_test_execution(
@@ -1687,11 +1795,11 @@ def _git_failure_message(result: dict[str, Any], fallback: str) -> str:
 def _untracked_project_paths(root: Path) -> dict[str, Any]:
     """Inventory controller-visible and ignored untracked files byte-exactly.
 
-    Java verification still executes in the runner-prepared checkout because
-    that checkout may contain ignored wrapper bootstraps and declared sibling
+    Direct verification executes in the runner-prepared checkout because that
+    checkout may contain ignored wrapper bootstraps and declared sibling
     checkouts. Capture both ordinary and ignored untracked paths so the build
-    leaves no new Git-visible files without guessing a project or build folder.
-    Exact controller-owned state is retained across verify calls.
+    leaves no new Git-visible files without guessing a language, project, or
+    build folder. Exact controller-owned state is retained across verify calls.
     """
     paths: set[str] = set()
     for args in (
@@ -1722,12 +1830,14 @@ def _untracked_project_paths(root: Path) -> dict[str, Any]:
 def _cleanup_new_verification_paths(
     root: Path,
     before: set[str],
+    *,
+    contract_version: str = "project-full-direct-output-cleanup/v1",
 ) -> dict[str, Any]:
     """Remove only files Git proves were created by this verification run."""
     after = _untracked_project_paths(root)
     if after.get("success") is not True:
         return {
-            "contract_version": "project-full-direct-output-cleanup/v1",
+            "contract_version": contract_version,
             "success": False,
             "stage": "inventory_after_verification",
             "message": str(after.get("message") or ""),
@@ -1761,7 +1871,7 @@ def _cleanup_new_verification_paths(
     )
     success = bool(final.get("success") is True and not failures and not remaining)
     return {
-        "contract_version": "project-full-direct-output-cleanup/v1",
+        "contract_version": contract_version,
         "success": success,
         "stage": "completed" if success else "cleanup_verification_outputs",
         "message": (
@@ -1783,12 +1893,14 @@ def _cleanup_new_verification_paths(
     }
 
 
-def _run_project_full_in_candidate_with_cleanup(
+def _run_build_test_in_candidate_with_cleanup(
     resolved: Any,
     *,
     require_test_execution: bool = False,
+    contract_version: str = "direct-verification-output-cleanup/v1",
+    project_full_executed: bool = False,
 ) -> dict[str, Any]:
-    """Run Java project_full and remove files created by that verification."""
+    """Run direct verification and remove only files that verification created."""
     root = Path(resolved.project_root).expanduser().resolve()
     inventory = _untracked_project_paths(root)
     if inventory.get("success") is not True:
@@ -1798,7 +1910,7 @@ def _run_project_full_in_candidate_with_cleanup(
             message=str(inventory.get("message") or ""),
         )
         failure["verification_isolation"] = {
-            "contract_version": "project-full-direct-output-cleanup/v1",
+            "contract_version": contract_version,
             "mode": "runner_checkout_with_output_cleanup",
             "success": False,
             "stage": "inventory_candidate_before_verification",
@@ -1813,15 +1925,19 @@ def _run_project_full_in_candidate_with_cleanup(
             require_test_execution=require_test_execution,
         )
     except Exception:
-        cleanup = _cleanup_new_verification_paths(root, before)
+        cleanup = _cleanup_new_verification_paths(
+            root,
+            before,
+            contract_version=contract_version,
+        )
         failure = _final_verify_infra_failure_result(
             resolved,
             stage="run_build_test_guard",
-            message="The Java build/test Guard raised an exception.",
+            message="The direct build/test Guard raised an exception.",
             cleanup_success=bool(cleanup.get("success")),
         )
         failure["verification_isolation"] = {
-            "contract_version": "project-full-direct-output-cleanup/v1",
+            "contract_version": contract_version,
             "mode": "runner_checkout_with_output_cleanup",
             "success": False,
             "stage": "run_build_test_guard",
@@ -1830,7 +1946,11 @@ def _run_project_full_in_candidate_with_cleanup(
         failure["verification_cleanup"] = cleanup
         return failure
 
-    cleanup = _cleanup_new_verification_paths(root, before)
+    cleanup = _cleanup_new_verification_paths(
+        root,
+        before,
+        contract_version=contract_version,
+    )
     if cleanup.get("success") is not True:
         failure = _final_verify_infra_failure_result(
             resolved,
@@ -1839,7 +1959,7 @@ def _run_project_full_in_candidate_with_cleanup(
             cleanup_success=False,
         )
         failure["verification_isolation"] = {
-            "contract_version": "project-full-direct-output-cleanup/v1",
+            "contract_version": contract_version,
             "mode": "runner_checkout_with_output_cleanup",
             "success": False,
             "stage": "cleanup_candidate_tree",
@@ -1849,15 +1969,29 @@ def _run_project_full_in_candidate_with_cleanup(
         return failure
 
     result["verification_isolation"] = {
-        "contract_version": "project-full-direct-output-cleanup/v1",
+        "contract_version": contract_version,
         "mode": "runner_checkout_with_output_cleanup",
         "success": True,
         "stage": "completed",
         "cleanup_success": True,
     }
-    result["project_full_executed"] = True
+    result["project_full_executed"] = project_full_executed
     result["verification_cleanup"] = cleanup
     return result
+
+
+def _run_project_full_in_candidate_with_cleanup(
+    resolved: Any,
+    *,
+    require_test_execution: bool = False,
+) -> dict[str, Any]:
+    """Run Java project_full with the established direct-cleanup receipt."""
+    return _run_build_test_in_candidate_with_cleanup(
+        resolved,
+        require_test_execution=require_test_execution,
+        contract_version="project-full-direct-output-cleanup/v1",
+        project_full_executed=True,
+    )
 
 
 def _run_project_full_in_fresh_worktree(
@@ -2193,12 +2327,14 @@ def _verify_status(
     success: bool,
     smell_guard: dict[str, Any],
     build_test_result: Optional[dict[str, Any]],
-    improvement_pass: bool = False,
+    candidate_edit_guard: dict[str, Any],
+    *,
+    improved: bool = False,
 ) -> str:
     if success:
         return "PASS"
-    # Build/test regressions outrank the smell verdict when the improvement
-    # gate passed (the smell improved; the edit broke something else).
+    # Build/test is an independent formal gate and its concrete failures take
+    # precedence over an unresolved smell measurement.
     if build_test_result and build_test_result.get("success") is False:
         explicit_reason = str(build_test_result.get("reason") or "")
         if explicit_reason in {
@@ -2209,6 +2345,7 @@ def _verify_status(
             "TEST_SOURCE_DELETED",
             "VERIFICATION_CONFIG_MODIFIED",
             "WORKTREE_CHANGE_AUDIT_FAILED",
+            "JAVA_VERIFICATION_CONTRACT_INVALID",
         }:
             return explicit_reason
         if build_test_result.get("verification_mode") == "sample_optimized":
@@ -2235,10 +2372,15 @@ def _verify_status(
                 return "SAMPLE_TEST_EVIDENCE_MISSING"
             return "TEST_FAILED"
         return "BUILD_TEST_FAILED"
-    if improvement_pass:
+    if improved:
         return "IMPROVED"
-    if smell_guard.get("success") is False:
+    if _smell_guard_remains(smell_guard):
         return "SMELL_GUARD_FAILED"
+    unresolved_reason = _smell_guard_unresolved_reason(smell_guard)
+    if unresolved_reason:
+        return unresolved_reason
+    if candidate_edit_guard.get("success") is not True:
+        return str(candidate_edit_guard.get("status") or "EDIT_REQUIRED")
     return "VERIFY_FAILED"
 
 
@@ -2449,6 +2591,7 @@ def _legacy_verify_payload(
         "continue_hint": full_payload.get("continue_hint", ""),
         "project_full_executed": full_payload.get("project_full_executed") is True,
         "smell_guard": full_payload.get("smell_guard"),
+        "candidate_edit_guard": full_payload.get("candidate_edit_guard"),
         "build_test_guard": _summarize_build_test_guard(full_payload.get("build_test_guard")),
         "test_changes": full_payload.get("test_changes"),
         "snapshot": _summarize_snapshot(full_payload.get("snapshot"), artifacts),
@@ -2482,6 +2625,9 @@ def _verify_decision_payload(
         "continue_hint": _bounded_text(full_payload.get("continue_hint")),
         "project_full_executed": full_payload.get("project_full_executed") is True,
         "smell_guard": _compact_smell_guard(full_payload.get("smell_guard")),
+        "candidate_edit_guard": _compact_candidate_edit_guard(
+            full_payload.get("candidate_edit_guard")
+        ),
         "build_test_guard": _summarize_build_test_guard(full_payload.get("build_test_guard")),
         "test_changes": _compact_test_changes(full_payload.get("test_changes")),
         "snapshot": _summarize_snapshot(full_payload.get("snapshot"), artifacts),
@@ -2606,12 +2752,17 @@ def _formal_verification_receipt(
         ),
         "guard": {
             "success": smell_guard.get("success") is True,
+            "outcome": _bounded_text(smell_guard.get("outcome"), limit=32),
             "failure_count": int(smell_guard.get("failure_count") or 0),
+            "unresolved_count": int(smell_guard.get("unresolved_count") or 0),
             "artifact_ref": _bounded_text(
                 artifacts.get("guard_evidence"),
                 limit=1024,
             ),
         },
+        "candidate_edit": _compact_candidate_edit_guard(
+            full_payload.get("candidate_edit_guard")
+        ),
         "build_test": {
             "success": (
                 build_test.get("success") is True
@@ -2696,6 +2847,9 @@ def _guard_evidence_payload(
         "witness": _bounded_evidence_mapping(witness),
         "guard_violations": _bounded_strings(violations, count=32, limit=512),
         "smell_guard": _compact_smell_guard(full_payload.get("smell_guard")),
+        "candidate_edit_guard": _compact_candidate_edit_guard(
+            full_payload.get("candidate_edit_guard")
+        ),
         "test_changes": _compact_test_changes(full_payload.get("test_changes")),
         "artifacts": dict(artifacts),
     }
@@ -4260,6 +4414,24 @@ def _classify_failure_pack(
     if payload is None:
         return "UNKNOWN_VERIFY_FAILURE", ["No verify artifact or inline verify payload was available."]
     status = str(payload.get("status") or "").strip()
+    if status in {
+        "GUARD_CONTRACT_UNAVAILABLE",
+        "GUARD_CONTRACT_MISMATCH",
+    }:
+        return status, [
+            "The selected Guard provider cannot satisfy the semantic closure contract frozen at c000.",
+            "Treat this as a controller contract failure; do not ask the repair model to edit production code.",
+        ]
+    if status == "JAVA_VERIFICATION_CONTRACT_INVALID":
+        return status, [
+            "The controller-resolved Java build/test configuration is incomplete or disabled.",
+            "Repair the verification configuration; do not treat this as a source smell failure.",
+        ]
+    if status == "EDIT_REQUIRED":
+        return status, [
+            "The frozen finding is absent, but the candidate contains no production-source edit relative to c000.",
+            "Do not accept an unchanged baseline as a refactoring result.",
+        ]
     if status == "BUILD_TEST_REQUIRED":
         return "BUILD_TEST_REQUIRED", [
             "Build/test verification is required for this batch run; rerun smell_verify without skipBuildTest.",
@@ -4328,7 +4500,7 @@ def _classify_failure_pack(
         ]
     if status == "SAMPLE_TEST_EVIDENCE_MISSING":
         smell_guard = payload.get("smell_guard") or {}
-        if isinstance(smell_guard, dict) and smell_guard.get("success") is False:
+        if _smell_guard_remains(smell_guard):
             return "SMELL_GUARD_FAILED", [
                 "Smell guard did not pass; continue the refactoring rather than repairing tests."
             ]
@@ -4338,7 +4510,7 @@ def _classify_failure_pack(
         ]
     if status == "TEST_EVIDENCE_MISSING":
         smell_guard = payload.get("smell_guard") or {}
-        if isinstance(smell_guard, dict) and smell_guard.get("success") is False:
+        if _smell_guard_remains(smell_guard):
             return "SMELL_GUARD_FAILED", [
                 "Smell guard did not pass; continue the refactoring while the controller fixes project test evidence."
             ]
@@ -4359,7 +4531,7 @@ def _classify_failure_pack(
                 "TEST_SOURCE_MODIFIED: restore the test-tree changes frozen as immutable at c000."
             ]
         smell_guard = payload.get("smell_guard") or {}
-        if not (isinstance(smell_guard, dict) and smell_guard.get("success") is False):
+        if not _smell_guard_remains(smell_guard):
             build_test = payload.get("build_test_guard") or {}
             details = build_test.get("details") if isinstance(build_test, dict) else {}
             test = details.get("test") if isinstance(details, dict) else {}
@@ -4409,7 +4581,7 @@ def _classify_failure_pack(
             return "BUILD_COMPILE_ERROR", ["Inspect the build log and fix the build failure before retrying verification."]
         if isinstance(test, dict) and test.get("success") is False:
             if str(test.get("status") or "") == "test_not_executed":
-                if isinstance(smell_guard, dict) and smell_guard.get("success") is False:
+                if _smell_guard_remains(smell_guard):
                     return "SMELL_GUARD_FAILED", [
                         "Smell guard did not pass; continue the refactoring while the controller fixes project test evidence."
                     ]
@@ -4419,7 +4591,7 @@ def _classify_failure_pack(
             ]
         if isinstance(sample_test, dict) and sample_test.get("success") is False:
             if str(sample_test.get("status") or "") == "test_not_executed":
-                if isinstance(smell_guard, dict) and smell_guard.get("success") is False:
+                if _smell_guard_remains(smell_guard):
                     return "SMELL_GUARD_FAILED", [
                         "Smell guard did not pass; continue the refactoring while the controller fixes sample test evidence."
                     ]
@@ -4430,8 +4602,13 @@ def _classify_failure_pack(
     # A concrete build or test failure is the immediate repair target even if
     # the smell objective is also incomplete. Only route back to the smell
     # guard when verification did not report a more fundamental failure.
-    if isinstance(smell_guard, dict) and smell_guard.get("success") is False:
+    if _smell_guard_remains(smell_guard):
         return "SMELL_GUARD_FAILED", ["Smell guard did not pass; continue the refactoring rather than repairing tests."]
+    unresolved_reason = _smell_guard_unresolved_reason(smell_guard)
+    if unresolved_reason:
+        return unresolved_reason, [
+            "The frozen finding could not be evaluated; resolve the detector, controller, configuration, or evidence problem before accepting the candidate."
+        ]
     lowered = text.lower()
     if _looks_like_dependency_resolution_failure(text):
         return "BUILD_DEPENDENCY_RESOLUTION", [
@@ -4469,12 +4646,12 @@ def _smell_guard_failure_highlights(payload: Optional[dict[str, Any]], *, limit:
     if not isinstance(payload, dict):
         return []
     smell_guard = payload.get("smell_guard")
-    if not isinstance(smell_guard, dict) or smell_guard.get("success") is not False:
+    if not _smell_guard_remains(smell_guard):
         return []
     highlights: list[str] = []
     max_highlights = 1
     for result in smell_guard.get("results") or []:
-        if not isinstance(result, dict) or result.get("success") is not False:
+        if not isinstance(result, dict) or _guard_result_outcome(result) != "remains":
             continue
         message = " ".join(str(result.get("message") or "").split())
         if not message:
@@ -4511,6 +4688,7 @@ def _build_failure_pack(
     )
     failure_group = REPAIRABLE_CATEGORY_GROUPS.get(category, "")
     repairable = bool(failure_group)
+    failure_owner = _failure_owner(category, repairable=repairable)
     patterns = [
         "DependencyResolutionException",
         "Could not resolve dependencies",
@@ -4563,10 +4741,16 @@ def _build_failure_pack(
         and isinstance(smell_guard.get("results"), list)
         else ()
     )
-    guard_passed = (
-        smell_guard.get("success")
+    smell_outcome = (
+        str(smell_guard.get("outcome") or "")
         if isinstance(smell_guard, dict)
-        and isinstance(smell_guard.get("success"), bool)
+        else ""
+    )
+    guard_passed: Optional[bool] = (
+        True
+        if smell_outcome == "passed"
+        else False
+        if smell_outcome == "remains"
         else None
     )
     source_guard_feedback = build_source_guard_feedback(
@@ -4574,11 +4758,17 @@ def _build_failure_pack(
         resolution_plan=resolution_plan,
         source_guard_passed=guard_passed,
     )
-    next_action = source_guard_feedback["next_action"]
+    next_action = (
+        recommendations[0]
+        if not repairable
+        else source_guard_feedback["next_action"]
+    )
     return {
         "failure_category": category,
         "failure_group": failure_group,
         "retryable": repairable,
+        "failure_owner": failure_owner,
+        "retryable_by_model": repairable,
         "verify_status": payload.get("status") if isinstance(payload, dict) else "",
         "artifact_paths": paths,
         "highlights": highlights,
@@ -4592,6 +4782,31 @@ def _build_failure_pack(
             "tests_may_change": tests_may_change,
         },
     }
+
+
+def _failure_owner(category: str, *, repairable: bool) -> str:
+    if repairable:
+        return "model"
+    if category in {
+        "GUARD_CONTRACT_UNAVAILABLE",
+        "GUARD_CONTRACT_MISMATCH",
+        "CURRENT_DETECTOR_UNAVAILABLE",
+        "FINAL_VERIFY_INFRA_FAILED",
+    }:
+        return "controller"
+    if category in {
+        "SAMPLE_TEST_SPEC_MISSING",
+        "SAMPLE_TEST_EVIDENCE_INVALID",
+        "SAMPLE_TEST_EVIDENCE_MISSING",
+        "TEST_EVIDENCE_MISSING",
+    }:
+        return "dataset"
+    if category in {
+        "FINAL_VERIFY_BUDGET_EXHAUSTED",
+        "TIMEOUT_OR_MODAL_SUSPECTED",
+    }:
+        return "runner"
+    return "controller"
 
 
 def _add_common(parser: argparse.ArgumentParser) -> None:

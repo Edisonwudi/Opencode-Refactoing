@@ -471,6 +471,10 @@ class ProjectModel:
     methods: List[MethodRecord]
 
 
+def scoped_model_has_parse_errors(model: ProjectModel) -> bool:
+    return any(file_model.root.has_error for file_model in model.files)
+
+
 def run_java_semantic_detector(
     project_root: Path,
     *,

@@ -199,6 +199,12 @@ def main() -> int:
             "success": False,
             "verification_mode": "project_full",
         },
+        {
+            "success": True,
+            "status": "PRODUCTION_EDIT_PRESENT",
+            "has_production_diff": True,
+            "changed_production_source_file_count": 1,
+        },
     ) == "TEST_EVIDENCE_MISSING"
 
     assert smell_bridge._requires_fresh_test_execution(
@@ -228,8 +234,16 @@ def main() -> int:
             "project_full_executed": True,
             "smell_guard": {
                 "success": True,
+                "outcome": "passed",
                 "failure_count": 0,
+                "unresolved_count": 0,
                 "results": [],
+            },
+            "candidate_edit_guard": {
+                "success": True,
+                "status": "PRODUCTION_EDIT_PRESENT",
+                "has_production_diff": True,
+                "changed_production_source_file_count": 1,
             },
             "build_test_guard": {
                 "success": True,
@@ -263,7 +277,7 @@ def main() -> int:
     )
     pass_receipt = pass_decision["formal_verification_receipt"]
     assert pass_receipt["schema_version"] == (
-        "smell.formal-verification-receipt/v1"
+        "smell.formal-verification-receipt/v2"
     ), pass_receipt
     assert pass_receipt["terminal_stage"] == "formal_verify", pass_receipt
     assert pass_receipt["candidate_identity"] == {
@@ -276,6 +290,11 @@ def main() -> int:
     assert pass_receipt["outcome"] == "pass", pass_receipt
     assert pass_receipt["diagnostic_signature"] == "PASS", pass_receipt
     assert pass_receipt["guard"]["success"] is True, pass_receipt
+    assert pass_receipt["guard"]["outcome"] == "passed", pass_receipt
+    assert pass_receipt["guard"]["unresolved_count"] == 0, pass_receipt
+    assert pass_receipt["candidate_edit"]["status"] == (
+        "PRODUCTION_EDIT_PRESENT"
+    ), pass_receipt
     assert pass_receipt["build_test"]["test_status"] == "passed", pass_receipt
     assert pass_receipt["fresh_isolation"]["cleanup_success"] is True, (
         pass_receipt
@@ -348,8 +367,16 @@ def main() -> int:
             "project_full_executed": True,
             "smell_guard": {
                 "success": True,
+                "outcome": "passed",
                 "failure_count": 0,
+                "unresolved_count": 0,
                 "results": [],
+            },
+            "candidate_edit_guard": {
+                "success": True,
+                "status": "PRODUCTION_EDIT_PRESENT",
+                "has_production_diff": True,
+                "changed_production_source_file_count": 1,
             },
             "build_test_guard": {
                 "success": False,

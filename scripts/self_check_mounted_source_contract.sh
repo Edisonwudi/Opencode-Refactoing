@@ -202,6 +202,11 @@ if grep -q 'REFUSED_BEQUEST_CSV_SHA256\|refused-bequest-csv-sha256' "$dockerfile
   exit 1
 fi
 grep -q 'SMELL_PROJECTS=/opt/opencode-runtime/projects.docker.yaml' "$dockerfile"
+grep -Fq 'COPY docker/java-refactor-delivery/projects.java.docker.yaml \' "$dockerfile"
+if grep -Fq 'runtime/python/smell_core/defaults/projects.java.docker.yaml' "$dockerfile"; then
+  echo "Mounted image must copy the canonical project_full manifest from its build asset" >&2
+  exit 1
+fi
 grep -q 'COPY --from=dependency_source /etc/gitconfig /etc/gitconfig' "$dockerfile"
 grep -q 'COPY --from=dependency_closure /opt/buildenv/ /opt/buildenv/' "$dockerfile"
 grep -q 'COPY --from=dependency_source /opt/projects/ /opt/projects/' "$dockerfile"

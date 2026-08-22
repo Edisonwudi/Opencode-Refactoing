@@ -52,7 +52,7 @@ Before editing, make one compact ledger in your reasoning:
 6. Before the first `smell_verify`, re-read the frozen target and every new or changed method
    in the original owner. Confirm that the complete receiver-access cluster has one real owner
    and was not moved into a same-owner helper.
-7. If verification returns `IMPROVED`, use the current receiver, access count, and returned
+7. If verification reports that the frozen finding remains, use the current receiver, access count, and returned
    residual finding identities as the exact next worklist. Finish the same ownership route;
    do not open a parallel facade, add a source fallback, or refactor a different receiver.
 

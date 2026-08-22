@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / "runtime" / "python"))
 
 from smell_core.checkpoint_contract import evaluate_checkpoint_contract  # noqa: E402
 from smell_core.java import semantic_detector  # noqa: E402
+from smell_core.java import target_guard  # noqa: E402
 from smell_core.java import target_guard_predicates as predicates  # noqa: E402
 from smell_core.location import parse_location_descriptor  # noqa: E402
 
@@ -210,20 +211,65 @@ def _run() -> None:
                 )
             source.write_text(baseline_source, encoding="utf-8")
 
-            missing_current_metric = evaluate_checkpoint_contract(
-                {"ok": True, "objectives": {"ast_ncss": 93}},
-                {
-                    "ok": True,
-                    "objectives": {},
-                    "target_missing": True,
-                    "target_absence_allowed": False,
-                },
-                has_production_diff=True,
-                smell="long_method",
+            source.write_text(
+                "class Fixture { void replacement() {} }\n",
+                encoding="utf-8",
             )
-            assert missing_current_metric.reason == "TARGET_NOT_LOCATED", (
-                missing_current_metric
+            for smell in locations:
+                missing = predicates.evaluate_target_guard_predicate(
+                    smell,
+                    project,
+                    locations[smell],
+                    captured[smell]["entity_identity"],
+                )
+                _assert_schema(missing)
+                assert missing["ok"] is True, (smell, missing)
+                assert missing["target_missing"] is True, (smell, missing)
+                assert missing["target_smell_present"] is False, (smell, missing)
+                assert missing["objectives"], (smell, missing)
+                normalized_before = target_guard._normalize(smell, captured[smell])
+                normalized_after = target_guard._normalize(smell, missing)
+                assert normalized_after["target_absence_allowed"] is True, (
+                    smell,
+                    normalized_after,
+                )
+                missing_delta = evaluate_checkpoint_contract(
+                    normalized_before,
+                    normalized_after,
+                    has_production_diff=True,
+                    smell=smell,
+                )
+                assert missing_delta.reason == "METRIC_PROGRESS", (
+                    smell,
+                    missing_delta,
+                )
+            source.write_text(baseline_source, encoding="utf-8")
+
+            source.write_text(
+                "class Fixture { void replacement(int broken { }\n",
+                encoding="utf-8",
             )
+            for smell in locations:
+                unresolved = predicates.evaluate_target_guard_predicate(
+                    smell,
+                    project,
+                    locations[smell],
+                    captured[smell]["entity_identity"],
+                )
+                _assert_schema(unresolved)
+                assert unresolved["ok"] is False, (smell, unresolved)
+                assert unresolved["witness"]["error"] == (
+                    "SCOPED_SOURCE_PARSE_UNRESOLVED"
+                ), (smell, unresolved)
+                normalized = target_guard._normalize(smell, unresolved)
+                assert normalized["guard_evaluation"]["status"] == (
+                    "unresolved"
+                ), (smell, normalized)
+                assert normalized["target_absence_allowed"] is False, (
+                    smell,
+                    normalized,
+                )
+            source.write_text(baseline_source, encoding="utf-8")
 
             invalid_baseline_metric = evaluate_checkpoint_contract(
                 {"ok": True, "objectives": {}},

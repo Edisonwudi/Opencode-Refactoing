@@ -146,6 +146,18 @@ class MemberAccess:
     line: int
 
 
+@dataclass(frozen=True)
+class CallableUse:
+    file_path: Path
+    start_line: int
+    end_line: int
+    name: str
+    kind: str
+    argument_count: int | None
+    enclosing_name: str = ""
+    enclosing_owner: str = ""
+
+
 def signature_parameter_type_fingerprint(signature_text: str, language: str) -> Optional[str]:
     if language != "java":
         return None
@@ -986,6 +998,159 @@ def function_signatures_in_file(file_path: Path, language: str) -> list[Function
         language,
         file_path=source_path,
     )
+
+
+def callable_uses_in_file(
+    file_path: Path,
+    language: str,
+    names: set[str],
+) -> list[CallableUse]:
+    """Return calls and callable references for exact caller-supplied names."""
+    source_path = Path(file_path).expanduser().resolve()
+    source_bytes = source_path.read_bytes()
+    root = _parse_tree(source_path, language, source_bytes)
+    wanted = {str(name).strip() for name in names if str(name).strip()}
+    if not wanted:
+        return []
+    uses: list[CallableUse] = []
+    for node in _iter_nodes(root):
+        call = _callable_use_from_call_node(node, language, source_bytes)
+        if call is not None and call[0] in wanted:
+            enclosing_name, enclosing_owner = _enclosing_callable_identity(
+                node,
+                language,
+                source_bytes,
+            )
+            uses.append(CallableUse(
+                file_path=source_path,
+                start_line=_node_start_line(node),
+                end_line=_node_end_line(node),
+                name=call[0],
+                kind="call",
+                argument_count=call[1],
+                enclosing_name=enclosing_name,
+                enclosing_owner=enclosing_owner,
+            ))
+            continue
+        reference_name = _callable_reference_name(node, language, source_bytes)
+        if reference_name not in wanted:
+            continue
+        enclosing_name, enclosing_owner = _enclosing_callable_identity(
+            node,
+            language,
+            source_bytes,
+        )
+        uses.append(CallableUse(
+            file_path=source_path,
+            start_line=_node_start_line(node),
+            end_line=_node_end_line(node),
+            name=reference_name,
+            kind="reference",
+            argument_count=None,
+            enclosing_name=enclosing_name,
+            enclosing_owner=enclosing_owner,
+        ))
+    deduped: dict[tuple[object, ...], CallableUse] = {}
+    for use in uses:
+        key = (
+            use.start_line,
+            use.end_line,
+            use.name,
+            use.kind,
+            use.argument_count,
+            use.enclosing_name,
+            use.enclosing_owner,
+        )
+        deduped[key] = use
+    return sorted(deduped.values(), key=lambda item: (
+        item.start_line,
+        item.end_line,
+        item.kind,
+        item.name,
+    ))
+
+
+def _callable_use_from_call_node(
+    node: Node,
+    language: str,
+    source_bytes: bytes,
+) -> tuple[str, int] | None:
+    if language == "python" and node.type == "call":
+        function = node.child_by_field_name("function")
+        arguments = node.child_by_field_name("arguments")
+    elif language == "java" and node.type == "method_invocation":
+        function = node.child_by_field_name("name")
+        arguments = node.child_by_field_name("arguments")
+    elif language in {"c", "cpp"} and node.type == "call_expression":
+        function = node.child_by_field_name("function")
+        arguments = node.child_by_field_name("arguments")
+    else:
+        return None
+    name = _last_identifier_text(function, source_bytes)
+    if not name or arguments is None:
+        return None
+    return name, len(arguments.named_children)
+
+
+def _last_identifier_text(node: Node | None, source_bytes: bytes) -> str:
+    if node is None:
+        return ""
+    identifiers = [
+        candidate
+        for candidate in _iter_nodes(node)
+        if candidate.type in {
+            "identifier",
+            "field_identifier",
+            "property_identifier",
+            "type_identifier",
+        }
+    ]
+    return _node_text(source_bytes, identifiers[-1]).strip() if identifiers else ""
+
+
+def _callable_reference_name(
+    node: Node,
+    language: str,
+    source_bytes: bytes,
+) -> str:
+    if language == "java" and node.type == "method_reference":
+        return _last_identifier_text(node, source_bytes)
+    if language == "python" and node.type == "attribute":
+        parent = node.parent
+        if parent is not None and parent.type == "call" and (
+            parent.child_by_field_name("function") == node
+        ):
+            return ""
+        return _last_identifier_text(node, source_bytes)
+    if language in {"c", "cpp"} and node.type in {
+        "qualified_identifier",
+        "field_expression",
+    }:
+        parent = node.parent
+        if parent is not None and parent.type == "call_expression" and (
+            parent.child_by_field_name("function") == node
+        ):
+            return ""
+        text = _node_text(source_bytes, node)
+        if "&" not in text and "::" not in text:
+            return ""
+        return _last_identifier_text(node, source_bytes)
+    return ""
+
+
+def _enclosing_callable_identity(
+    node: Node,
+    language: str,
+    source_bytes: bytes,
+) -> tuple[str, str]:
+    current = node.parent
+    while current is not None:
+        if current.type in FUNCTION_NODE_TYPES.get(language, set()):
+            name = _extract_declared_name(current, language, source_bytes) or ""
+            owner = _actual_function_owner(current, language, source_bytes)
+            return name, owner
+        current = current.parent
+    return "", ""
 
 
 def function_signatures_in_text(

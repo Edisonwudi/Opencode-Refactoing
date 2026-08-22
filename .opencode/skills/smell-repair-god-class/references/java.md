@@ -23,15 +23,15 @@ Plan the complete resolution before making the first extraction:
 5. When independent clusters are clear, finish the planned set before the first expensive
    verification. If ownership or compilation becomes uncertain, verify after the completed
    cluster rather than broadening the edit.
-6. If verification returns `IMPROVED`, read the current Guard objectives, recompute only
+6. If verification reports that the frozen finding remains, read the current Guard objectives, recompute only
    the remaining deficit, and continue with the next cohesive cluster. Do not stop after one
    extraction and do not replace the plan with an unrelated broad split.
 
 ## Common verification fit
 
 - The original class must still exist, and PASS requires the complete versioned God Class
-  target Guard profile to stop reporting it. A smaller class that remains a finding is
-  `IMPROVED` only.
+  target Guard profile to stop reporting it. A smaller class that remains a finding is not
+  resolved.
 - Wrapper-only delegation is not enough if it leaves the same field and method mass in
   place.
 - Each extracted cluster must own real state or behavior, and the full closure must migrate

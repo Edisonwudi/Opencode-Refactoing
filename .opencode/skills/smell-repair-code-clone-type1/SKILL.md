@@ -22,7 +22,7 @@ Read exactly one language route. The Java IDEA backend adds one mechanics refere
 2. Identify the narrowest semantic owner shared by both paths: an existing owner, a common base, or a focused helper module/type.
 3. Move the behavior once, replace both clone windows with calls or delegation, and remove trial helpers or residual copies.
 4. Preserve ordering, exceptions, state changes, ownership, visibility, and every caller contract.
-5. Call `smell_verify`. If it returns `IMPROVED`, use only its current endpoints and residual clone witnesses as the next worklist.
+5. Call `smell_verify`. If it reports that the frozen finding remains, use only its current endpoints and residual clone witnesses as the next worklist.
 
 ## Verification contract
 

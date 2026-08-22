@@ -57,42 +57,44 @@ C++ 10；旧镜像中的 `dead_code_30.csv` 不得用于正式运行。
 - `target_context_json.group` 保存规范化参数组；
 - 至少 3 个位置且每个位置都有方法 selector。
 
-运行时只解析显式位置。
+运行时只解析显式位置及 production patch 中的精确旧组。Guard 只判断
+冻结参数组是否仍达到 occurrence threshold；successor 形态、调用方迁移
+和行为一致性交给独立 build/test。
 
 ### Feature Envy
 
 CSV 必须在 `target_context_json.receiver_type` 冻结 canonical receiver root。接收者
 字段缓存到局部别名后，别名读取仍折算为原接收者访问，直到被非别名值重赋。
 
-c000 同时冻结目标文件、parser owner/name、完整参数 fingerprint 和声明起始行。
-验证只在显式目标文件及其 production patch 中做一对一旧锚映射；仅允许同一 hunk、
-相同 owner/name/参数身份且唯一候选的窄重锚。删除目标、跨 hunk、多候选或身份变化
-都拒绝。
+c000 冻结显式目标和 receiver root。当前 detector 在冻结位置确认 finding
+消失即可通过；删除、重命名、改参数、改 owner 或跨 hunk 不再单独导致失败。
+只有 production patch 中精确方法体候选仍满足 Feature Envy predicate 时，
+才视为同一 finding 仍存在。
 
 ### Mysterious Name
 
-CSV 必须显式冻结 `symbol_kind`、`symbol_name`、container、声明 slot 和声明行。
-参数只能在同一声明 slot 一对一改名；局部变量只能在目标文件 patch 的同一 hunk
-唯一改名。
+CSV 必须显式冻结 `symbol_kind`、`symbol_name`、container 和声明行。
 
 确实需要同时迁移的条件编译声明或同名局部声明，必须完整列入
-`target_context_json.declaration_lines`。运行时不会按同名自动扩张目标集合。
-too-short/low-info 的新名称、旧引用残留、改变 container owner、跨 hunk 或多候选
-都拒绝。
+`target_context_json.declaration_lines`。运行时只判断冻结旧名称声明是否仍存在，
+或是否在显式目标文件内被精确复制；不再强制 successor slot、同 hunk、
+引用数守恒或新名称设计质量。
 
-C/C++ 可以使用 baseline 已存在的 parser recovery，但目标函数仍必须有唯一、完整、
-具名的声明边界；验证时新增 recovery 会被拒绝。
+C/C++ 出现新 parser recovery 或无法得到完整声明边界时返回
+`unresolved`，不会伪装成 smell 未消除。
 
 ### Code Clone Type-1
 
-局部编辑闭包只检查 production patch 中完整删除的 exact declaration，不遍历项目。
-保留端点被模型改写时，只允许同文件、同一固定 hunk、相同 owner/name/完整签名且
-唯一的一对一窄重锚。
+Guard 检查冻结 exact pair 是否仍存在，以及显式文件/production patch 中
+是否仍有至少两份 exact body copy。不再要求特定 consolidation route、同 hunk
+或保留端点身份，也不再因删除第三个未冻结重复片段失败。
 
 ### Dead Code
 
 正例通过离线语料审计排除全项目引用、宏拼接、注册/回调、动态协议和公共 API 风险。
-运行时 Guard 只判断显式目标声明是否仍存在，不重新扫描全项目引用。
+运行时 Guard 只判断显式旧目标是否仍以 dead-code finding 存在；不要求
+byte-exact deletion，也不强制 `project_full`。整文件删除、替换为有效实现或行为变更
+由配置的独立测试验证。
 
 ## 5. 非 Java 容器运行
 
@@ -124,9 +126,15 @@ docker run --rm \
 
 ## 6. 项目级验证入口
 
-非 Java build/test 配置来自镜像内 `/opt/buildenv/projects.docker.yaml`，运行时仅由
-`projects.runtime-overrides.yaml` 对已存在的精确项目 root 做窄覆盖。容器外直接运行
-runner 时仍需显式传 `--projects <yaml>`。
+非 Java 项目 root、语言运行时与环境变量来自镜像内
+`/opt/buildenv/projects.docker.yaml`；全部 Python/C/C++ 项目的 build/test 指令由仓库内
+`projects.runtime-overrides.yaml` 按精确项目 root 覆盖。这样项目快照仍由镜像固定，
+验证指令则可以随 Git 审查。容器外直接运行 runner 时仍需显式传
+`--projects <yaml>`。四种语言的清单覆盖可统一执行：
+
+```bash
+npm run check:project-manifests
+```
 
 正式 `project_full` 必须执行项目的原生行为测试，而不是版本输出、帮助输出、文件存在
 检查或 collection-only。当前主要入口包括：

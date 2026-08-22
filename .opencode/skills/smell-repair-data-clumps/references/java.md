@@ -11,7 +11,7 @@ as separate values above the target Guard boundary.
 - The repeated group must fall below the occurrence threshold across the family, not only
   in the first method.
 - Use any returned remaining occurrences as the next bounded worklist.
-- A reduced occurrence count is `IMPROVED` only. Complete enough returned declaration
+- A reduced occurrence count does not resolve the finding. Complete enough returned declaration
   families to cross the target Guard boundary before treating the route as resolved.
 - Counts in dataset evidence are historical audit metadata. They are never the repair
   worklist and must not be used to decide that enough occurrences were migrated. The

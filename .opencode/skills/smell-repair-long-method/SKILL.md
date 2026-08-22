@@ -22,7 +22,7 @@ Read exactly one language route. The Java IDEA backend adds one mechanics refere
 2. Mark the few contiguous loops, branches, or computations contributing most to the metric.
 3. Extract a cohesive slice with explicit inputs, output, and side effects; keep the original callable as understandable orchestration.
 4. When one extraction cannot clear the finding, complete the preselected independent slices before an expensive verification if their contracts are clear.
-5. Call `smell_verify`; on `IMPROVED`, use the returned residual deficit to choose the next hotspot.
+5. Call `smell_verify`; if it reports that the frozen finding remains, use the returned residual deficit to choose the next hotspot.
 
 ## Verification contract
 

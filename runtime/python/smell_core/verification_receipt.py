@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from typing import Any
 
 
-FORMAL_VERIFICATION_RECEIPT_SCHEMA = "smell.formal-verification-receipt/v1"
+FORMAL_VERIFICATION_RECEIPT_SCHEMA = "smell.formal-verification-receipt/v2"
 VERIFY_DECISION_SCHEMA = "smell.verify.decision/v1"
 
 
@@ -25,6 +25,64 @@ def _bounded_string(
     )
 
 
+def _nonnegative_integer(value: Any) -> bool:
+    return bool(
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and value >= 0
+    )
+
+
+def _guard_state(value: Any) -> tuple[bool, str, int, int] | None:
+    guard = _record(value)
+    if (
+        guard is None
+        or not isinstance(guard.get("success"), bool)
+        or guard.get("outcome") not in {"passed", "remains", "unresolved"}
+        or not _nonnegative_integer(guard.get("failure_count"))
+        or not _nonnegative_integer(guard.get("unresolved_count"))
+    ):
+        return None
+    return (
+        guard["success"],
+        str(guard["outcome"]),
+        int(guard["failure_count"]),
+        int(guard["unresolved_count"]),
+    )
+
+
+def _candidate_edit_state(value: Any) -> tuple[bool, str, bool, int] | None:
+    candidate = _record(value)
+    if (
+        candidate is None
+        or not isinstance(candidate.get("success"), bool)
+        or not _bounded_string(candidate.get("status"), limit=128, nonempty=True)
+        or not isinstance(candidate.get("has_production_diff"), bool)
+        or not _nonnegative_integer(
+            candidate.get("changed_production_source_file_count")
+        )
+    ):
+        return None
+    return (
+        candidate["success"],
+        str(candidate["status"]),
+        candidate["has_production_diff"],
+        int(candidate["changed_production_source_file_count"]),
+    )
+
+
+def _accepted_guard_and_candidate(
+    guard_state: tuple[bool, str, int, int],
+    candidate_state: tuple[bool, str, bool, int],
+) -> bool:
+    return bool(
+        guard_state == (True, "passed", 0, 0)
+        and candidate_state[:3]
+        == (True, "PRODUCTION_EDIT_PRESENT", True)
+        and candidate_state[3] > 0
+    )
+
+
 def validate_formal_verification_receipt(
     value: Any,
     *,
@@ -40,10 +98,13 @@ def validate_formal_verification_receipt(
     receipt = _record(value)
     identity = _record(receipt.get("candidate_identity")) if receipt else None
     guard = _record(receipt.get("guard")) if receipt else None
+    candidate_edit = _record(receipt.get("candidate_edit")) if receipt else None
     build_test = _record(receipt.get("build_test")) if receipt else None
     artifact_refs = _record(receipt.get("artifact_refs")) if receipt else None
     isolation_value = receipt.get("fresh_isolation") if receipt else None
     isolation = _record(isolation_value)
+    guard_state = _guard_state(guard)
+    candidate_state = _candidate_edit_state(candidate_edit)
     if (
         receipt is None
         or receipt.get("schema_version") != FORMAL_VERIFICATION_RECEIPT_SCHEMA
@@ -62,12 +123,9 @@ def validate_formal_verification_receipt(
         or not _bounded_string(
             receipt.get("diagnostic_signature"), limit=128, nonempty=True
         )
-        or guard is None
-        or not isinstance(guard.get("success"), bool)
-        or not isinstance(guard.get("failure_count"), int)
-        or isinstance(guard.get("failure_count"), bool)
-        or int(guard.get("failure_count")) < 0
+        or guard_state is None
         or not _bounded_string(guard.get("artifact_ref"), limit=1024)
+        or candidate_state is None
         or build_test is None
         or not isinstance(build_test.get("success"), bool)
         or not _bounded_string(build_test.get("reason"), limit=128)
@@ -92,14 +150,26 @@ def validate_formal_verification_receipt(
     ):
         return None
 
+    if decision is not None:
+        decision_guard_state = _guard_state(decision.get("smell_guard"))
+        decision_candidate_state = _candidate_edit_state(
+            decision.get("candidate_edit_guard")
+        )
+        if (
+            decision_guard_state is None
+            or decision_candidate_state is None
+            or decision_guard_state != guard_state
+            or decision_candidate_state != candidate_state
+        ):
+            return None
+
     if receipt.get("accepted") is True and (
         receipt.get("status") != "PASS"
         or receipt.get("success") is not True
         or receipt.get("resolution") != "resolved"
         or receipt.get("outcome") != "pass"
         or receipt.get("diagnostic_signature") != "PASS"
-        or guard.get("success") is not True
-        or guard.get("failure_count") != 0
+        or not _accepted_guard_and_candidate(guard_state, candidate_state)
         or build_test.get("success") is not True
     ):
         return None
@@ -160,18 +230,21 @@ def validate_formal_verification_decision(
         return None
     if decision.get("accepted") is True:
         smell_guard = _record(decision.get("smell_guard"))
+        candidate_edit = _record(decision.get("candidate_edit_guard"))
         build_test = _record(decision.get("build_test_guard"))
         checkpoint = _record(decision.get("checkpoint"))
         artifacts = _record(decision.get("artifacts"))
         artifact_index = _record(decision.get("artifact_index"))
         test_changes = _record(decision.get("test_changes"))
+        guard_state = _guard_state(smell_guard)
+        candidate_state = _candidate_edit_state(candidate_edit)
         if (
             decision.get("status") != "PASS"
             or decision.get("success") is not True
             or decision.get("resolution") != "resolved"
-            or smell_guard is None
-            or smell_guard.get("success") is not True
-            or smell_guard.get("failure_count") != 0
+            or guard_state is None
+            or candidate_state is None
+            or not _accepted_guard_and_candidate(guard_state, candidate_state)
             or build_test is None
             or build_test.get("success") is not True
             or checkpoint is None

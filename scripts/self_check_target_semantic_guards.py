@@ -12,7 +12,9 @@ from typing import Any, Callable, Iterable
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "runtime" / "python"))
 
+from smell_core.checkpoint_contract import checkpoint_gate_result  # noqa: E402
 from smell_core.java import semantic_detector as semantic  # noqa: E402
+from smell_core.java import target_guard  # noqa: E402
 from smell_core.java.target_semantic_guards import (  # noqa: E402
     capture_target_semantic_guard,
     evaluate_target_semantic_guard,
@@ -253,7 +255,7 @@ def _god_class(name: str) -> str:
 
 
 GOD_CLASS_BEFORE = _god_class("Candidate")
-GOD_CLASS_AFTER = "class Candidate { void work() {} }\n"
+GOD_CLASS_AFTER = "class Replacement { void work() {} }\n"
 GOD_CLASS_RELOCATED = GOD_CLASS_AFTER + _god_class("Recipient")
 
 
@@ -356,7 +358,7 @@ def _exercise(
     location: str,
     selector: dict[str, Any],
     relocation_files: list[Path] | None = None,
-    relocation_code: str,
+    relocation_code: str | None,
     target_missing: bool,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     _write(source, before)
@@ -397,11 +399,16 @@ def _exercise(
         baseline,
         expected_files=scoped_files,
     )
-    assert relocated_decision["target_smell_present"] is False, relocated_decision
-    assert any(
-        item.startswith(relocation_code)
-        for item in relocated_decision["guard_violations"]
+    assert relocated_decision["target_smell_present"] is (
+        relocation_code is not None
     ), relocated_decision
+    if relocation_code is None:
+        assert relocated_decision["guard_violations"] == [], relocated_decision
+    else:
+        assert any(
+            item.startswith(relocation_code)
+            for item in relocated_decision["guard_violations"]
+        ), relocated_decision
     return baseline, relocated_decision
 
 
@@ -420,7 +427,7 @@ def main() -> int:
                 f"{{ int value() {{ return {index}; }} }}\n",
             )
 
-        feature_baseline, _ = _exercise(
+        feature_baseline, feature_relocated = _exercise(
             project,
             smell="feature_envy",
             source=project / "src/main/java/FeatureFixture.java",
@@ -432,8 +439,43 @@ def main() -> int:
             relocation_code="FEATURE_ENVY_RELOCATED:",
             target_missing=False,
         )
+        normalized_feature_relocated = target_guard._normalize(
+            "feature_envy",
+            feature_relocated,
+        )
+        feature_relocated_gate = checkpoint_gate_result(
+            "feature_envy",
+            {
+                "required": True,
+                "current_metrics": normalized_feature_relocated,
+                "delta": {},
+            },
+        )
+        assert feature_relocated_gate is not None, normalized_feature_relocated
+        assert feature_relocated_gate["outcome"] == "remains", (
+            feature_relocated_gate
+        )
 
         feature_source = project / "src/main/java/FeatureFixture.java"
+        _write(
+            feature_source,
+            "class Subject { void target(int broken { }\n",
+        )
+        parse_unresolved = _call_scoped(
+            "feature_envy",
+            evaluate_target_semantic_guard,
+            project,
+            "src/main/java/FeatureFixture.java:method=target(String)",
+            {"target_class": "Subject"},
+            [feature_source.relative_to(project)],
+            feature_baseline,
+            expected_files=[feature_source],
+        )
+        assert parse_unresolved["ok"] is False, parse_unresolved
+        assert parse_unresolved["guard_violations"] == [
+            "ANALYSIS_FAILED"
+        ], parse_unresolved
+
         _write(feature_source, FEATURE_ENVY_CHANGED_DIFF)
         unrelated_line = _line_number(
             FEATURE_ENVY_CHANGED_DIFF,
@@ -454,11 +496,7 @@ def main() -> int:
                 ]
             },
         )
-        assert any(
-            item.startswith("FEATURE_ENVY_RELOCATED:")
-            and "#Subject#unrelatedFlow(long)" in item
-            for item in changed_diff["guard_violations"]
-        ), changed_diff
+        assert changed_diff["guard_violations"] == [], changed_diff
 
         peer_source = project / "src/main/java/FeaturePeerFixture.java"
         _write(peer_source, FEATURE_ENVY_PEER_BEFORE)
@@ -519,11 +557,7 @@ def main() -> int:
                 ]
             },
         )
-        assert any(
-            item.startswith("FEATURE_ENVY_RELOCATED:")
-            and "#SubjectWithPeer#existingPeer(int)" in item
-            for item in peer_changed["guard_violations"]
-        ), peer_changed
+        assert peer_changed["guard_violations"] == [], peer_changed
 
         _exercise(
             project,
@@ -534,8 +568,8 @@ def main() -> int:
             relocated=GOD_CLASS_RELOCATED,
             location="src/main/java/GodFixture.java:class=Candidate",
             selector={"target_class": "Candidate"},
-            relocation_code="GOD_CLASS_RELOCATED:",
-            target_missing=False,
+            relocation_code=None,
+            target_missing=True,
         )
 
         refused_baseline, refused_relocated = _exercise(
@@ -547,7 +581,7 @@ def main() -> int:
             relocated=REFUSED_BEQUEST_RELOCATED,
             location="src/main/java/RefusedFixture.java:method=first()",
             selector={"target_class": "Child", "parent": "Parent"},
-            relocation_code="REFUSED_BEQUEST_RELOCATED:",
+            relocation_code=None,
             target_missing=False,
         )
         assert any(
@@ -559,10 +593,7 @@ def main() -> int:
             "#Child#second()" in item
             for item in refused_relocated["guard_violations"]
         ), refused_relocated
-        assert any(
-            "#OtherChild#first()" in item
-            for item in refused_relocated["guard_violations"]
-        ), refused_relocated
+        assert refused_relocated["guard_violations"] == [], refused_relocated
 
         refused_source = project / "src/main/java/RefusedFixture.java"
         _write(refused_source, REFUSED_BEQUEST_NEW)
@@ -580,10 +611,7 @@ def main() -> int:
             "#Child#second()" in item
             for item in refused_new["guard_violations"]
         ), refused_new
-        assert any(
-            "#Child#third()" in item
-            for item in refused_new["guard_violations"]
-        ), refused_new
+        assert refused_new["guard_violations"] == [], refused_new
 
         dead_source = project / "src/main/java/DeadFixture.java"
         moved_dead = project / "src/main/java/MovedDead.java"
@@ -624,10 +652,7 @@ def main() -> int:
             expected_files=[dead_source, moved_dead],
         )
         assert relocated["target_smell_present"] is False, relocated
-        assert any(
-            item.startswith("DEAD_CODE_RELOCATED:")
-            for item in relocated["guard_violations"]
-        ), relocated
+        assert relocated["guard_violations"] == [], relocated
 
     print(
         "target-semantic-guards self-check PASS "

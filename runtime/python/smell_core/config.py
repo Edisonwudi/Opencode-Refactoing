@@ -346,7 +346,7 @@ def load_project_overrides(path: Optional[str]) -> List[ProjectOverride]:
 def _merge_project_override_entry(
     base: Dict[str, Any], overlay: Dict[str, Any]
 ) -> Dict[str, Any]:
-    """Apply one narrow runtime override without copying the full image config."""
+    """Apply repository-owned commands without copying image-owned environment data."""
     merged = copy.deepcopy(base)
     for key, value in overlay.items():
         if key == "root":

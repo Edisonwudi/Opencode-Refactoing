@@ -31,7 +31,7 @@ Build one closure worklist before editing:
 - All production callers, constructor chains, overrides, implementations, and method
   references in the migration closure must compile against the new signature.
 - A lower parameter count elsewhere or a newly introduced holder is not completion while the
-  target Guard still reports the frozen finding. `IMPROVED` is a continuation result, not PASS.
+  target Guard still reports the frozen finding; continue from its returned residual instead of treating it as PASS.
 
 ## Common avoid
 

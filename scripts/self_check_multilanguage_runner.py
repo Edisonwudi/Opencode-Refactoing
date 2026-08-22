@@ -427,6 +427,15 @@ def main() -> int:
             in forced_project_full.stdout
         )
 
+        explicit_sample_test_changes = runner._effective_verification_mode(
+            strict_oracle,
+            argparse.Namespace(
+                verification_mode="sample_optimized",
+                allow_test_changes=True,
+            ),
+        )
+        assert explicit_sample_test_changes == "sample_optimized"
+
         direct_cli_spec = subprocess.run(
             [
                 sys.executable,

@@ -27,12 +27,9 @@ from .syntactic_detector import is_thin_forwarder, tokenize_clone_node
 
 MIN_CLONE_TOKENS = 30
 PREDICATE_ID = "java-target/code-clone-type1/exact-window-v2"
-PROFILE_ID = "java-target-clone-guard/v2"
+PROFILE_ID = "java-target-clone-guard/v4"
 
-_SHINGLE_WIDTH = 5
-_SKETCH_SIZE = 64
-_NEAR_TOKEN_RATIO = 0.80
-_NEAR_SKETCH_OVERLAP = 0.80
+_ANCHOR_WIDTH = 5
 _SCOPE_PREVIEW_LIMIT = 16
 _RANGE_PREVIEW_LIMIT = 16
 _COPY_PREVIEW_LIMIT = 8
@@ -142,6 +139,8 @@ def _evaluate_scope(
                 root,
                 scope_paths,
             )
+            if semantic_detector.scoped_model_has_parse_errors(model):
+                raise ValueError("SCOPED_SOURCE_PARSE_UNRESOLVED")
             methods = list(model.methods)
     except (OSError, RuntimeError, TypeError, UnicodeError, ValueError) as exc:
         return _input_error(str(exc))
@@ -216,7 +215,7 @@ def _evaluate_scope(
 
     if baseline_identity is None:
         identity = (
-            _capture_identity(pairs[0], profiles, pair_window)
+            _capture_identity(pairs[0], methods, profiles, pair_window)
             if pair_count == 1 and pair_present
             else {}
         )
@@ -252,24 +251,30 @@ def _evaluate_scope(
     baseline_window_anchor = str(
         baseline_identity.get("clone_window_anchor") or ""
     )
-    baseline_sketch = {
-        str(item)
-        for item in baseline_identity.get("token_sketch", [])
-        if str(item)
+    current_endpoint_keys = {
+        stable_method_record_identity(method)
+        for matches in endpoint_matches
+        for method in matches
     }
-    baseline_like = _baseline_like_methods(
+    baseline_peer_keys = {
+        str(item.get("method") or "")
+        for item in baseline_identity.get("baseline_exact_peer_identities", [])
+        if isinstance(item, Mapping)
+    }
+    raw_baseline_exact = _baseline_exact_methods(
         methods,
         profiles,
         baseline_fingerprint=baseline_fingerprint,
         baseline_window_token_count=baseline_window_token_count,
         baseline_window_anchor=baseline_window_anchor,
-        baseline_sketch=baseline_sketch,
-        endpoint_method_keys={
-            stable_method_record_identity(method)
-            for matches in endpoint_matches
-            for method in matches
-        },
+        always_admitted_method_keys=current_endpoint_keys | baseline_peer_keys,
         changed_line_ranges=normalized_changed_ranges,
+    )
+    baseline_exact, baseline_peer_filter = _exclude_baseline_exact_peers(
+        raw_baseline_exact,
+        baseline_identity=baseline_identity,
+        endpoint_method_keys=current_endpoint_keys,
+        current_method_keys=set(profiles),
     )
     violations: list[dict[str, Any]] = []
     if pair_present:
@@ -277,24 +282,21 @@ def _evaluate_scope(
             "code": "BASELINE_CLONE_PAIR_STILL_PRESENT",
             "pair_token_count": pair_token_count,
         })
-    if len(baseline_like) >= 2:
+    if not pair_present and len(baseline_exact) >= 2:
         violations.append({
-            "code": "BASELINE_CLONE_RELOCATED_OR_PERTURBED",
-            "matching_method_count": len(baseline_like),
-            "exact_match_count": sum(
-                1 for item in baseline_like if item["match_kind"] == "exact"
-            ),
-            "methods": baseline_like[:_COPY_PREVIEW_LIMIT],
-            "preview_truncated": len(baseline_like) > _COPY_PREVIEW_LIMIT,
+            "code": "BASELINE_CLONE_RELOCATED",
+            "matching_method_count": len(baseline_exact),
+            "methods": baseline_exact[:_COPY_PREVIEW_LIMIT],
+            "preview_truncated": len(baseline_exact) > _COPY_PREVIEW_LIMIT,
         })
     return _result(
         ok=True,
         target_match_count=pair_count,
-        target_smell_present=pair_present,
+        target_smell_present=(pair_present or len(baseline_exact) >= 2),
         target_missing=pair_count == 0,
         objectives={
             "clone_token_count": float(pair_token_count if pair_present else 0),
-            "baseline_like_copy_count": float(len(baseline_like)),
+            "baseline_exact_copy_count": float(len(baseline_exact)),
         },
         entity_identity=dict(baseline_identity),
         witness={
@@ -315,15 +317,12 @@ def _evaluate_scope(
                 "diff_filter": _changed_range_witness(
                     normalized_changed_ranges
                 ),
-                "matching_method_count": len(baseline_like),
-                "exact_match_count": sum(
-                    1 for item in baseline_like if item["match_kind"] == "exact"
-                ),
-                "near_match_count": sum(
-                    1 for item in baseline_like if item["match_kind"] == "near"
-                ),
-                "method_preview": baseline_like[:_COPY_PREVIEW_LIMIT],
-                "preview_truncated": len(baseline_like) > _COPY_PREVIEW_LIMIT,
+                "raw_matching_method_count": len(raw_baseline_exact),
+                "matching_method_count": len(baseline_exact),
+                "exact_match_count": len(baseline_exact),
+                "baseline_peer_filter": baseline_peer_filter,
+                "method_preview": baseline_exact[:_COPY_PREVIEW_LIMIT],
+                "preview_truncated": len(baseline_exact) > _COPY_PREVIEW_LIMIT,
             },
         },
         guard_violations=violations,
@@ -332,6 +331,7 @@ def _evaluate_scope(
 
 def _capture_identity(
     pair: tuple[Any, Any],
+    methods: Sequence[Any],
     profiles: Mapping[str, Mapping[str, Any]],
     pair_window: Mapping[str, Any],
 ) -> dict[str, Any]:
@@ -347,6 +347,22 @@ def _capture_identity(
         or len(window_tokens) != pair_token_count
     ):
         return {}
+    endpoint_keys = {
+        stable_method_record_identity(left),
+        stable_method_record_identity(right),
+    }
+    baseline_exact = _baseline_exact_methods(
+        methods,
+        profiles,
+        baseline_fingerprint=pair_fingerprint,
+        baseline_window_token_count=len(window_tokens),
+        baseline_window_anchor=_token_window_anchor(window_tokens),
+        always_admitted_method_keys=endpoint_keys,
+        changed_line_ranges=None,
+    )
+    baseline_peers = [
+        item for item in baseline_exact if item["method"] not in endpoint_keys
+    ]
     return {
         "smell": "code_clone_type1",
         "profile_id": PROFILE_ID,
@@ -356,7 +372,7 @@ def _capture_identity(
         "clone_window_token_count": len(window_tokens),
         "clone_window_kind": str(pair_window.get("kind") or ""),
         "clone_window_anchor": _token_window_anchor(window_tokens),
-        "token_sketch": _token_sketch(window_tokens),
+        "baseline_exact_peer_identities": baseline_peers,
         "endpoints": [
             _endpoint_identity(left, left_profile, pair_fingerprint),
             _endpoint_identity(right, right_profile, pair_fingerprint),
@@ -527,15 +543,14 @@ def _pair_window_offsets(value: Mapping[str, Any]) -> dict[str, int]:
     }
 
 
-def _baseline_like_methods(
+def _baseline_exact_methods(
     methods: Sequence[Any],
     profiles: Mapping[str, Mapping[str, Any]],
     *,
     baseline_fingerprint: str,
     baseline_window_token_count: int,
     baseline_window_anchor: str,
-    baseline_sketch: set[str],
-    endpoint_method_keys: set[str],
+    always_admitted_method_keys: set[str],
     changed_line_ranges: Mapping[str, Sequence[tuple[int, int]]] | None,
 ) -> list[dict[str, Any]]:
     matches: list[dict[str, Any]] = []
@@ -543,7 +558,7 @@ def _baseline_like_methods(
         key = stable_method_record_identity(method)
         if (
             changed_line_ranges is not None
-            and key not in endpoint_method_keys
+            and key not in always_admitted_method_keys
             and not _method_intersects_changed_ranges(
                 method,
                 changed_line_ranges,
@@ -556,9 +571,7 @@ def _baseline_like_methods(
         streams = _profile_clone_streams(profile)
         if not streams:
             continue
-        match_kind = ""
-        similarity = 0.0
-        if any(
+        if not any(
             _contains_token_window_fingerprint(
                 tokens,
                 baseline_window_token_count,
@@ -567,29 +580,113 @@ def _baseline_like_methods(
             )
             for _, tokens in streams
         ):
-            match_kind = "exact"
-            similarity = 1.0
-        elif baseline_window_token_count and baseline_sketch:
-            similarity = max(
-                (
-                    _baseline_sketch_coverage(tokens, baseline_sketch)
-                    if len(tokens)
-                    >= baseline_window_token_count * _NEAR_TOKEN_RATIO
-                    else 0.0
-                )
-                for _, tokens in streams
+            continue
+        matches.append({
+            "method": key,
+            "file": str(method.file).replace("\\", "/").lstrip("/"),
+            "class": str(
+                method.owner_qualified_name or method.class_name or ""
+            ),
+            "signature": stable_method_record_signature(method),
+            "begin_line": int(method.begin_line or 0),
+            "end_line": int(method.end_line or method.begin_line or 0),
+            "token_count": int(profile.get("token_count") or 0),
+            "body_token_count": len(profile.get("body_tokens") or []),
+        })
+    return sorted(matches, key=lambda item: item["method"])
+
+
+def _exclude_baseline_exact_peers(
+    matches: Sequence[Mapping[str, Any]],
+    *,
+    baseline_identity: Mapping[str, Any],
+    endpoint_method_keys: set[str],
+    current_method_keys: set[str],
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Exclude exact c000 peers before counting target/new clone carriers."""
+    peers = [
+        dict(item)
+        for item in baseline_identity.get("baseline_exact_peer_identities", [])
+        if isinstance(item, Mapping)
+    ]
+    current = [dict(item) for item in matches]
+    remaining = set(range(len(current)))
+    unmatched_peers: list[Mapping[str, Any]] = []
+
+    for peer in peers:
+        exact = [
+            index
+            for index in remaining
+            if current[index].get("method") == peer.get("method")
+        ]
+        if exact:
+            remaining.remove(min(exact))
+        elif str(peer.get("method") or "") in current_method_keys:
+            # The stable peer declaration still exists but no longer carries
+            # the frozen exact window, so it cannot consume a relocation.
+            continue
+        else:
+            unmatched_peers.append(peer)
+
+    def drift_score(item: Mapping[str, Any], peer: Mapping[str, Any]) -> int:
+        same_file = item.get("file") == peer.get("file")
+        same_class = item.get("class") == peer.get("class")
+        same_signature = item.get("signature") == peer.get("signature")
+        peer_begin = int(peer.get("begin_line") or 0)
+        peer_end = int(peer.get("end_line") or peer_begin)
+        begin = int(item.get("begin_line") or 0)
+        end = int(item.get("end_line") or begin)
+        span_overlap = bool(
+            same_file
+            and peer_begin > 0
+            and begin <= peer_end
+            and peer_begin <= end
+        )
+        return (
+            6 * int(span_overlap)
+            + 5 * int(same_file)
+            + 5 * int(same_class)
+            + 5 * int(same_signature)
+        )
+
+    still_unmatched: list[Mapping[str, Any]] = []
+    for peer in unmatched_peers:
+        candidates = [
+            index
+            for index in remaining
+            if current[index].get("method") not in endpoint_method_keys
+            and drift_score(current[index], peer) >= 10
+        ]
+        if candidates:
+            selected = min(
+                candidates,
+                key=lambda index: (
+                    -drift_score(current[index], peer),
+                    str(current[index].get("method") or ""),
+                ),
             )
-            if similarity >= _NEAR_SKETCH_OVERLAP:
-                match_kind = "near"
-        if match_kind:
-            matches.append({
-                "method": key,
-                "match_kind": match_kind,
-                "similarity": round(float(similarity), 6),
-                "token_count": int(profile.get("token_count") or 0),
-                "body_token_count": len(profile.get("body_tokens") or []),
-            })
-    return sorted(matches, key=lambda item: (item["method"], item["match_kind"]))
+            remaining.remove(selected)
+        else:
+            still_unmatched.append(peer)
+
+    quota_candidates = sorted(
+        (
+            index
+            for index in remaining
+            if current[index].get("method") not in endpoint_method_keys
+        ),
+        key=lambda index: str(current[index].get("method") or ""),
+    )
+    for index in quota_candidates[: len(still_unmatched)]:
+        remaining.remove(index)
+
+    kept = [current[index] for index in sorted(remaining)]
+    return kept, {
+        "baseline_peer_count": len(peers),
+        "raw_match_count": len(current),
+        "excluded_baseline_peer_count": len(current) - len(kept),
+        "remaining_match_count": len(kept),
+    }
 
 
 def _normalize_changed_line_ranges(
@@ -678,10 +775,6 @@ def _changed_range_witness(
     }
 
 
-def _token_sketch(tokens: Sequence[str]) -> list[str]:
-    return sorted(_token_shingle_hashes(tokens))[:_SKETCH_SIZE]
-
-
 def _token_fingerprint(tokens: Sequence[str]) -> str:
     if not tokens:
         return ""
@@ -690,22 +783,10 @@ def _token_fingerprint(tokens: Sequence[str]) -> str:
     ).hexdigest()
 
 
-def _token_shingle_hashes(tokens: Sequence[str]) -> set[str]:
-    if not tokens:
-        return set()
-    width = min(_SHINGLE_WIDTH, len(tokens))
-    return {
-        hashlib.sha256(
-            "\x1f".join(tokens[index : index + width]).encode("utf-8")
-        ).hexdigest()[:16]
-        for index in range(0, len(tokens) - width + 1)
-    }
-
-
 def _token_window_anchor(tokens: Sequence[str]) -> str:
     if not tokens:
         return ""
-    width = min(_SHINGLE_WIDTH, len(tokens))
+    width = min(_ANCHOR_WIDTH, len(tokens))
     return hashlib.sha256(
         "\x1f".join(tokens[:width]).encode("utf-8")
     ).hexdigest()[:16]
@@ -724,7 +805,7 @@ def _contains_token_window_fingerprint(
         or not anchor
     ):
         return False
-    anchor_width = min(_SHINGLE_WIDTH, window_token_count)
+    anchor_width = min(_ANCHOR_WIDTH, window_token_count)
     for start in range(0, len(tokens) - window_token_count + 1):
         current_anchor = hashlib.sha256(
             "\x1f".join(tokens[start : start + anchor_width]).encode("utf-8")
@@ -737,16 +818,6 @@ def _contains_token_window_fingerprint(
         ):
             return True
     return False
-
-
-def _baseline_sketch_coverage(
-    tokens: Sequence[str],
-    baseline_sketch: set[str],
-) -> float:
-    if not tokens or not baseline_sketch:
-        return 0.0
-    current = _token_shingle_hashes(tokens)
-    return len(current.intersection(baseline_sketch)) / len(baseline_sketch)
 
 
 def _locate_methods(methods: Sequence[Any], anchor: _Endpoint) -> list[Any]:
@@ -894,7 +965,7 @@ def _baseline_identity_error(value: Mapping[str, Any]) -> str:
     window_kind = str(value.get("clone_window_kind") or "")
     window_anchor = str(value.get("clone_window_anchor") or "")
     endpoints = value.get("endpoints")
-    sketch = value.get("token_sketch")
+    baseline_peers = value.get("baseline_exact_peer_identities")
     if len(fingerprint) != 64:
         return "BASELINE_CLONE_FINGERPRINT_INVALID"
     if not isinstance(endpoints, list) or len(endpoints) != 2:
@@ -908,8 +979,21 @@ def _baseline_identity_error(value: Mapping[str, Any]) -> str:
         return "BASELINE_CLONE_WINDOW_KIND_INVALID"
     if len(window_anchor) != 16:
         return "BASELINE_CLONE_WINDOW_ANCHOR_INVALID"
-    if not isinstance(sketch, list) or not sketch:
-        return "BASELINE_CLONE_SKETCH_INVALID"
+    if not isinstance(baseline_peers, list) or any(
+        not isinstance(peer, Mapping)
+        or not str(peer.get("method") or "").strip()
+        or not str(peer.get("file") or "").strip()
+        or not str(peer.get("class") or "").strip()
+        or not str(peer.get("signature") or "").strip()
+        or isinstance(peer.get("begin_line"), bool)
+        or not isinstance(peer.get("begin_line"), int)
+        or isinstance(peer.get("end_line"), bool)
+        or not isinstance(peer.get("end_line"), int)
+        or peer["begin_line"] <= 0
+        or peer["end_line"] < peer["begin_line"]
+        for peer in baseline_peers
+    ):
+        return "BASELINE_CLONE_PEER_IDENTITIES_INVALID"
     return ""
 
 

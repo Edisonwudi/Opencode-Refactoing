@@ -17,19 +17,17 @@ from smell_core.checkpoint_adapters import (  # noqa: E402
     _java_guard_implementation_profile,
 )
 from smell_core.checkpoint_contract import (  # noqa: E402
+    CHECKPOINT_CONTRACT_VERSION,
     checkpoint_feedback_highlights,
     checkpoint_gate_result,
     evaluate_checkpoint_contract,
 )
-from smell_core.checkpoints import (  # noqa: E402
-    _partial_checkpoint_rank,
-    checkpoint_task_root,
-    finalize_checkpoint,
-)
+from smell_core.checkpoints import checkpoint_task_root, finalize_checkpoint  # noqa: E402
 from smell_core.resolution_plan import build_resolution_plan  # noqa: E402
 from smell_bridge import (  # noqa: E402
     VERIFY_DECISION_SCHEMA,
     _build_failure_pack,
+    _candidate_edit_guard,
     _verify_decision_payload,
     _verify_status,
 )
@@ -94,14 +92,17 @@ def _large_clone_failure_payload() -> dict[str, object]:
         "resolution": "unresolved",
         "smell_guard": {
             "success": False,
+            "outcome": "remains",
             "failure_count": 1,
             "results": [{
                 "type": "code_clone_type1",
                 "success": False,
+                "outcome": "remains",
                 "message": "The frozen exact-clone finding remains present.",
                 "details": {
                     "detector": "checkpoint_contract",
-                    "reason": "NO_STRUCTURAL_PROGRESS",
+                    "reason": "FINDING_REMAINS",
+                    "outcome": "remains",
                     "current_metrics": {"clone_catalog": clone_catalog},
                 },
             }],
@@ -650,10 +651,33 @@ def main() -> int:
             },
         },
     }
+    production_edit = _candidate_edit_guard({
+        "success": True,
+        "categories": {
+            "production": [{"path": "src/main/java/Subject.java"}],
+        },
+    })
+    unchanged_candidate = _candidate_edit_guard({
+        "success": True,
+        "categories": {"production": []},
+    })
+    assert production_edit == {
+        "success": True,
+        "status": "PRODUCTION_EDIT_PRESENT",
+        "has_production_diff": True,
+        "changed_production_source_file_count": 1,
+    }, production_edit
+    assert unchanged_candidate == {
+        "success": False,
+        "status": "EDIT_REQUIRED",
+        "has_production_diff": False,
+        "changed_production_source_file_count": 0,
+    }, unchanged_candidate
     assert _verify_status(
         False,
         {"success": True},
         evidence_missing_build_test,
+        production_edit,
     ) == "SAMPLE_TEST_EVIDENCE_MISSING"
     assert _verify_status(
         False,
@@ -669,17 +693,48 @@ def main() -> int:
                 },
             },
         },
+        production_edit,
     ) == "SAMPLE_TEST_FAILED"
     assert _verify_status(
         False,
-        {"success": False},
+        {"success": False, "outcome": "remains"},
         {"success": True, "verification_mode": "sample_optimized"},
-        improvement_pass=True,
-    ) == "IMPROVED"
+        unchanged_candidate,
+    ) == "SMELL_GUARD_FAILED"
+    assert _verify_status(
+        False,
+        {
+            "success": False,
+            "outcome": "unresolved",
+            "results": [{
+                "outcome": "unresolved",
+                "details": {"reason": "CURRENT_DETECTOR_UNAVAILABLE"},
+            }],
+        },
+        {"success": True},
+        unchanged_candidate,
+    ) == "CURRENT_DETECTOR_UNAVAILABLE"
+    assert _verify_status(
+        False,
+        {"success": True, "outcome": "passed"},
+        {"success": True},
+        unchanged_candidate,
+    ) == "EDIT_REQUIRED"
+    edit_required_pack = _build_failure_pack({
+        "status": "EDIT_REQUIRED",
+        "smell_guard": {"success": True, "outcome": "passed", "results": []},
+        "candidate_edit_guard": unchanged_candidate,
+        "build_test_guard": {"success": True},
+    }, {})
+    assert edit_required_pack["failure_category"] == "EDIT_REQUIRED", edit_required_pack
+    assert edit_required_pack["failure_group"] == "", edit_required_pack
+    assert edit_required_pack["retryable"] is False, edit_required_pack
     baseline = {"ok": True, "objectives": {"primary": 10, "secondary": 3}}
 
     unchanged = evaluate_checkpoint_contract(baseline, baseline, has_production_diff=False)
     assert unchanged.reason == "EDIT_REQUIRED" and not unchanged.metric_progress
+    assert CHECKPOINT_CONTRACT_VERSION == 8
+    assert unchanged.to_dict()["contract_version"] == 8
 
     cosmetic = evaluate_checkpoint_contract(baseline, baseline, has_production_diff=True)
     assert cosmetic.reason == "NO_STRUCTURAL_PROGRESS" and not cosmetic.metric_progress
@@ -698,7 +753,7 @@ def main() -> int:
     )
     assert improved.reason == "METRIC_PROGRESS" and improved.metric_progress
 
-    data_clumps_requires_full = {
+    data_clumps_mode_independent = {
         "required": True,
         "smell": "data_clumps",
         "checkpoint_id": "c-data-clumps-mode",
@@ -707,22 +762,17 @@ def main() -> int:
             "ok": True,
             "candidate_count": 0,
             "finding_present": False,
-            "project_full_required": True,
         },
         "delta": {"metric_progress": True, "reason": "METRIC_PROGRESS"},
     }
     sample_optimized_gate = checkpoint_gate_result(
         "data_clumps",
-        {**data_clumps_requires_full, "verification_mode": "sample_optimized"},
+        {**data_clumps_mode_independent, "verification_mode": "sample_optimized"},
     )
-    assert sample_optimized_gate is not None, sample_optimized_gate
-    assert (
-        sample_optimized_gate["details"]["reason"]
-        == "DATA_CLUMPS_PROJECT_FULL_REQUIRED"
-    ), sample_optimized_gate
+    assert sample_optimized_gate is None, sample_optimized_gate
     assert checkpoint_gate_result(
         "data_clumps",
-        {**data_clumps_requires_full, "verification_mode": "project_full"},
+        {**data_clumps_mode_independent, "verification_mode": "project_full"},
     ) is None
 
     missing_gate = checkpoint_gate_result(
@@ -731,6 +781,7 @@ def main() -> int:
     )
     assert missing_gate is not None, missing_gate
     assert missing_gate["details"]["reason"] == "BASELINE_CHECKPOINT_MISSING", missing_gate
+    assert missing_gate["outcome"] == "unresolved", missing_gate
 
     finding_remains_gate = checkpoint_gate_result(
         "long_method",
@@ -746,6 +797,7 @@ def main() -> int:
     )
     assert finding_remains_gate is not None, finding_remains_gate
     assert finding_remains_gate["details"]["reason"] == "FINDING_REMAINS", finding_remains_gate
+    assert finding_remains_gate["outcome"] == "remains", finding_remains_gate
 
     resolved_current = {
         "ok": True,
@@ -781,8 +833,7 @@ def main() -> int:
             "delta": violation_delta,
         },
     )
-    assert violation_gate is not None, violation_gate
-    assert violation_gate["details"]["reason"] == "SEMANTIC_CONTRACT_REGRESSION", violation_gate
+    assert violation_gate is None, violation_gate
 
     detector_unavailable_current = {
         "ok": False,
@@ -826,6 +877,7 @@ def main() -> int:
         unavailable_gate["details"]["reason"]
         == "CURRENT_DETECTOR_UNAVAILABLE"
     ), unavailable_gate
+    assert unavailable_gate["outcome"] == "unresolved", unavailable_gate
 
     ambiguous_current = {
         "ok": True,
@@ -853,6 +905,7 @@ def main() -> int:
     )
     assert ambiguous_gate is not None, ambiguous_gate
     assert ambiguous_gate["details"]["reason"] == "TARGET_AMBIGUOUS", ambiguous_gate
+    assert ambiguous_gate["outcome"] == "unresolved", ambiguous_gate
     ambiguous_plan = build_resolution_plan(
         "long_method",
         finding_contract={"finding_id": "ambiguous", "entity_identity": {"method": "target"}},
@@ -879,26 +932,39 @@ def main() -> int:
         assert verdict.reason == "METRIC_PROGRESS" and verdict.metric_progress, (smell, verdict.reason)
     gate = checkpoint_gate_result(
         "long_parameter_list",
-        {"checkpoint_id": "c002", "adapter": "long_parameter_list", "delta": evaluate_checkpoint_contract(
-            baseline, missing, has_production_diff=True, smell="long_parameter_list").to_dict()},
+        {
+            "required": True,
+            "checkpoint_id": "c002",
+            "adapter": "long_parameter_list",
+            "current_metrics": {
+                **missing,
+                "candidate_count": 0,
+                "finding_present": False,
+            },
+            "delta": evaluate_checkpoint_contract(
+                baseline, missing, has_production_diff=True, smell="long_parameter_list"
+            ).to_dict(),
+        },
     )
-    # There is no second guard to guess whether a missing target was a legal
-    # migration. The finding contract fails closed unless a smell-specific
-    # adapter proves an allowed absence transition.
-    assert gate is not None, gate
-    assert gate["details"]["reason"] == "TARGET_NOT_LOCATED", gate
+    # Target continuity remains diagnostic once the authoritative detector has
+    # explicitly reported that the frozen finding is absent.
+    assert gate is None, gate
 
     for smell in sorted(EXPECTED):
         checkpoint = {
+            "required": True,
             "checkpoint_id": "c001",
             "adapter": smell,
             "production_diff": False,
             "baseline_metrics": baseline,
-            "current_metrics": baseline,
+            "current_metrics": {
+                **baseline,
+                "candidate_count": 0,
+                "finding_present": False,
+            },
             "delta": unchanged.to_dict(),
         }
-        failure = checkpoint_gate_result(smell, checkpoint)
-        assert failure is not None and failure["details"]["reason"] == "EDIT_REQUIRED", failure
+        assert checkpoint_gate_result(smell, checkpoint) is None, checkpoint
 
     feedback = checkpoint_feedback_highlights({
         "required": True,
@@ -1012,10 +1078,8 @@ def main() -> int:
         for item in clump_feedback
     ), clump_feedback
 
-    # An adapter may expose an empty high-confidence violation list while the
-    # smell-specific continuity contract still has actionable residuals.  The
-    # generic Guard must continue into that contract instead of treating the
-    # empty list as an authoritative semantic pass.
+    # Data Clumps residual diagnostics no longer form a second generic
+    # semantic gate after the frozen detector reports the finding absent.
     empty_violation_clump = evaluate_checkpoint_contract(
         {
             "ok": True,
@@ -1033,20 +1097,98 @@ def main() -> int:
             "continuity_occurrences": [
                 {"file": "src/Residual.c", "method": "apply"},
             ],
-            "inline_copy_analysis_ok": True,
-            "inline_copy_expansions": [],
         },
         has_production_diff=True,
         smell="data_clumps",
     )
-    assert empty_violation_clump.reason == "SEMANTIC_CONTRACT_REGRESSION", (
+    assert empty_violation_clump.reason == "METRIC_PROGRESS", (
         empty_violation_clump
     )
-    assert empty_violation_clump.semantic_contract_delta["regressions"] == [
-        "parameter_group_remains:src/Residual.c#apply"
-    ], empty_violation_clump
+    assert empty_violation_clump.semantic_contract_delta == {
+        "applicable": False,
+        "regressions": [],
+    }, empty_violation_clump
 
-    saved_feedback = checkpoint_feedback_highlights({
+    # A Guard provider that declares an authoritative semantic closure must
+    # not be forced through a second smell-specific evidence contract owned by
+    # the generic checkpoint layer.  Java Guard v5 deliberately emits bounded
+    # target/impact-cone evidence instead of project-wide finding catalogs.
+    java_feature_envy_closure = evaluate_checkpoint_contract(
+        {
+            "ok": True,
+            "finding_present": True,
+            "objectives": {"envy_access_diff": 8},
+            "detector_profile": {
+                "language": "java",
+                "reject_finding_relocation_in_impact_cone": True,
+            },
+            "semantic_closure": {
+                "contract_id": "java-target-guard/feature_envy/closure-v1",
+                "status": "passed",
+                "violations": [],
+            },
+        },
+        {
+            "ok": True,
+            "finding_present": False,
+            "objectives": {"envy_access_diff": 0},
+            "detector_profile": {
+                "language": "java",
+                "reject_finding_relocation_in_impact_cone": True,
+            },
+            "semantic_closure": {
+                "contract_id": "java-target-guard/feature_envy/closure-v1",
+                "status": "passed",
+                "violations": [],
+            },
+        },
+        has_production_diff=True,
+        smell="feature_envy",
+    )
+    assert java_feature_envy_closure.reason == "METRIC_PROGRESS", (
+        java_feature_envy_closure
+    )
+    assert java_feature_envy_closure.semantic_contract_preserved is True, (
+        java_feature_envy_closure
+    )
+
+    unavailable_java_closure = evaluate_checkpoint_contract(
+        {
+            "ok": True,
+            "finding_present": True,
+            "objectives": {"envy_access_diff": 8},
+            "detector_profile": {
+                "language": "java",
+                "reject_finding_relocation_in_impact_cone": True,
+            },
+            "semantic_closure": {
+                "contract_id": "java-target-guard/feature_envy/closure-v1",
+                "status": "passed",
+                "violations": [],
+            },
+        },
+        {
+            "ok": True,
+            "finding_present": False,
+            "objectives": {"envy_access_diff": 0},
+            "detector_profile": {
+                "language": "java",
+                "reject_finding_relocation_in_impact_cone": True,
+            },
+            "semantic_closure": {
+                "contract_id": "java-target-guard/feature_envy/closure-v1",
+                "status": "unavailable",
+                "violations": [],
+            },
+        },
+        has_production_diff=True,
+        smell="feature_envy",
+    )
+    assert unavailable_java_closure.reason == "GUARD_CONTRACT_UNAVAILABLE", (
+        unavailable_java_closure
+    )
+
+    legacy_partial_feedback = checkpoint_feedback_highlights({
         "required": True,
         "adapter": "data_clumps",
         "current_is_best_partial": True,
@@ -1063,9 +1205,11 @@ def main() -> int:
             has_production_diff=True,
         ).to_dict() | {"has_production_diff": True},
     })
-    assert "BEST_PARTIAL c003 saved" in saved_feedback[-1], saved_feedback
+    assert not any("BEST_PARTIAL" in line for line in legacy_partial_feedback), (
+        legacy_partial_feedback
+    )
 
-    regressed_feedback = checkpoint_feedback_highlights({
+    legacy_regressed_feedback = checkpoint_feedback_highlights({
         "required": True,
         "adapter": "data_clumps",
         "regressed_from_best_partial": True,
@@ -1082,70 +1226,87 @@ def main() -> int:
             has_production_diff=True,
         ).to_dict() | {"has_production_diff": True},
     })
-    assert "already clears the smell" in regressed_feedback[-1], regressed_feedback
-    assert "repair only the build/test regression" in regressed_feedback[-1], regressed_feedback
+    assert not any("BEST_PARTIAL" in line for line in legacy_regressed_feedback), (
+        legacy_regressed_feedback
+    )
 
-    rank = _partial_checkpoint_rank(
-        {
-            "production_diff": True,
-            "build_test_success": True,
-            "delta": {
-                "metric_progress": True,
-                "target_missing": False,
-                "objectives": {
-                    "primary": {"relative_reduction": 0.5},
-                    "secondary": {"relative_reduction": -0.1},
+    # Historical IMPROVED payloads must not reactivate metric-ranked recovery
+    # state in a current checkpoint manifest or task-state file.
+    with tempfile.TemporaryDirectory(prefix="checkpoint-legacy-improved-") as temp_dir:
+        project = Path(temp_dir)
+        location = "Fixture.java:method=target|line=1"
+        task_root = checkpoint_task_root(project, "long_method", location)
+        verify_dir = task_root / "c001-verify"
+        verify_dir.mkdir(parents=True)
+        (verify_dir / "manifest.json").write_text(
+            json.dumps({
+                "checkpoint_id": "c001",
+                "production_diff": True,
+                "current_metrics": {"objectives": {"primary": 5}},
+                "delta": {
+                    "metric_progress": True,
+                    "target_missing": False,
+                    "objectives": {"primary": {"relative_reduction": 0.5}},
                 },
+            }),
+            encoding="utf-8",
+        )
+        (task_root / "task-state.json").write_text(
+            json.dumps({"latest": "c001", "next_sequence": 2}),
+            encoding="utf-8",
+        )
+        legacy_improved = finalize_checkpoint(
+            project,
+            "long_method",
+            location,
+            "c001",
+            {
+                "success": False,
+                "accepted": False,
+                "progress": True,
+                "resolution": "improved",
+                "status": "IMPROVED",
+                "smell_guard": {"success": False},
+                "build_test_guard": {"success": True},
             },
-        },
-        {"resolution": "improved", "smell_guard": {"success": False}},
-    )
-    assert rank == (1, 0.4, 1), rank
-    resolved_rank = _partial_checkpoint_rank(
-        {
-            "production_diff": True,
-            "build_test_success": True,
-            "delta": {
-                "metric_progress": True,
-                "target_missing": False,
-                "objectives": {
-                    "primary": {"relative_reduction": 0.1},
-                },
+        )
+        assert legacy_improved is not None, legacy_improved
+        assert legacy_improved["accepted"] is False, legacy_improved
+        assert legacy_improved["restorable"] is False, legacy_improved
+        for legacy_key in (
+            "best_partial",
+            "best_partial_eligible",
+            "current_is_best_partial",
+            "regressed_from_best_partial",
+        ):
+            assert legacy_key not in legacy_improved, legacy_improved
+        legacy_state = json.loads(
+            (task_root / "task-state.json").read_text(encoding="utf-8")
+        )
+        assert "best_partial" not in legacy_state, legacy_state
+
+        accepted_checkpoint = finalize_checkpoint(
+            project,
+            "long_method",
+            location,
+            "c001",
+            {
+                "success": True,
+                "accepted": True,
+                "progress": True,
+                "resolution": "resolved",
+                "status": "PASS",
+                "smell_guard": {"success": True},
+                "build_test_guard": {"success": True},
             },
-        },
-        {"resolution": "resolved", "smell_guard": {"success": True}},
-    )
-    assert resolved_rank == (2, 0.1, 1), resolved_rank
-    invalid_rank = _partial_checkpoint_rank(
-        {
-            "production_diff": True,
-            "build_test_success": False,
-            "delta": {
-                "metric_progress": True,
-                "target_missing": False,
-                "objectives": {
-                    "primary": {"relative_reduction": 0.9},
-                },
-            },
-        },
-        {"resolution": "resolved", "smell_guard": {"success": True}},
-    )
-    assert invalid_rank is None, invalid_rank
-    missing_resolution_rank = _partial_checkpoint_rank(
-        {
-            "production_diff": True,
-            "build_test_success": True,
-            "delta": {
-                "metric_progress": True,
-                "target_missing": False,
-                "objectives": {
-                    "primary": {"relative_reduction": 0.9},
-                },
-            },
-        },
-        {"smell_guard": {"success": True}},
-    )
-    assert missing_resolution_rank is None, missing_resolution_rank
+        )
+        assert accepted_checkpoint is not None, accepted_checkpoint
+        assert accepted_checkpoint["best_checkpoint"] is True, accepted_checkpoint
+        assert accepted_checkpoint["restorable"] is True, accepted_checkpoint
+        accepted_state = json.loads(
+            (task_root / "task-state.json").read_text(encoding="utf-8")
+        )
+        assert accepted_state["best"] == "c001", accepted_state
 
     # A legacy caller cannot turn success/smell_guard into an implicit resolved
     # checkpoint. finalize must retain the audit record but make it neither best
@@ -1192,7 +1353,7 @@ def main() -> int:
         assert finalized["resolution"] == "", finalized
         assert finalized["accepted"] is False, finalized
         assert finalized["best_checkpoint"] is False, finalized
-        assert finalized["best_partial_eligible"] is False, finalized
+        assert "best_partial_eligible" not in finalized, finalized
         assert finalized["restorable"] is False, finalized
 
         # A Java checkpoint cannot become accepted from a superficially
@@ -1238,9 +1399,11 @@ def main() -> int:
         "status": "SMELL_GUARD_FAILED",
         "smell_guard": {
             "success": False,
+            "outcome": "remains",
             "results": [{
                 "type": "long_method",
                 "success": False,
+                "outcome": "remains",
                 "message": (
                     "long_method guard: Java AST still reports a/very/long/path/to/Example.java#get "
                     "with enough explanatory context to require compacting while preserving the "
@@ -1267,9 +1430,11 @@ def main() -> int:
         "status": "SMELL_GUARD_FAILED",
         "smell_guard": {
             "success": False,
+            "outcome": "remains",
             "results": [{
                 "type": "refused_bequest",
                 "success": False,
+                "outcome": "remains",
                 "message": (
                     "refused_bequest guard: the reported parent capability is still "
                     "inherited and still exposes the target method."
@@ -1293,10 +1458,73 @@ def main() -> int:
     assert structural_pack["failure_category"] == "SMELL_GUARD_FAILED", structural_pack
     assert structural_pack["failure_group"] == "smell", structural_pack
     assert structural_pack["retryable"] is True, structural_pack
+    assert structural_pack["failure_owner"] == "model", structural_pack
+    assert structural_pack["retryable_by_model"] is True, structural_pack
     assert structural_pack["highlights"][0].startswith(
         "GUARD_TARGET refused_bequest guard:"
     ), structural_pack
     assert "continue the refactoring" in structural_pack["recommendations"][0], structural_pack
+
+    unavailable_contract_pack = _build_failure_pack({
+        "status": "GUARD_CONTRACT_UNAVAILABLE",
+        "smell_guard": {
+            "success": False,
+            "outcome": "unresolved",
+            "results": [{
+                "type": "feature_envy",
+                "success": False,
+                "outcome": "unresolved",
+                "message": "the Guard provider could not produce its semantic closure",
+                "details": {
+                    "detector": "checkpoint_contract",
+                    "reason": "GUARD_CONTRACT_UNAVAILABLE",
+                    "outcome": "unresolved",
+                },
+            }],
+        },
+        "checkpoint": {
+            "required": True,
+            "delta": {
+                "reason": "GUARD_CONTRACT_UNAVAILABLE",
+                "metric_progress": False,
+                "semantic_contract_preserved": False,
+            },
+        },
+    }, {})
+    assert unavailable_contract_pack["failure_category"] == (
+        "GUARD_CONTRACT_UNAVAILABLE"
+    ), unavailable_contract_pack
+    assert unavailable_contract_pack["failure_owner"] == "controller", (
+        unavailable_contract_pack
+    )
+    assert unavailable_contract_pack["retryable"] is False, (
+        unavailable_contract_pack
+    )
+    assert unavailable_contract_pack["retryable_by_model"] is False, (
+        unavailable_contract_pack
+    )
+
+    java_config_pack = _build_failure_pack({
+        "status": "JAVA_VERIFICATION_CONTRACT_INVALID",
+        "smell_guard": {
+            "success": True,
+            "outcome": "passed",
+            "failure_count": 0,
+            "unresolved_count": 0,
+            "results": [],
+        },
+        "build_test_guard": {
+            "success": False,
+            "reason": "JAVA_VERIFICATION_CONTRACT_INVALID",
+            "details": {"build": None, "test": None, "sample_test": None},
+        },
+    }, {})
+    assert java_config_pack["failure_category"] == (
+        "JAVA_VERIFICATION_CONTRACT_INVALID"
+    ), java_config_pack
+    assert java_config_pack["failure_group"] == "", java_config_pack
+    assert java_config_pack["failure_owner"] == "controller", java_config_pack
+    assert java_config_pack["retryable_by_model"] is False, java_config_pack
 
     invalid_test_evidence_pack = _build_failure_pack({
         "status": "SAMPLE_TEST_FAILED",
@@ -1344,9 +1572,11 @@ def main() -> int:
         "status": "SAMPLE_TEST_FAILED",
         "smell_guard": {
             "success": False,
+            "outcome": "remains",
             "results": [{
                 "type": "code_clone_type1",
                 "success": False,
+                "outcome": "remains",
                 "message": "code clone helpers are still duplicated.",
             }],
         },
@@ -1370,19 +1600,22 @@ def main() -> int:
     assert smell_before_invalid_test_pack["retryable"] is True, smell_before_invalid_test_pack
 
     checkpoint_only_structural_pack = _build_failure_pack({
-        "status": "SMELL_GUARD_FAILED",
+        "status": "CURRENT_DETECTOR_UNAVAILABLE",
         "smell_guard": {
             "success": False,
+            "outcome": "unresolved",
             "results": [{
                 "type": "refused_bequest",
                 "success": False,
+                "outcome": "unresolved",
                 "message": (
-                    "refused_bequest checkpoint contract: production source changed, "
-                    "but no checkpoint objective decreased."
+                    "refused_bequest checkpoint contract: the current detector "
+                    "could not evaluate the frozen finding."
                 ),
                 "details": {
                     "detector": "checkpoint_contract",
-                    "reason": "NO_STRUCTURAL_PROGRESS",
+                    "reason": "CURRENT_DETECTOR_UNAVAILABLE",
+                    "outcome": "unresolved",
                 },
             }],
         },
@@ -1390,16 +1623,16 @@ def main() -> int:
         "parents=IPacket; structural_expectation=capability_split; "
         "refactor_path=split_readable_packets_from_writable_packets"
     ))
-    assert checkpoint_only_structural_pack["failure_category"] == "SMELL_GUARD_FAILED", (
+    assert checkpoint_only_structural_pack["failure_category"] == "CURRENT_DETECTOR_UNAVAILABLE", (
         checkpoint_only_structural_pack
     )
-    assert checkpoint_only_structural_pack["failure_group"] == "smell", (
+    assert checkpoint_only_structural_pack["failure_group"] == "", (
         checkpoint_only_structural_pack
     )
 
     print(
         f"checkpoint-contract-self-check PASS smells={len(EXPECTED)} "
-        "unchanged_pass=0 metric_decrease=IMPROVED feedback=PASS"
+        "finding_absent=PASS finding_remains=FAIL unavailable=UNRESOLVED feedback=PASS"
     )
     return 0
 

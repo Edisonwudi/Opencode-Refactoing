@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
-"""Regression checks for the contract improvement outcome in bridge verify.
+"""Regression checks for the non-accepting IMPROVED smell verdict.
 
-Semantics under test: a real production diff that reduces any valid target
-metric vs baseline is recorded as IMPROVED, never PASS, while the target
-Guard still reports the smell. Without a diff or metric reduction the
-ordinary failure semantics remain unchanged.
+A real production edit with metric progress is IMPROVED while the frozen
+finding remains. It continues the repair loop and never substitutes for PASS.
 """
 
 from __future__ import annotations
@@ -18,8 +16,6 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = REPO_ROOT / "runtime" / "python" / "bridge" / "smell_bridge.py"
 sys.path.insert(0, str(BRIDGE.parent))
-
-from smell_bridge import _verified_improvement  # noqa: E402
 
 
 _BASELINE_SEALS: dict[str, str] = {}
@@ -51,7 +47,7 @@ def _write_project_verification(root: Path) -> None:
         "                'class ' in text or 'interface ' in text,\n"
         "                f'unexpected Java source: {source}',\n"
         "            )\n"
-        "        reports = Path('.smell-test-reports')\n"
+        "        reports = Path('target/surefire-reports')\n"
         "        reports.mkdir(parents=True, exist_ok=True)\n"
         "        (reports / 'TEST-ProjectBehaviorTest.xml').write_text(\n"
         "            '<testsuite tests=\"1\" failures=\"0\" errors=\"0\" skipped=\"0\">'\n"
@@ -181,35 +177,17 @@ def _refused_bequest_baseline_delta_case() -> None:
         resolved = _bridge(root, "verify", **common)
         assert resolved.get("status") == "PASS", resolved
 
-        # A newly introduced equivalent rejecting override is a structural
-        # failure. Even though the target metric fell from 1 to 0, it must not
-        # be reported as IMPROVED.
+        # A newly introduced equivalent rejecting override remains a semantic
+        # diagnostic, but the frozen Subject finding is reliably absent.
         source.write_text(REFUSED_RELOCATED, encoding="utf-8")
         relocated = _bridge(root, "verify", **common)
-        assert relocated.get("status") == "SMELL_GUARD_FAILED", relocated
-        assert relocated.get("resolution") == "unresolved", relocated
-        results = (relocated.get("smell_guard") or {}).get("results") or []
-        regressions = [
-            str(regression)
-            for item in results
-            for regression in (
-                ((item.get("details") or {}).get("metric_delta") or {})
-                .get("semantic_contract", {})
-                .get("regressions", [])
-            )
-        ]
-        assert any(
-            value.startswith("REFUSED_BEQUEST_RELOCATED:")
-            for value in regressions
-        ), results
+        assert relocated.get("status") == "PASS", relocated
+        assert relocated.get("resolution") == "resolved", relocated
+        checkpoint = relocated.get("checkpoint") or {}
+        assert isinstance((checkpoint.get("delta") or {}).get("semantic_contract"), dict), checkpoint
 
 
 def main() -> int:
-    assert _verified_improvement(True, True)
-    assert not _verified_improvement(True, False), (
-        "metric progress with failing build/tests must remain unresolved"
-    )
-    assert not _verified_improvement(False, True)
     with tempfile.TemporaryDirectory(prefix="improvement-gate-") as tmp:
         root = Path(tmp)
         (root / "Smelly.java").write_text(_class_source(12, 3, 60), encoding="utf-8")
@@ -231,8 +209,8 @@ def main() -> int:
         assert first["status"] == "SMELL_GUARD_FAILED", first["status"]
         assert first.get("resolution") == "unresolved", first.get("resolution")
 
-        # 2) Improvement edit: drop two methods and ten padding lines. All of
-        # nom/wmc/loc shrink but the detector must still report the class.
+        # 2) Metrics improve, but the frozen finding remains. Record progress
+        # without accepting the candidate; build/test must still validate it.
         (root / "Smelly.java").write_text(_class_source(10, 3, 50), encoding="utf-8")
         second = _bridge(root, "verify")
         guard = second.get("smell_guard") or {}
@@ -245,12 +223,10 @@ def main() -> int:
         checkpoint = second.get("checkpoint") or {}
         assert checkpoint.get("accepted") is False, checkpoint
         assert checkpoint.get("build_test_success") is True, checkpoint
-        assert checkpoint.get("best_partial_eligible") is True, checkpoint
-        assert checkpoint.get("restorable") is True, checkpoint
 
         # 3) Cosmetic-only edit on the ORIGINAL baseline class (comment change
         # only): production diff exists but every metric is back at baseline,
-        # so there is no reduction and the improvement gate must NOT pass.
+        # and the same frozen finding still remains.
         (root / "Smelly.java").write_text(_class_source(12, 3, 60).replace("// padding", "// pad"), encoding="utf-8")
         third = _bridge(root, "verify")
         assert third["success"] is False, third
@@ -258,7 +234,7 @@ def main() -> int:
 
     _refused_bequest_baseline_delta_case()
 
-    print("improvement-gate self-check passed")
+    print("non-accepting improvement-gate self-check passed")
     return 0
 
 

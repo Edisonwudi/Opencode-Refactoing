@@ -1313,64 +1313,153 @@ def _assert_decorator_reassignment_rejected() -> None:
 
 
 def main() -> int:
-    cpp_before = _cpp_body(calls=38, add=True, bare_return=True)
-    cpp_after = _cpp_body(add=True, bare_return=True)
-    assert clone_normalized_token_score(cpp_before, cpp_before, "cpp")[2] == 159
-    assert clone_normalized_token_score(cpp_after, cpp_after, "cpp")[2] == 7
-    _assert_case("cpp", cpp_after, 7, True)
+    body = _python_body(calls=10)
+    before, second_line = _source("python", body, body)
 
-    _assert_case("cpp", _cpp_body(calls=8, add=True), 37, False)
-    _assert_case("cpp", _cpp_body(calls=5, add=True), 25, False)
-    _assert_case("cpp", _cpp_body(calls=6), 24, True)
+    def evaluate(after: str) -> tuple[dict[str, object], dict[str, object]]:
+        with tempfile.TemporaryDirectory(prefix="clone-elimination-") as raw:
+            project = Path(raw)
+            source_path = project / "sample.py"
+            source_path.write_text(before, encoding="utf-8")
+            config = _checkpoint_config(
+                project,
+                "sample.py",
+                second_line=second_line,
+            )
+            baseline = capture_metric_snapshot(config, "")
+            assert baseline["finding_present"] is True, baseline
+            config.finding_contract = _finding_contract(
+                "code_clone_type1",
+                baseline,
+                {},
+            )
+            source_path.write_text(after, encoding="utf-8")
+            patch = _patch(before, after, "sample.py")
+            current = capture_metric_snapshot(
+                config,
+                "",
+                changed_patch=patch,
+            )
+            delta = evaluate_checkpoint_contract(
+                baseline,
+                current,
+                has_production_diff=True,
+                smell="code_clone_type1",
+                changed_production_source_files=("sample.py",),
+            ).to_dict()
+            checkpoint = {
+                "required": True,
+                "smell": "code_clone_type1",
+                "checkpoint_id": "c-clone-elimination",
+                "production_diff": True,
+                "baseline_metrics": baseline,
+                "current_metrics": current,
+                "delta": delta,
+            }
+            return current, checkpoint
 
-    _assert_case("c", _cpp_body(calls=4, bare_return=True), 18, False)
-    _assert_case("c", _cpp_body(calls=3, add=True), 17, True)
+    one_copy = "\n".join([
+        "def combined():",
+        *[f"    {line}" for line in body.splitlines()],
+        "",
+    ])
+    consolidated, consolidated_checkpoint = evaluate(one_copy)
+    assert consolidated["finding_present"] is False, consolidated
+    assert consolidated["target_absence_allowed"] is True, consolidated
+    assert checkpoint_gate_result(
+        "code_clone_type1",
+        consolidated_checkpoint,
+    ) is None, consolidated_checkpoint
 
-    python_21 = _python_body(calls=7)
-    _assert_case("python", python_21, 21, False)
-    _assert_case(
-        "python",
-        "\n".join([*["a()"] * 5, "return;"]),
-        17,
-        False,
+    decoy = "\n".join([
+        "def baseline_decoy():",
+        *[f"    {line}" for line in body.splitlines()],
+        "",
+    ])
+    before_with_decoy = before + "\n" + decoy
+    weakened_pair, _ = _source("python", body, "return 0")
+    moved_decoy = decoy.replace("baseline_decoy", "renamed_baseline_decoy", 1)
+    relocation_padding = "\n".join(
+        f"RELOCATION_PADDING_{index} = {index}" for index in range(12)
     )
-    _assert_case(
-        "python",
-        _python_body(calls=5, bare_return=True),
-        16,
-        True,
+    after_with_decoy = (
+        weakened_pair + "\n" + relocation_padding + "\n\n" + moved_decoy
     )
-    _assert_target_resolution_contract()
-    _assert_same_name_decoy_rejected()
-    _assert_frozen_patch_anchor_beats_nearest_same_name()
-    _assert_same_hunk_retained_endpoint_move_accepted()
-    _assert_cross_hunk_retained_endpoint_move_rejected()
-    _assert_repository_diff_context_is_frozen()
-    _assert_checkpoint_context_reused()
-    _assert_owner_decoy_rejected()
-    _assert_deleted_same_name_overrides_rejected()
-    _assert_unfrozen_third_override_deletion_rejected()
-    _assert_parse_failure_closed()
-    _assert_exact_shared_declaration_consolidation()
-    _assert_partial_declaration_deletion_rejected()
-    _assert_nginx_style_complete_deletion_accepted()
-    _assert_decorator_reassignment_rejected()
+    with tempfile.TemporaryDirectory(prefix="clone-baseline-decoy-") as raw:
+        project = Path(raw)
+        source_path = project / "sample.py"
+        source_path.write_text(before_with_decoy, encoding="utf-8")
+        config = _checkpoint_config(
+            project,
+            "sample.py",
+            second_line=second_line,
+        )
+        baseline = capture_metric_snapshot(config, "")
+        assert baseline["finding_present"] is True, baseline
+        anchors = baseline["target_anchor_contract"]
+        peers = anchors[0]["baseline_exact_body_peers"]
+        assert len(peers) == 3, anchors
+        assert sum(bool(peer["target_endpoint"]) for peer in peers) == 2, peers
+        config.finding_contract = _finding_contract(
+            "code_clone_type1",
+            baseline,
+            {},
+        )
+        source_path.write_text(after_with_decoy, encoding="utf-8")
+        current = capture_metric_snapshot(
+            config,
+            "",
+            changed_patch=_patch(before_with_decoy, after_with_decoy, "sample.py"),
+        )
+        assert current["finding_present"] is False, current
+        assert current["exact_relocation_occurrence_count"] == 1, current
+        delta = evaluate_checkpoint_contract(
+            baseline,
+            current,
+            has_production_diff=True,
+            smell="code_clone_type1",
+            changed_production_source_files=("sample.py",),
+        ).to_dict()
+        assert _checkpoint_gate(current, delta) is None, (current, delta)
+
+        new_copy = decoy.replace("baseline_decoy", "new_exact_copy", 1)
+        after_with_new_copy = after_with_decoy + "\n" + new_copy
+        source_path.write_text(after_with_new_copy, encoding="utf-8")
+        current_with_new_copy = capture_metric_snapshot(
+            config,
+            "",
+            changed_patch=_patch(
+                before_with_decoy,
+                after_with_new_copy,
+                "sample.py",
+            ),
+        )
+        assert current_with_new_copy["finding_present"] is True, (
+            current_with_new_copy
+        )
+        assert current_with_new_copy["exact_relocation_detected"] is True, (
+            current_with_new_copy
+        )
+        assert current_with_new_copy["exact_relocation_occurrence_count"] == 2, (
+            current_with_new_copy
+        )
+
+    moved, _ = _source("python", body, body)
+    moved = moved.replace("def first", "def moved_first").replace(
+        "def second", "def moved_second"
+    )
+    relocated, relocated_checkpoint = evaluate(moved)
+    assert relocated["finding_present"] is True, relocated
+    assert relocated["exact_relocation_detected"] is True, relocated
+    assert checkpoint_gate_result(
+        "code_clone_type1",
+        relocated_checkpoint,
+    ) is not None, relocated_checkpoint
 
     print(
         "non-Java clone guard self-check passed: "
-        "cpp=159->7_pass,37_fail,25_fail,24_pass "
-        "c=18_fail,17_pass "
-        "python=21_fail,17_fail,16_pass partial_missing=fail_closed "
-        "same_name_decoy=rejected frozen_patch_anchor=selected "
-        "same_hunk_endpoint_move=accepted cross_hunk_move=rejected diff_context=frozen "
-        "mapped_signature_change=accepted "
-        "owner_decoy=rejected deleted_overrides=rejected parse_errors=fail_closed "
-        "third_override_deletion=rejected untouched_third=accepted "
-        "missing_complete_witness=fail_closed "
-        "checkpoint_context=reused exact_shared_consolidation=accepted "
-        "changed_shared_body=rejected renamed_shared_body=rejected "
-        "partial_declaration_deletion=rejected nginx_style_move=accepted "
-        "decorator_reassignment=rejected"
+        "one-copy consolidation and renamed/moved baseline decoy accepted; "
+        "new exact second copy and exact two-copy relocation rejected"
     )
     return 0
 

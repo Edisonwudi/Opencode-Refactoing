@@ -15,14 +15,14 @@ original method as readable orchestration.
 3. When one route clearly supplies the required reduction, complete that extraction and call
    `smell_verify` once. Do not spend a continuation on a tiny preliminary helper.
 4. When several independent slices are required, extract the preselected slices before the
-   first verification when their inputs and effects are clear. If verification returns
-   `IMPROVED`, use the returned current AST-NCSS and residual deficit as the exact next
+   first verification when their inputs and effects are clear. If verification reports that
+   the frozen finding remains, use the returned current AST-NCSS and residual deficit as the exact next
    worklist; do not repeat the previous extraction shape blindly.
 
 ## Common verification fit
 
 - The frozen method itself must fall below the target Guard AST-NCSS boundary. A material
-  reduction that leaves the finding present is `IMPROVED`, not PASS.
+  reduction that leaves the finding present is not a resolved result or PASS.
 - If it still reports, extract the next preselected cohesive slice that covers the returned
   residual deficit instead of repeating the same edit.
 

@@ -1,10 +1,4 @@
-"""Target-local Feature Envy contract for Python, C, and C++.
-
-The caller must select one source file, one declaration, and one receiver root.
-This module never discovers source files and never reads smell evidence.  A
-deleted, renamed, owner-moved, or ambiguous declaration is therefore an
-unresolved target rather than a successful refactoring.
-"""
+"""Target-local Feature Envy detector contract for Python, C, and C++."""
 from __future__ import annotations
 
 import re
@@ -13,50 +7,75 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .analysis import (
+    clone_normalized_tokens,
     extract_snippet,
-    extract_snippet_candidates,
+    function_signatures_in_file,
     source_snippet_boundary_complete,
     source_syntax_issue_witnesses,
-    signature_parameter_fingerprints,
+    syntax_issue_witness_additions,
 )
 from .feature_envy import (
-    FEATURE_ENVY_RATIO_DENOMINATOR_CONTRACT,
     analyze_feature_envy_target,
 )
-from .target_patch_identity import (
-    FEATURE_ENVY_WRAPPER_REANCHOR_CONTRACT,
-    ast_declaration_identity,
-    evaluate_feature_envy_target_patch_identity,
+from .exact_body_peers import (
+    classify_exact_body_lineage,
+    classify_frozen_function_lineage,
+    function_peer_identity,
 )
 
 
-FEATURE_ENVY_TARGET_CONTRACT = "explicit-receiver-declaration-continuity-v4"
+FEATURE_ENVY_TARGET_CONTRACT = "frozen-target-detector-elimination-v1"
 _NONJAVA_LANGUAGES = frozenset({"python", "c", "cpp"})
 _RECEIVER_NAME_RE = re.compile(r"[A-Za-z_]\w*\Z")
-_RATIO_DENOMINATOR_CAP_KEY = "baseline_member_access_count"
 
 
 class FeatureEnvyTargetContractError(ValueError):
-    """A caller-supplied target cannot be evaluated without widening scope."""
+    """A caller-supplied target cannot be evaluated within frozen scope."""
+
+
+def _exact_body_candidates(
+    config: Any,
+    *,
+    target: Any,
+    relative_file: str,
+    frozen_body_tokens: tuple[str, ...],
+) -> list[tuple[Any, Any, dict[str, Any]]]:
+    candidates: list[tuple[Any, Any, dict[str, Any]]] = []
+    for signature in function_signatures_in_file(
+        target.file_path,
+        str(config.language),
+    ):
+        candidate_target = replace(
+            target,
+            method=signature.name,
+            line=signature.start_line,
+        )
+        snippet = extract_snippet(candidate_target, str(config.language))
+        if snippet is None or clone_normalized_tokens(
+            snippet.body_text,
+            str(config.language),
+        ) != frozen_body_tokens:
+            continue
+        candidates.append((
+            signature,
+            snippet,
+            function_peer_identity(
+                signature,
+                file_name=relative_file,
+                begin_line=snippet.start_line,
+                end_line=snippet.end_line,
+            ),
+        ))
+    return candidates
 
 
 def explicit_receiver_name(target_context: Mapping[str, Any] | None) -> str:
-    """Return the mandatory non-Java receiver root from target_context.
-
-    ``receiver_type`` is retained as the public schema key for compatibility,
-    but its non-Java value is now strictly a parser root name (for example
-    ``order``), never a type name and never audit evidence.
-    """
     context = target_context if isinstance(target_context, Mapping) else {}
     receiver = str(context.get("receiver_type") or "").strip()
     if not receiver:
-        raise FeatureEnvyTargetContractError(
-            "missing_explicit_receiver_selector"
-        )
+        raise FeatureEnvyTargetContractError("missing_explicit_receiver_selector")
     if _RECEIVER_NAME_RE.fullmatch(receiver) is None:
-        raise FeatureEnvyTargetContractError(
-            "invalid_explicit_receiver_selector"
-        )
+        raise FeatureEnvyTargetContractError("invalid_explicit_receiver_selector")
     return receiver
 
 
@@ -65,12 +84,14 @@ def feature_envy_target_snapshot(
     *,
     changed_patch: str | None = None,
 ) -> dict[str, Any]:
-    """Capture or evaluate one frozen Feature Envy target.
+    """Evaluate only the frozen source location and exact-body relocations.
 
-    Baseline capture freezes parser-derived declaration identity.  Verification
-    resolves that identity only among declarations in the same caller-selected
-    file.  Zero or multiple matches fail closed; no other source file is read.
+    Declaration names, owners, parameter lists, and patch-hunk layout are not
+    acceptance conditions.  If the old location no longer contains a target,
+    the finding is eliminated unless the same normalized body is still present
+    in the explicit target file and still satisfies the Feature Envy detector.
     """
+    del changed_patch
     language = str(getattr(config, "language", "") or "").lower()
     if language not in _NONJAVA_LANGUAGES:
         return _failure("unsupported_nonjava_language")
@@ -89,27 +110,31 @@ def feature_envy_target_snapshot(
         return _failure(str(exc), file=relative_file)
 
     frozen_identity = _contract_identity(config)
-    if frozen_identity:
-        frozen_receiver = str(frozen_identity.get("receiver_name") or "").strip()
-        if not frozen_receiver or frozen_receiver != receiver:
-            return _failure(
-                "frozen_receiver_selector_mismatch",
-                file=relative_file,
-                finding_identity=frozen_identity,
-            )
-        return _evaluate_frozen_target(
+    if not frozen_identity:
+        return _capture_baseline_target(
             config,
             target=target,
             relative_file=relative_file,
             receiver=receiver,
-            frozen_identity=frozen_identity,
-            changed_patch=changed_patch,
         )
-    return _capture_baseline_target(
+    if str(frozen_identity.get("file") or "") != relative_file:
+        return _failure(
+            "frozen_target_file_mismatch",
+            file=relative_file,
+            finding_identity=frozen_identity,
+        )
+    if str(frozen_identity.get("receiver_name") or "") != receiver:
+        return _failure(
+            "frozen_receiver_selector_mismatch",
+            file=relative_file,
+            finding_identity=frozen_identity,
+        )
+    return _evaluate_frozen_target(
         config,
         target=target,
         relative_file=relative_file,
         receiver=receiver,
+        frozen_identity=frozen_identity,
     )
 
 
@@ -121,10 +146,9 @@ def _capture_baseline_target(
     receiver: str,
 ) -> dict[str, Any]:
     if not target.file_path.is_file():
-        return _target_missing("target_file_missing", relative_file, receiver, {})
+        return _failure("target_file_missing", file=relative_file)
     try:
         selected = extract_snippet(target, str(config.language))
-        candidates = extract_snippet_candidates(target, str(config.language))
     except Exception as exc:
         return _failure(
             "target_file_parse_failed",
@@ -132,49 +156,89 @@ def _capture_baseline_target(
             detail=f"{type(exc).__name__}: {exc}",
         )
     if selected is None:
-        return _target_missing("target_declaration_missing", relative_file, receiver, {})
-    identity = _declaration_identity(
-        config,
-        relative_file=relative_file,
-        receiver=receiver,
-        snippet=selected,
-    )
-    anchor_matches = [
-        (snippet, parseable)
-        for snippet, parseable in candidates
-        if int(snippet.start_line) == int(selected.start_line)
-        and _matches_identity(config, snippet, identity)
-    ]
-    if len(anchor_matches) != 1:
-        return _identity_collision(
-            relative_file, receiver, identity, len(anchor_matches)
-        )
-    selected, selected_parseable = anchor_matches[0]
+        return _failure("target_declaration_missing", file=relative_file)
     boundary_complete = source_snippet_boundary_complete(
         selected,
         str(config.language),
     )
-    if selected_parseable is not True and not boundary_complete:
+    if not boundary_complete:
+        return _failure("target_declaration_parse_failed", file=relative_file)
+    baseline_body_tokens = tuple(
+        clone_normalized_tokens(selected.body_text, str(config.language))
+    )
+    try:
+        signatures = function_signatures_in_file(
+            target.file_path,
+            str(config.language),
+        )
+        exact_candidates = _exact_body_candidates(
+            config,
+            target=target,
+            relative_file=relative_file,
+            frozen_body_tokens=baseline_body_tokens,
+        )
+    except Exception as exc:
         return _failure(
-            "target_declaration_parse_failed",
+            "target_file_parse_failed",
             file=relative_file,
-            finding_identity=identity,
+            detail=f"{type(exc).__name__}: {exc}",
         )
-    # A source line selects the intended declaration, but line identity alone
-    # cannot prevent an identical declaration elsewhere in this file from
-    # becoming its replacement after a delete/format patch.  Freeze only an
-    # identity that is unique within the explicit target file; widening to
-    # body similarity or nearest-declaration fallback would make that
-    # substitution possible again.
-    identity_matches = [
-        snippet
-        for snippet, _parseable in candidates
-        if _matches_identity(config, snippet, identity)
+    selected_signatures = [
+        signature
+        for signature in signatures
+        if (
+            int(signature.start_line),
+            int(signature.end_line),
+        ) == (
+            int(selected.start_line),
+            int(selected.end_line),
+        )
     ]
-    if len(identity_matches) != 1:
-        return _identity_collision(
-            relative_file, receiver, identity, len(identity_matches)
-        )
+    if len(selected_signatures) != 1:
+        return _failure("target_identity_ambiguous", file=relative_file)
+    selected_signature = selected_signatures[0]
+    selected_record = function_peer_identity(
+        selected_signature,
+        file_name=relative_file,
+        begin_line=selected.start_line,
+        end_line=selected.end_line,
+        target_endpoint=True,
+    )
+    identity = {
+        "smell": "feature_envy",
+        "file": relative_file,
+        "receiver_name": receiver,
+        "declared_name": str(selected.declared_name or ""),
+        "declared_owner": str(selected.owner_qualified_name or ""),
+        "begin_line": int(selected.start_line),
+        "parameter_fingerprints": list(
+            selected_record["parameter_fingerprints"]
+        ),
+        "baseline_same_name_sibling_identities": [
+            function_peer_identity(signature, file_name=relative_file)
+            for signature in signatures
+            if signature is not selected_signature
+            and str(signature.name or "") == str(selected_signature.name or "")
+            and str(signature.owner_qualified_name or "")
+            == str(selected_signature.owner_qualified_name or "")
+        ],
+        "baseline_body_tokens": list(baseline_body_tokens),
+        "baseline_exact_body_peers": [
+            record
+            for _signature, snippet, record in exact_candidates
+            if (
+                int(snippet.start_line),
+                int(snippet.end_line),
+            ) != (
+                int(selected.start_line),
+                int(selected.end_line),
+            )
+        ],
+        "baseline_syntax_issue_witnesses": source_syntax_issue_witnesses(
+            target.file_path,
+            str(config.language),
+        ),
+    }
     return _with_source_parseability(
         _profile_snapshot(
             config,
@@ -200,148 +264,225 @@ def _evaluate_frozen_target(
     relative_file: str,
     receiver: str,
     frozen_identity: dict[str, Any],
-    changed_patch: str | None,
 ) -> dict[str, Any]:
-    if str(frozen_identity.get("file") or "") != relative_file:
+    if not target.file_path.is_file():
+        return _target_absent(relative_file, receiver, frozen_identity, file_exists=False)
+    syntax_witnesses = source_syntax_issue_witnesses(
+        target.file_path,
+        str(config.language),
+    )
+    additions = syntax_issue_witness_additions(
+        frozen_identity.get("baseline_syntax_issue_witnesses"),
+        syntax_witnesses,
+    )
+    if additions:
         return _failure(
-            "frozen_target_file_mismatch",
+            "target_file_parse_failed",
             file=relative_file,
             finding_identity=frozen_identity,
-        )
-    if not target.file_path.is_file():
-        return _target_missing(
-            "target_file_missing", relative_file, receiver, frozen_identity
+            target_syntax_issue_witnesses=syntax_witnesses,
+            new_syntax_issue_witnesses=additions,
         )
     try:
-        candidates = extract_snippet_candidates(target, str(config.language))
+        signatures = function_signatures_in_file(
+            target.file_path,
+            str(config.language),
+        )
     except Exception as exc:
         return _failure(
             "target_file_parse_failed",
             file=relative_file,
+            finding_identity=frozen_identity,
             detail=f"{type(exc).__name__}: {exc}",
-            finding_identity=frozen_identity,
         )
-    identity_matches = [
-        (snippet, parseable)
-        for snippet, parseable in candidates
-        if _matches_identity(config, snippet, frozen_identity)
+
+    frozen_name = str(frozen_identity.get("declared_name") or "")
+    frozen_owner = str(frozen_identity.get("declared_owner") or "")
+    owner_frozen = "declared_owner" in frozen_identity
+    named = [
+        signature
+        for signature in signatures
+        if frozen_name
+        and str(signature.name or "") == frozen_name
+        and (
+            not owner_frozen
+            or str(signature.owner_qualified_name or "") == frozen_owner
+        )
     ]
-    if not identity_matches:
-        return _target_missing(
-            "frozen_target_declaration_missing",
-            relative_file,
-            receiver,
-            frozen_identity,
-        )
-    if len(identity_matches) != 1:
-        result = _identity_collision(
-            relative_file,
-            receiver,
-            frozen_identity,
-            len(identity_matches),
-        )
-        result["target_patch_identity_ok"] = False
-        result["target_patch_identity_failures"] = [
-            {"reason": "feature_envy_current_identity_not_unique"}
-        ]
-        return result
-    selected, selected_parseable = identity_matches[0]
-    boundary_complete = source_snippet_boundary_complete(
-        selected,
-        str(config.language),
-    )
-    if selected_parseable is not True and not boundary_complete:
-        return _failure(
-            "target_declaration_parse_failed",
-            file=relative_file,
-            finding_identity=frozen_identity,
-        )
-    identity_candidates = [selected]
-    if changed_patch is None:
-        return _failure(
-            "changed_target_patch_unavailable",
-            file=relative_file,
-            finding_identity=frozen_identity,
-        )
-    anchored_candidates: list[tuple[Any, dict[str, Any]]] = []
-    for snippet in identity_candidates:
-        current_anchor = _target_anchor_record(
-            config,
-            relative_file=relative_file,
-            snippet=snippet,
-        )
-        anchored_candidates.append((snippet, current_anchor))
-    patch_identity = evaluate_feature_envy_target_patch_identity(
+    lineage = classify_frozen_function_lineage(
+        [
+            function_peer_identity(signature, file_name=relative_file)
+            for signature in named
+        ],
         frozen_identity,
-        [record for _, record in anchored_candidates],
-        changed_patch=changed_patch,
+        [
+            dict(sibling)
+            for sibling in list(
+                frozen_identity.get("baseline_same_name_sibling_identities") or ()
+            )
+            if isinstance(sibling, Mapping)
+        ],
     )
-    if patch_identity.get("ok") is not True:
-        result = _target_missing(
-            "frozen_target_patch_identity_unresolved",
-            relative_file,
-            receiver,
-            frozen_identity,
+    if lineage.ambiguous:
+        return _failure(
+            "TARGET_LINEAGE_AMBIGUOUS",
+            file=relative_file,
+            finding_identity=frozen_identity,
         )
-        result.update({
-            "target_patch_identity_ok": False,
-            "target_patch_identity_contract": (
-                FEATURE_ENVY_WRAPPER_REANCHOR_CONTRACT
-            ),
-            "target_patch_identity_failures": list(
-                patch_identity.get("failures") or []
-            ),
-            "target_patch_identity_error": str(
-                patch_identity.get("error") or ""
-            ),
-        })
-        return result
-    mapped_line = 0
-    mapping_records = list(patch_identity.get("strict_target_mappings") or []) + list(
-        patch_identity.get("wrapper_reanchors") or []
+    current_signature = (
+        named[lineage.selected_index]
+        if lineage.selected_index is not None
+        else None
     )
-    if len(mapping_records) == 1:
-        mapped_line = int(mapping_records[0].get("current_begin_line") or 0)
-    selected_matches = [
-        snippet
-        for snippet, record in anchored_candidates
-        if int(record.get("begin_line") or 0) == mapped_line
-    ]
-    if len(selected_matches) != 1:
-        result = _identity_collision(
-            relative_file, receiver, frozen_identity, len(selected_matches)
-        )
-        result["target_patch_identity_failures"] = [
-            {"reason": "feature_envy_selected_mapping_not_unique"}
-        ]
-        return result
-    selected = selected_matches[0]
-    snapshot = _with_source_parseability(
-        _profile_snapshot(
+    current_identity_snapshot: dict[str, Any] | None = None
+    if current_signature is not None:
+        current_identity_snapshot = _snapshot_for_signature(
             config,
-            target=replace(
-                target,
-                method=selected.declared_name,
-                line=selected.start_line,
-            ),
+            target=target,
+            signature=current_signature,
             relative_file=relative_file,
             receiver=receiver,
             identity=frozen_identity,
+        )
+        if (
+            current_identity_snapshot.get("ok") is True
+            and current_identity_snapshot.get("finding_present") is True
+            and int(current_signature.start_line)
+            != int(frozen_identity.get("begin_line") or 0)
+        ):
+            candidate_target = replace(
+                target,
+                method=current_signature.name,
+                line=current_signature.start_line,
+            )
+            candidate_snippet = extract_snippet(
+                candidate_target,
+                str(config.language),
+            )
+            if (
+                candidate_snippet is not None
+                and clone_normalized_tokens(
+                    candidate_snippet.body_text,
+                    str(config.language),
+                )
+                == tuple(frozen_identity.get("baseline_body_tokens") or ())
+            ):
+                current_identity_snapshot["exact_relocation_detected"] = True
+        if (
+            current_identity_snapshot.get("ok") is not True
+            or current_identity_snapshot.get("finding_present") is True
+        ):
+            return current_identity_snapshot
+
+    frozen_body_tokens = tuple(frozen_identity.get("baseline_body_tokens") or ())
+    try:
+        exact_candidates = (
+            _exact_body_candidates(
+                config,
+                target=target,
+                relative_file=relative_file,
+                frozen_body_tokens=frozen_body_tokens,
+            )
+            if frozen_body_tokens
+            else []
+        )
+    except Exception as exc:
+        return _failure(
+            "target_file_parse_failed",
+            file=relative_file,
+            finding_identity=frozen_identity,
+            detail=f"{type(exc).__name__}: {exc}",
+        )
+    exact_candidates = [
+        candidate
+        for candidate in exact_candidates
+        if current_signature is None
+        or (
+            int(candidate[0].start_line),
+            int(candidate[0].end_line),
+        ) != (
+            int(current_signature.start_line),
+            int(current_signature.end_line),
+        )
+    ]
+    exact_lineage = classify_exact_body_lineage(
+        [record for _signature, _snippet, record in exact_candidates],
+        [
+            dict(peer)
+            for peer in list(frozen_identity.get("baseline_exact_body_peers") or ())
+            if isinstance(peer, Mapping)
+        ],
+        peer_policy="unresolved",
+    )
+    if exact_lineage.ambiguous:
+        return _failure(
+            "EXACT_BODY_LINEAGE_AMBIGUOUS",
+            file=relative_file,
+            finding_identity=frozen_identity,
+        )
+    for index in exact_lineage.new_indexes:
+        signature = exact_candidates[index][0]
+        snapshot = _snapshot_for_signature(
+            config,
+            target=target,
+            signature=signature,
+            relative_file=relative_file,
+            receiver=receiver,
+            identity=frozen_identity,
+        )
+        if snapshot.get("ok") is not True:
+            return snapshot
+        if snapshot.get("finding_present") is True:
+            snapshot["exact_relocation_detected"] = True
+            return snapshot
+    if current_identity_snapshot is not None:
+        return current_identity_snapshot
+    return _target_absent(relative_file, receiver, frozen_identity, file_exists=True)
+
+
+def _snapshot_for_signature(
+    config: Any,
+    *,
+    target: Any,
+    signature: Any,
+    relative_file: str,
+    receiver: str,
+    identity: dict[str, Any],
+) -> dict[str, Any]:
+    current_target = replace(
+        target,
+        method=signature.name,
+        line=signature.start_line,
+    )
+    snippet = extract_snippet(current_target, str(config.language))
+    if snippet is None:
+        return _failure(
+            "target_analysis_failed",
+            file=relative_file,
+            finding_identity=identity,
+        )
+    boundary_complete = source_snippet_boundary_complete(
+        snippet,
+        str(config.language),
+    )
+    if not boundary_complete:
+        return _failure(
+            "target_declaration_parse_failed",
+            file=relative_file,
+            finding_identity=identity,
+        )
+    return _with_source_parseability(
+        _profile_snapshot(
+            config,
+            target=current_target,
+            relative_file=relative_file,
+            receiver=receiver,
+            identity=identity,
         ),
         target.file_path,
         str(config.language),
         boundary_complete=boundary_complete,
     )
-    snapshot.update({
-        "target_patch_identity_ok": True,
-        "target_patch_identity_contract": str(
-            patch_identity.get("contract")
-            or FEATURE_ENVY_WRAPPER_REANCHOR_CONTRACT
-        ),
-        "target_patch_identity_failures": [],
-        "wrapper_reanchors": list(patch_identity.get("wrapper_reanchors") or []),
-    })
-    return snapshot
 
 
 def _profile_snapshot(
@@ -352,15 +493,6 @@ def _profile_snapshot(
     receiver: str,
     identity: dict[str, Any],
 ) -> dict[str, Any]:
-    frozen_ratio_cap = identity.get(_RATIO_DENOMINATOR_CAP_KEY)
-    baseline_capture = frozen_ratio_cap is None
-    ratio_cap = (
-        int(frozen_ratio_cap)
-        if isinstance(frozen_ratio_cap, int)
-        and not isinstance(frozen_ratio_cap, bool)
-        and frozen_ratio_cap >= 0
-        else None
-    )
     try:
         profile = analyze_feature_envy_target(
             Path(config.project_root),
@@ -370,7 +502,6 @@ def _profile_snapshot(
             line=target.line,
             expected_receiver=receiver,
             exact_receiver_selector=True,
-            ratio_denominator_cap=ratio_cap,
         )
     except Exception as exc:
         return _failure(
@@ -380,36 +511,15 @@ def _profile_snapshot(
             finding_identity=identity,
         )
     if not profile.get("ok"):
-        return _target_missing(
-            str(profile.get("error") or "target_declaration_missing"),
-            relative_file,
-            receiver,
-            identity,
+        return _failure(
+            str(profile.get("error") or "target_analysis_failed"),
+            file=relative_file,
+            finding_identity=identity,
         )
     finding_identity = dict(identity)
-    if ratio_cap is None:
-        ratio_cap = int(profile.get("total_member_access") or 0)
-        finding_identity.update({
-            _RATIO_DENOMINATOR_CAP_KEY: ratio_cap,
-            "ratio_denominator_contract": (
-                FEATURE_ENVY_RATIO_DENOMINATOR_CONTRACT
-            ),
-        })
     budget = dict(profile.get("feature_envy_budget") or {})
-    expected_receiver_finding = bool(
-        profile.get("expected_receiver_strict_hit")
-    )
-    # c000 must freeze the same receiver that owns both the objective and the
-    # admitted finding.  Otherwise an unrelated explicit receiver can be
-    # paired with a dominant-receiver finding, leaving a zero or irrelevant
-    # objective that can never describe the requested repair.  Verification
-    # remains stricter: after a valid c000, any newly dominant foreign receiver
-    # still keeps the target finding alive instead of authorizing relocation.
-    finding_present = bool(
-        expected_receiver_finding
-        if baseline_capture
-        else profile.get("strict_detector_hit")
-    )
+    expected_receiver_finding = bool(profile.get("expected_receiver_strict_hit"))
+    finding_present = expected_receiver_finding
     return {
         **profile,
         "adapter": "feature_envy",
@@ -418,9 +528,7 @@ def _profile_snapshot(
         "scope_mode": "explicit_target_file",
         "scope_files": [relative_file],
         "objectives": {
-            "expected_receiver_access": int(
-                profile.get("expected_receiver_access") or 0
-            )
+            "expected_receiver_access": int(profile.get("expected_receiver_access") or 0)
         },
         "guard_receiver_name": str(budget.get("receiver_name") or ""),
         "guard_receiver_access": int(budget.get("receiver_access") or 0),
@@ -447,8 +555,6 @@ def _profile_snapshot(
         "guard_finding_when": str(budget.get("finding_when") or ""),
         "guard_pass_when": str(budget.get("pass_when") or ""),
         "selector_receiver_finding_present": expected_receiver_finding,
-        # The current declaration must be free of Feature Envy at this exact
-        # code location, even if a different receiver became dominant.
         "finding_present": finding_present,
         "candidate_count": 1 if finding_present else 0,
         "target_match_count": 1,
@@ -475,76 +581,18 @@ def _with_source_parseability(
     }
 
 
-def _declaration_identity(
-    config: Any,
-    *,
-    relative_file: str,
-    receiver: str,
-    snippet: Any,
-) -> dict[str, Any]:
-    return {
-        "smell": "feature_envy",
-        "file": relative_file,
-        "declared_name": str(snippet.declared_name or ""),
-        "owner_qualified_name": str(snippet.owner_qualified_name or ""),
-        "parameter_fingerprints": signature_parameter_fingerprints(
-            str(snippet.signature_text or ""), str(config.language)
-        ),
-        "receiver_name": receiver,
-        **_target_anchor_record(
-            config,
-            relative_file=relative_file,
-            snippet=snippet,
-        ),
-    }
-
-
-def _target_anchor_record(
-    config: Any,
-    *,
-    relative_file: str,
-    snippet: Any,
-) -> dict[str, Any]:
-    return {
-        "target_index": 0,
-        "resolved": True,
-        "file": relative_file,
-        "method": str(snippet.declared_name or ""),
-        "begin_line": int(snippet.start_line),
-        "declaration_identity": ast_declaration_identity(
-            str(snippet.declared_name or ""),
-            str(snippet.owner_qualified_name or ""),
-        ),
-        "parameter_fingerprints": signature_parameter_fingerprints(
-            str(snippet.signature_text or ""), str(config.language)
-        ),
-    }
-
-
-def _matches_identity(config: Any, snippet: Any, identity: Mapping[str, Any]) -> bool:
-    return bool(
-        str(snippet.declared_name or "")
-        == str(identity.get("declared_name") or "")
-        and str(snippet.owner_qualified_name or "")
-        == str(identity.get("owner_qualified_name") or "")
-        and signature_parameter_fingerprints(
-            str(snippet.signature_text or ""), str(config.language)
-        )
-        == list(identity.get("parameter_fingerprints") or [])
-    )
-
-
 def _contract_identity(config: Any) -> dict[str, Any]:
     contract = getattr(config, "finding_contract", None)
     identity = contract.get("entity_identity") if isinstance(contract, Mapping) else None
     return dict(identity) if isinstance(identity, Mapping) else {}
 
 
-def _target_missing(
-    error: str,
+def _target_absent(
     relative_file: str,
     receiver: str,
     identity: Mapping[str, Any],
+    *,
+    file_exists: bool,
 ) -> dict[str, Any]:
     return {
         "ok": True,
@@ -560,27 +608,11 @@ def _target_missing(
         "candidate_count": 0,
         "target_match_count": 0,
         "target_missing": True,
-        "target_absence_allowed": False,
+        "target_absence_allowed": True,
+        "target_file_exists": file_exists,
         "target_identity_collision": False,
         "finding_identity": dict(identity),
-        "error": error,
-    }
-
-
-def _identity_collision(
-    relative_file: str,
-    receiver: str,
-    identity: Mapping[str, Any],
-    match_count: int,
-) -> dict[str, Any]:
-    return {
-        **_target_missing(
-            "target_identity_collision", relative_file, receiver, identity
-        ),
-        "ok": False,
-        "candidate_count": int(match_count),
-        "target_match_count": int(match_count),
-        "target_identity_collision": True,
+        "error": "",
     }
 
 

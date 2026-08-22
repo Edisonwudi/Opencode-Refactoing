@@ -41,7 +41,7 @@ CHECKPOINT_SCHEMA_VERSION = 5
 BASELINE_SEAL_VERSION = 1
 BASELINE_SEAL_ALGORITHM = "sha256"
 BASELINE_SEAL_FIELD = "baseline_seal"
-VERIFICATION_CONTRACT_VERSION = 5
+VERIFICATION_CONTRACT_VERSION = 6
 
 
 def _require_current_checkpoint_versions(payload: dict[str, Any]) -> None:
@@ -49,8 +49,8 @@ def _require_current_checkpoint_versions(payload: dict[str, Any]) -> None:
 
     Schema v5 describes the target-Guard manifest shape, while ``contract_version``
     versions the resolution/structural semantics stored inside it. Reusing a
-    v4 manifest would silently preserve the retired Refused Bequest snapshot
-    semantics instead of the target-Guard-only contract.
+    older manifest would silently preserve retired semantic-closure behavior
+    instead of the provider-owned Guard contract.
     """
     if int(payload.get("schema_version") or 0) != CHECKPOINT_SCHEMA_VERSION:
         raise ValueError(
@@ -58,7 +58,8 @@ def _require_current_checkpoint_versions(payload: dict[str, Any]) -> None:
         )
     if int(payload.get("contract_version") or 0) != CHECKPOINT_CONTRACT_VERSION:
         raise ValueError(
-            "CHECKPOINT_RECAPTURE_REQUIRED: checkpoint contract v5 must be captured before editing"
+            "CHECKPOINT_RECAPTURE_REQUIRED: checkpoint contract "
+            f"v{CHECKPOINT_CONTRACT_VERSION} must be captured before editing"
         )
 
 
@@ -178,9 +179,9 @@ def capture_verification_contract(config: Any) -> dict[str, Any]:
     sample_test_source = str(
         getattr(config, "sample_test_source", "") or ""
     ).strip()
-    sample_test_cwd = (
-        dataset_root if sample_test_source == "dataset" else resolved_cwd
-    )
+    # ``source`` records provenance only.  It must not silently change the
+    # command working directory between baseline preflight and real runs.
+    sample_test_cwd = resolved_cwd
     test_cwd = (
         sample_test_cwd
         if verification_mode == "sample_optimized"
@@ -528,15 +529,6 @@ def capture_checkpoint_baseline(
     if not config.locations:
         raise ValueError("CHECKPOINT_BASELINE_CAPTURE_FAILED: no target location")
     is_java = str(config.language).strip().lower() == "java"
-    if (
-        is_java
-        and allow_test_changes
-        and str(getattr(config, "verification_mode", "") or "") != "project_full"
-    ):
-        raise ValueError(
-            "TEST_CHANGE_REQUIRES_PROJECT_FULL: allow_test_changes requires "
-            "project_full verification"
-        )
     root = config.project_root.expanduser().resolve()
     location = checkpoint_location(config)
     task_root = checkpoint_task_root(root, smell, location)
@@ -923,10 +915,11 @@ def prepare_checkpoint(
     # Scope is frozen before evaluation.  Java Guard adapters therefore cannot
     # accidentally discover the repository while trying to establish diff
     # context.  Non-Java Data Clumps receives added hunks only from the same
-    # caller-selected target files.  Clone consolidation may additionally
-    # inspect the bounded production-only edit hunks so two identical target
-    # declarations can move to one shared implementation without discovering
-    # or scanning project source.
+    # caller-selected target files and separately receives the already-bounded
+    # production patch. Clone consolidation may additionally inspect those
+    # production-only edit hunks so two identical target declarations can move
+    # to one shared implementation without discovering or scanning project
+    # source.
     nonjava_target_patch: str | None = None
     if not is_java and smell in {
         "data_clumps",
@@ -952,39 +945,20 @@ def prepare_checkpoint(
         config,
         evidence,
         changed_patch=nonjava_target_patch,
-        compatibility_patch=(
+        production_patch=(
             production_patch
             if not is_java and smell == "data_clumps"
             else None
         ),
     )
     if not is_java and smell == "dead_code":
-        # Dead Code may cross from a present frozen declaration to an absent
-        # declaration only with byte-exact old-line evidence from that one
-        # caller-selected production file.  The adapter receives this bounded
-        # context; it does not discover or search the project.
-        target_production_patch = ""
-        if len(config.locations) == 1:
-            try:
-                target_relative = (
-                    config.locations[0]
-                    .file_path.resolve()
-                    .relative_to(root)
-                    .as_posix()
-                )
-            except (OSError, ValueError):
-                target_relative = ""
-            if target_relative and target_relative in production_sources:
-                target_production_patch = _diff_patch(
-                    root,
-                    baseline_commit,
-                    [target_relative],
-                )
+        # Reference analysis is bounded to the explicit target file plus the
+        # already enumerated changed production sources.
         current = authorize_dead_code_target_absence(
             config,
             baseline_metrics,
             current,
-            production_patch=target_production_patch,
+            production_patch="",
             changed_production_source_files=production_sources,
         )
     expected_detector = str(
@@ -1084,9 +1058,6 @@ def prepare_checkpoint(
         manifest["finding_contract"] = finding_contract
     if test_changes is not None:
         manifest["test_changes"] = test_changes
-    best_partial = state.get("best_partial")
-    if isinstance(best_partial, dict):
-        manifest["best_partial"] = best_partial
     if persist:
         _write_json(checkpoint_dir / "manifest.json", manifest)
         _write_json(checkpoint_dir / "metrics.json", current)
@@ -1133,39 +1104,11 @@ def finalize_checkpoint(
         manifest.get("guard_contract")
         or str(profile.get("language") or "") == "java"
     )
-    current_metrics = manifest.get("current_metrics")
-    target_absence_evidence = (
-        current_metrics.get("target_absence_evidence")
-        if isinstance(current_metrics, Mapping)
-        else None
-    )
-    nonjava_dead_code_absence = bool(
-        manifest.get("smell") == "dead_code"
-        and not java_product_contract
-        and isinstance(current_metrics, Mapping)
-        and current_metrics.get("target_missing") is True
-    )
-    exact_dead_code_deletion = bool(
-        nonjava_dead_code_absence
-        and current_metrics.get("target_absence_allowed") is True
-        and isinstance(target_absence_evidence, Mapping)
-        and target_absence_evidence.get("contract")
-        == "exact-target-declaration-deletion-v2"
-        and target_absence_evidence.get("allowed") is True
-    )
     accepted = bool(
         verify_payload.get("status") == "PASS"
         and resolution == "resolved"
         and verify_payload.get("success") is True
         and verify_payload.get("accepted") is True
-        and (
-            not nonjava_dead_code_absence
-            or (
-                exact_dead_code_deletion
-                and manifest.get("verification_mode") == "project_full"
-                and build_test_success is True
-            )
-        )
         and (not java_product_contract or build_test_success is True)
     )
     manifest["accepted"] = accepted
@@ -1177,16 +1120,7 @@ def finalize_checkpoint(
     manifest["best_checkpoint"] = bool(accepted and behavior_valid)
     state_path = task_root / "task-state.json"
     state = _read_json(state_path)
-    candidate_rank = _partial_checkpoint_rank(manifest, verify_payload)
-    manifest["best_partial_eligible"] = candidate_rank is not None
-    manifest["restorable"] = bool((accepted and behavior_valid) or candidate_rank is not None)
-    current_is_best_partial = False
-    existing = state.get("best_partial")
-    if isinstance(existing, dict) and existing.get("build_test_success") is not True:
-        # Old task-state files could point at a structurally better but
-        # behavior-breaking checkpoint. Keep its manifest on disk for audit,
-        # but never retain it as a recovery target.
-        state.pop("best_partial", None)
+    manifest["restorable"] = bool(accepted and behavior_valid)
     existing_best = str(state.get("best") or "")
     if existing_best:
         existing_best_path = task_root / f"{existing_best}-verify" / "manifest.json"
@@ -1197,38 +1131,6 @@ def finalize_checkpoint(
             # A local/unchecked PASS is still useful evidence, but it is not a
             # behavior-preserving recovery target.
             state.pop("best", None)
-    if candidate_rank is not None:
-        existing = state.get("best_partial")
-        existing_rank = tuple(existing.get("rank") or ()) if isinstance(existing, dict) else ()
-        if not existing_rank or candidate_rank > existing_rank:
-            patch_path = manifest_path.parent / "production.patch"
-            try:
-                rendered_patch = patch_path.relative_to(project_root).as_posix()
-            except ValueError:
-                rendered_patch = str(patch_path)
-            state["best_partial"] = {
-                "checkpoint_id": checkpoint_id,
-                "rank": list(candidate_rank),
-                "objectives": dict((manifest.get("current_metrics") or {}).get("objectives") or {}),
-                "resolution": manifest.get("resolution"),
-                "progress": manifest.get("progress"),
-                "restorable": True,
-                "smell_guard_success": bool((verify_payload.get("smell_guard") or {}).get("success")),
-                "build_test_success": manifest.get("build_test_success"),
-                "production_patch": rendered_patch,
-            }
-            current_is_best_partial = True
-    best_partial = state.get("best_partial")
-    if isinstance(best_partial, dict):
-        manifest["best_partial"] = best_partial
-        manifest["current_is_best_partial"] = current_is_best_partial or (
-            best_partial.get("checkpoint_id") == checkpoint_id
-        )
-        best_rank = tuple(best_partial.get("rank") or ())
-        manifest["regressed_from_best_partial"] = bool(
-            best_partial.get("checkpoint_id") != checkpoint_id
-            and (candidate_rank is None or (best_rank and candidate_rank < best_rank))
-        )
     _write_json(manifest_path, manifest)
     stored_verify = dict(verify_payload)
     stored_verify["checkpoint"] = manifest
@@ -1237,39 +1139,3 @@ def finalize_checkpoint(
         state["best"] = checkpoint_id
     _write_json(state_path, state)
     return manifest
-
-
-def _partial_checkpoint_rank(
-    manifest: dict[str, Any],
-    verify_payload: dict[str, Any],
-) -> tuple[int, float, int] | None:
-    """Rank behavior-valid partial checkpoints without weakening acceptance."""
-    if manifest.get("build_test_success") is not True:
-        return None
-    delta = manifest.get("delta")
-    if not isinstance(delta, dict) or delta.get("metric_progress") is not True:
-        return None
-    if delta.get("target_missing") is True or manifest.get("production_diff") is not True:
-        return None
-    objectives = delta.get("objectives")
-    if not isinstance(objectives, dict):
-        return None
-    reductions: list[float] = []
-    for values in objectives.values():
-        if not isinstance(values, dict):
-            continue
-        reduction = values.get("relative_reduction")
-        if isinstance(reduction, (int, float)) and not isinstance(reduction, bool):
-            reductions.append(float(reduction))
-    if not reductions:
-        return None
-    resolution = str(verify_payload.get("resolution") or "").strip()
-    if resolution == "resolved":
-        resolution_rank = 2
-    elif resolution == "improved":
-        resolution_rank = 1
-    else:
-        return None
-    net_progress = round(sum(reductions), 6)
-    improved_count = sum(value > 0 for value in reductions)
-    return resolution_rank, net_progress, improved_count

@@ -21,6 +21,7 @@ def _run_case(
     smell: str,
     budget: dict[str, object],
     source_guard_passed: bool,
+    guard_outcome: str = "",
     baseline_seal: str = "",
     location: str = "sample:1",
     guard_reason: str = "FINDING_REMAINS",
@@ -29,15 +30,23 @@ def _run_case(
     plan_next_action: str | None = None,
     plan_overrides: dict[str, object] | None = None,
     candidate_revision: str = "",
+    focused_preflight_declared: bool = False,
+    verification_mode: str = "project_full",
 ) -> dict[str, object]:
+    outcome = guard_outcome or ("passed" if source_guard_passed else "remains")
     resolved = SimpleNamespace(
         language=language,
         smell=smell,
         locations=[SimpleNamespace()],
+        verification_mode=verification_mode,
+        focused_preflight=SimpleNamespace(
+            command="true" if focused_preflight_declared else "",
+            script="",
+        ),
     )
     checkpoint = {
         "required": True,
-        "current_metrics": {"finding_present": not source_guard_passed},
+        "current_metrics": {"finding_present": outcome == "remains"},
         "resolution_plan": {
             "metric_budget": [
                 {
@@ -61,13 +70,15 @@ def _run_case(
     guard_results = [{
         "type": smell,
         "success": True,
+        "outcome": "passed",
         "message": "frozen target source Guard passed",
-    }] if source_guard_passed else [
+    }] if outcome == "passed" else [
         {
             "type": smell,
             "success": False,
+            "outcome": outcome,
             "message": guard_message,
-            "details": {"reason": guard_reason},
+            "details": {"reason": guard_reason, "outcome": outcome},
         }
     ]
     original_resolve = smell_bridge._resolve
@@ -115,16 +126,26 @@ def _run_case(
     assert checkpoint_persist_modes == [False], checkpoint_persist_modes
     assert checkpoint_seals == [baseline_seal], checkpoint_seals
     assert payload["project_full_executed"] is False, payload
-    assert payload["ready_for_project_full"] is source_guard_passed, payload
+    assert payload["focused_preflight_declared"] is focused_preflight_declared, payload
+    assert payload["focused_preflight_eligible"] is (
+        language in {"python", "c", "cpp"}
+        and verification_mode == "project_full"
+    ), payload
+    expected_passed = True if outcome == "passed" else False if outcome == "remains" else None
+    assert payload["source_guard_passed"] is expected_passed, payload
+    assert payload["source_guard_outcome"] == outcome, payload
+    assert payload["ready_for_project_full"] is (outcome != "remains"), payload
     assert payload["status"] == (
         "GUARD_PROGRESS_PASSED"
-        if source_guard_passed
+        if outcome == "passed"
         else "GUARD_PROGRESS_REQUIRED"
+        if outcome == "remains"
+        else "GUARD_PROGRESS_UNRESOLVED"
     ), payload
     assert payload["metric_budget"] == ([budget] if budget else []), payload
     feedback = payload["source_guard_feedback"]
     assert feedback["schema_version"] == "smell.source-guard-feedback/v1", feedback
-    assert feedback["passed"] is source_guard_passed, feedback
+    assert feedback["passed"] is expected_passed, feedback
     assert payload["next_action"] == feedback["next_action"], payload
     observation = feedback["progress_observation"]
     expected_observation_keys = {
@@ -150,6 +171,36 @@ def _run_case(
 
 
 def main() -> None:
+    sample_mode = _run_case(
+        language="c",
+        smell="long_method",
+        budget={
+            "metric": "ast_ncss",
+            "current": 90,
+            "passing_max": 59,
+            "required_reduction": 31,
+            "unit": "ast_ncss",
+        },
+        source_guard_passed=False,
+        focused_preflight_declared=True,
+        verification_mode="sample_optimized",
+    )
+    assert sample_mode["focused_preflight_declared"] is True, sample_mode
+    assert sample_mode["focused_preflight_eligible"] is False, sample_mode
+
+    unresolved = _run_case(
+        language="python",
+        smell="long_method",
+        budget={},
+        source_guard_passed=False,
+        guard_outcome="unresolved",
+        guard_reason="CURRENT_DETECTOR_UNAVAILABLE",
+        guard_message="current detector unavailable",
+    )
+    assert unresolved["ready_for_project_full"] is True, unresolved
+    assert unresolved["guard_failure_count"] == 0, unresolved
+    assert unresolved["guard_unresolved_count"] == 1, unresolved
+
     revisioned = _run_case(
         language="python",
         smell="long_method",
@@ -162,6 +213,7 @@ def main() -> None:
         },
         source_guard_passed=False,
         candidate_revision="existing-production-diff-revision",
+        focused_preflight_declared=True,
     )
     revision_observation = revisioned["source_guard_feedback"][
         "progress_observation"
@@ -353,7 +405,7 @@ def main() -> None:
         guard_reason="SEMANTIC_CONTRACT_REGRESSION",
         semantic_regressions=[
             "CLONE_TARGET_DECLARATION_IDENTITY_FAILED",
-            "CPP_PURE_VIRTUAL_ABI_CHANGED",
+            "TARGET_SYNTAX_RECOVERY_REGRESSION",
             "CLONE_TARGET_DECLARATION_IDENTITY_FAILED",
         ],
         plan_next_action="restore the frozen structural contracts",
@@ -366,7 +418,7 @@ def main() -> None:
         "structural_failure_count": 2,
         "blocker_codes": [
             "CLONE_TARGET_DECLARATION_IDENTITY_FAILED",
-            "CPP_PURE_VIRTUAL_ABI_CHANGED",
+            "TARGET_SYNTAX_RECOVERY_REGRESSION",
         ],
     }, multiple_structural
     assert smell_bridge._compact_source_guard_feedback(
@@ -385,7 +437,7 @@ def main() -> None:
         },
         source_guard_passed=False,
         guard_reason="SEMANTIC_CONTRACT_REGRESSION",
-        semantic_regressions=["CPP_PURE_VIRTUAL_ABI_CHANGED"],
+        semantic_regressions=["TARGET_SYNTAX_RECOVERY_REGRESSION"],
         plan_next_action="restore the frozen structural contract",
     )
     second_observation = second_blocker_only[
@@ -395,7 +447,7 @@ def main() -> None:
         second_blocker_only
     )
     assert second_observation["blocker_codes"] == [
-        "CPP_PURE_VIRTUAL_ABI_CHANGED"
+        "TARGET_SYNTAX_RECOVERY_REGRESSION"
     ], second_blocker_only
     assert (
         multiple_observation["structural_failure_count"]
@@ -436,11 +488,6 @@ def main() -> None:
         (
             "parameter_group_continuity_unavailable",
             ("parameter-group occurrence", "successor lineage", "unlocatable"),
-            {},
-        ),
-        (
-            "CPP_PURE_VIRTUAL_ABI_CHANGED",
-            ("pure-virtual declaration", "vtable slot", "ABI-compatible"),
             {},
         ),
     )
@@ -511,15 +558,20 @@ def main() -> None:
             "status": "SMELL_GUARD_FAILED",
             "smell_guard": {
                 "success": False,
+                "outcome": "remains",
                 "failure_count": 1,
                 "results": [{
                     "type": "code_clone_type1",
                     "success": False,
+                    "outcome": "remains",
                     "message": (
                         "code_clone_type1 checkpoint contract: the refactoring "
                         "violated a smell-specific structural contract."
                     ),
-                    "details": {"reason": "SEMANTIC_CONTRACT_REGRESSION"},
+                    "details": {
+                        "reason": "FINDING_REMAINS",
+                        "outcome": "remains",
+                    },
                 }],
             },
             "checkpoint": {

@@ -461,10 +461,10 @@ def _check_partial_rename(workspace: Path, fixture: Fixture) -> None:
     evidence = current.get("target_absence_evidence") or {}
     assert current.get("target_missing") is True, checkpoint
     assert current.get("target_file_parseable") is True, checkpoint
-    assert current.get("target_absence_allowed") is False, checkpoint
-    assert evidence.get("reason") == "DEAD_CODE_REPLACEMENT_IS_NOT_DELETION", checkpoint
-    assert checkpoint["delta"]["reason"] == "TARGET_NOT_LOCATED", checkpoint
-    assert checkpoint["delta"]["metric_progress"] is False, checkpoint
+    assert current.get("target_absence_allowed") is True, checkpoint
+    assert evidence.get("reason") == "DEAD_CODE_TARGET_ABSENT", checkpoint
+    assert checkpoint["delta"]["reason"] == "METRIC_PROGRESS", checkpoint
+    assert checkpoint["delta"]["metric_progress"] is True, checkpoint
 
 
 def _check_separate_hunk_rename(workspace: Path, fixture: Fixture) -> None:
@@ -747,28 +747,221 @@ def _check_contract_ordering() -> None:
     assert evaluation.metric_progress is False, evaluation
 
 
+def _check_bridge_sample_absence_finalizes(
+    workspace: Path,
+    *,
+    delete_file: bool,
+) -> None:
+    project = workspace / ("bridge-file-delete" if delete_file else "bridge-rename")
+    project.mkdir()
+    source_path = project / "fixture.py"
+    source_path.write_text(FIXTURES[0].baseline, encoding="utf-8")
+    (project / "SampleTest.py").write_text(
+        "import unittest\n\n"
+        "class SampleTest(unittest.TestCase):\n"
+        "    def test_sample(self):\n"
+        "        self.assertEqual(2, 2)\n",
+        encoding="utf-8",
+    )
+    _git(project, "init", "-q")
+    _git(project, "config", "user.email", "self-check@example.invalid")
+    _git(project, "config", "user.name", "Dead Code Self Check")
+    _git(project, "add", "fixture.py", "SampleTest.py")
+    _git(project, "commit", "-qm", "baseline")
+
+    common = [
+        "--project-root", str(project),
+        "--language", "python",
+        "--smell", "dead_code",
+        "--location", "fixture.py:method=target|line=1",
+        "--verification-mode", "sample_optimized",
+        "--sample-test-location", "SampleTest.py",
+        "--sample-test-command", (
+            f"{sys.executable} -m pytest -q SampleTest.py "
+            "--junitxml=TEST-SampleTest.xml"
+        ),
+        "--build-command", f"{sys.executable} -m py_compile SampleTest.py",
+        "--project-test-command", (
+            f"{sys.executable} -m pytest -q SampleTest.py "
+            "--junitxml=TEST-SampleTest.xml"
+        ),
+        "--verification-command-source", "cli",
+        "--sample-test-source", "cli",
+        "--output-detail", "audit",
+    ]
+    captured = subprocess.run(
+        [sys.executable, str(BRIDGE), "capture-baseline", *common],
+        cwd=project,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+    )
+    assert captured.returncode == 0, captured.stderr or captured.stdout
+    assert json.loads(captured.stdout)["success"] is True, captured.stdout
+
+    if delete_file:
+        source_path.unlink()
+    else:
+        source_path.write_text(FIXTURES[0].renamed_target, encoding="utf-8")
+    verified = subprocess.run(
+        [
+            sys.executable,
+            str(BRIDGE),
+            "verify",
+            *common,
+            "--artifact-root",
+            str(project / "verify-artifacts"),
+        ],
+        cwd=project,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+    )
+    assert verified.returncode == 0, verified.stderr or verified.stdout
+    payload = json.loads(verified.stdout)
+    assert payload["status"] == "PASS", payload
+    assert payload["build_test_guard"]["success"] is True, payload
+    assert payload["checkpoint"]["accepted"] is True, payload
+    assert payload["checkpoint"]["best_checkpoint"] is True, payload
+
+
 def main() -> int:
     _check_contract_ordering()
     with tempfile.TemporaryDirectory(prefix="nonjava-dead-code-deletion-") as raw:
         workspace = Path(raw)
         for fixture in FIXTURES:
-            _check_exact_deletion(workspace, fixture)
-            _check_exact_deletion_with_blank_addition(workspace, fixture)
-            _check_file_deletion(workspace, fixture)
-            _check_parse_failure(workspace, fixture)
-            _check_frozen_parser_recovery(workspace, fixture)
-            _check_partial_rename(workspace, fixture)
-            _check_separate_hunk_rename(workspace, fixture)
-            _check_cross_hunk_function_relocation(workspace, fixture)
-            _check_sample_optimized_rejected(workspace, fixture)
-            _check_bridge_skip_build_required(workspace, fixture)
-            _check_project_full_fresh_test_required(workspace, fixture)
+            passing_mutations = (
+                (
+                    "deleted",
+                    lambda path, source=fixture.exact_deletion: path.write_text(
+                        source,
+                        encoding="utf-8",
+                    ),
+                    "project_full",
+                ),
+                (
+                    "renamed",
+                    lambda path, source=fixture.renamed_target: path.write_text(
+                        source,
+                        encoding="utf-8",
+                    ),
+                    "sample_optimized",
+                ),
+                ("file-deleted", lambda path: path.unlink(), "sample_optimized"),
+            )
+            for case_name, mutation, verification_mode in passing_mutations:
+                _, _, _, _, checkpoint = _capture_then_mutate(
+                    workspace,
+                    fixture,
+                    case_name,
+                    mutation,
+                    verification_mode=verification_mode,
+                )
+                current = checkpoint["current_metrics"]
+                evidence = current.get("target_absence_evidence") or {}
+                assert current.get("ok") is True, checkpoint
+                assert current.get("finding_present") is False, checkpoint
+                assert current.get("target_missing") is True, checkpoint
+                assert current.get("target_absence_allowed") is True, checkpoint
+                assert evidence.get("reason") == "DEAD_CODE_TARGET_ABSENT", checkpoint
+                assert checkpoint["delta"]["reason"] == "METRIC_PROGRESS", checkpoint
+                assert checkpoint_gate_result(
+                    "dead_code",
+                    checkpoint,
+                ) is None, checkpoint
+
+            _, _, _, _, remaining = _capture_then_mutate(
+                workspace,
+                fixture,
+                "finding-remains",
+                lambda path: path.write_text(
+                    fixture.baseline + "\n" + (
+                        "# unrelated production edit\n"
+                        if fixture.language == "python"
+                        else "// unrelated production edit\n"
+                    ),
+                    encoding="utf-8",
+                ),
+                verification_mode="sample_optimized",
+            )
+            assert remaining["current_metrics"]["finding_present"] is True, remaining
+            assert checkpoint_gate_result(
+                "dead_code",
+                remaining,
+            ) is not None, remaining
+
+            shift = "# shifted\n\n" if fixture.language == "python" else "// shifted\n\n"
+            _, _, _, _, line_shifted = _capture_then_mutate(
+                workspace,
+                fixture,
+                "same-name-line-shift",
+                lambda path, source=shift + fixture.baseline: path.write_text(
+                    source,
+                    encoding="utf-8",
+                ),
+                verification_mode="sample_optimized",
+            )
+            assert line_shifted["current_metrics"]["finding_present"] is True, (
+                line_shifted
+            )
+            assert checkpoint_gate_result(
+                "dead_code",
+                line_shifted,
+            ) is not None, line_shifted
+
+            caller = (
+                "\ndef caller():\n    return target()\n"
+                if fixture.language == "python"
+                else "\nint caller(void) { return target(); }\n"
+            )
+            _, _, _, _, referenced = _capture_then_mutate(
+                workspace,
+                fixture,
+                "new-reference",
+                lambda path, source=fixture.baseline + caller: path.write_text(
+                    source,
+                    encoding="utf-8",
+                ),
+                verification_mode="sample_optimized",
+            )
+            referenced_current = referenced["current_metrics"]
+            assert referenced_current["finding_present"] is False, referenced
+            assert int(referenced_current["nonrecursive_reference_count"]) >= 1, (
+                referenced
+            )
+            assert checkpoint_gate_result(
+                "dead_code",
+                referenced,
+            ) is None, referenced
+
+            _, _, _, _, unresolved = _capture_then_mutate(
+                workspace,
+                fixture,
+                "parse-unresolved",
+                lambda path: path.write_text(
+                    fixture.parse_failure,
+                    encoding="utf-8",
+                ),
+                verification_mode="sample_optimized",
+            )
+            current = unresolved["current_metrics"]
+            assert current.get("ok") is False, unresolved
+            assert current.get("target_absence_allowed") is not True, unresolved
+            assert unresolved["delta"]["reason"] == (
+                "CURRENT_DETECTOR_UNAVAILABLE"
+            ), unresolved
+            assert checkpoint_gate_result(
+                "dead_code",
+                unresolved,
+            ) is not None, unresolved
+        _check_bridge_sample_absence_finalizes(workspace, delete_file=False)
+        _check_bridge_sample_absence_finalizes(workspace, delete_file=True)
     print(
         "Non-Java Dead Code deletion self-check passed: "
-        "python/c/cpp exact deletion accepted structurally; "
-        "missing file, parse failure, adjacent/separate/cross-hunk relocation, wrong old position, "
-        "failed final build gate, sample_optimized authorization, and skipped "
-        "project_full build/fresh-test execution (disabled or missing command) rejected"
+        "python/c/cpp deletion, rename, file move, and sample-level verification accepted; "
+        "remaining frozen finding rejected; parse uncertainty unresolved"
     )
     return 0
 

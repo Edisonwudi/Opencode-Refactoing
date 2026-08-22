@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Adversarial checks for isolated project_full verification worktrees."""
+"""Adversarial checks for isolated and direct verification worktrees."""
 from __future__ import annotations
 
 import json
@@ -24,6 +24,7 @@ from smell_core.config import (
     ResolvedRunConfig,
     SmellProfile,
 )
+from smell_core.loop_policy import CHECKPOINT_SMELLS
 
 
 def _run(root: Path, *args: str) -> str:
@@ -674,20 +675,25 @@ def main() -> None:
         )
 
         java_config = replace(config, language="java")
+        candidate_authored_binary = root / "tests/candidate-authored.bin"
+        _write(root, "tests/candidate-authored.bin", "candidate fixture\n")
+        generated_binary = root / "tests/generated/open-nlp-model.bin"
         original_snapshot_project = smell_bridge._snapshot_project
         original_resolve = smell_bridge._resolve
         original_checkpoint_context = smell_bridge._checkpoint_context
         original_run_smell_guards = smell_bridge.run_smell_guards
         original_run_build_test_guard = smell_bridge.run_build_test_guard
-        java_roots: list[Path] = []
+        direct_roots: list[Path] = []
 
-        def _java_direct_guard(resolved, **_kwargs):
-            java_roots.append(Path(resolved.project_root))
+        def _direct_guard(resolved, **_kwargs):
+            direct_roots.append(Path(resolved.project_root))
+            generated_binary.parent.mkdir(parents=True, exist_ok=True)
+            generated_binary.write_bytes(b"verification output\n")
             return {
                 "type": "build_test",
                 "success": True,
-                "message": "fixture Java direct verification",
-                "verification_mode": "project_full",
+                "message": "fixture direct verification",
+                "verification_mode": resolved.verification_mode,
                 "build_source": "fixture",
                 "test_source": "fixture",
                 "sample_test_source": "",
@@ -703,7 +709,11 @@ def main() -> None:
         try:
             smell_bridge._snapshot_project = lambda *_args, **_kwargs: (
                 _ for _ in ()
-            ).throw(AssertionError("Java must not force a fresh snapshot"))
+            ).throw(
+                AssertionError(
+                    "direct sample verification must not force a fresh snapshot"
+                )
+            )
             smell_bridge._resolve = lambda _args: java_config
             smell_bridge._checkpoint_context = lambda *_args: (
                 None,
@@ -716,7 +726,7 @@ def main() -> None:
                 },
             )
             smell_bridge.run_smell_guards = lambda *_args, **_kwargs: []
-            smell_bridge.run_build_test_guard = _java_direct_guard
+            smell_bridge.run_build_test_guard = _direct_guard
             java_verify = smell_bridge.cmd_verify(
                 SimpleNamespace(
                     **{
@@ -725,6 +735,41 @@ def main() -> None:
                     }
                 )
             )
+            direct_sample_verifies = {}
+            direct_generated_remaining = {}
+            for language in ("java", "python", "c", "cpp"):
+                smells = (
+                    sorted(CHECKPOINT_SMELLS)
+                    if language == "java"
+                    else sorted(CHECKPOINT_SMELLS - {"refused_bequest"})
+                )
+                for smell in smells:
+                    direct_sample_config = replace(
+                        config,
+                        language=language,
+                        smell=smell,
+                        verification_mode="sample_optimized",
+                    )
+                    smell_bridge._resolve = (
+                        lambda _args, value=direct_sample_config: value
+                    )
+                    route = (language, smell)
+                    direct_sample_verifies[route] = smell_bridge.cmd_verify(
+                        SimpleNamespace(
+                            **{
+                                **vars(
+                                    _verify_args(
+                                        fixture
+                                        / f"artifacts-{language}-{smell}-sample"
+                                    )
+                                ),
+                                "snapshot": False,
+                            }
+                        )
+                    )
+                    direct_generated_remaining[route] = generated_binary.exists()
+                    if generated_binary.exists():
+                        generated_binary.unlink()
         finally:
             smell_bridge._snapshot_project = original_snapshot_project
             smell_bridge._resolve = original_resolve
@@ -732,7 +777,18 @@ def main() -> None:
             smell_bridge.run_smell_guards = original_run_smell_guards
             smell_bridge.run_build_test_guard = original_run_build_test_guard
         assert java_verify["status"] == "PASS", java_verify
-        assert java_roots == [root], java_roots
+        assert all(
+            value["status"] == "PASS"
+            for value in direct_sample_verifies.values()
+        ), direct_sample_verifies
+        assert direct_roots == [root] * (1 + len(direct_sample_verifies)), direct_roots
+        assert candidate_authored_binary.read_text(encoding="utf-8") == (
+            "candidate fixture\n"
+        )
+        assert not generated_binary.exists(), generated_binary
+        assert not any(direct_generated_remaining.values()), (
+            direct_generated_remaining
+        )
         java_lifecycle = java_verify["build_test_guard"]["verification_isolation"]
         assert java_lifecycle["contract_version"] == (
             "project-full-direct-output-cleanup/v1"
@@ -742,11 +798,23 @@ def main() -> None:
         ), java_lifecycle
         assert java_lifecycle["success"] is True, java_lifecycle
         assert java_lifecycle["cleanup_success"] is True, java_lifecycle
+        for route, verify in direct_sample_verifies.items():
+            lifecycle = verify["build_test_guard"]["verification_isolation"]
+            assert lifecycle["contract_version"] == (
+                "direct-verification-output-cleanup/v1"
+            ), (route, lifecycle)
+            assert lifecycle["mode"] == (
+                "runner_checkout_with_output_cleanup"
+            ), (route, lifecycle)
+            assert lifecycle["success"] is True, (route, lifecycle)
+            assert lifecycle["cleanup_success"] is True, (route, lifecycle)
+            assert verify["project_full_executed"] is False, (route, verify)
 
     print(
-        "fresh project_full worktree self-check passed: consecutive isolated "
-        "verification; legal untracked source replay; resolve/create/apply "
-        "fail closed; agent worktree unchanged"
+        "verification worktree self-check passed: consecutive project_full "
+        "isolation; 41 Java/Python/C/C++ direct language-smell routes clean "
+        "sample outputs; legal untracked source preservation; resolve/create/"
+        "apply fail closed"
     )
 
 

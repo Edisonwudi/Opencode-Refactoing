@@ -72,6 +72,15 @@ def check_dataset_snapshot_contract() -> None:
         in dockerfile
     )
     assert "COPY --from=dependency_source /opt/projects/ /opt/projects/" in dockerfile
+    assert (
+        "COPY docker/java-refactor-delivery/projects.java.docker.yaml "
+        "\\\n  /opt/opencode-runtime/projects.docker.yaml"
+        in dockerfile
+    )
+    assert (
+        "runtime/python/smell_core/defaults/projects.java.docker.yaml"
+        not in dockerfile
+    )
     assert "COPY .opencode/" not in dockerfile
     assert "COPY runtime/python/" not in dockerfile
     assert "COPY scripts/" not in dockerfile
@@ -105,6 +114,50 @@ def check_dataset_snapshot_contract() -> None:
     assert isinstance(refused_manifest["sha256"], str)
     assert re.fullmatch(r"[0-9a-f]{64}", refused_manifest["sha256"])
     assert manifest["schema_version"] == 2
+
+    closure_dockerfile = (
+        root
+        / "docker"
+        / "java-refactor-delivery"
+        / "Dockerfile.project-full-dependency-closure"
+    ).read_text(encoding="utf-8")
+    for required_dependency in (
+        "org.xerial:sqlite-jdbc:3.53.1.0",
+        "org.apache.sis.storage:sis-netcdf:1.6",
+        "edu.ucar:netcdf4:4.5.5",
+        "edu.ucar:grib:4.5.5",
+        "artifacts.unidata.ucar.edu/repository/unidata-all",
+        "/opt/projects/guava",
+        "clean package",
+        "arc-jitpack-version.init.gradle",
+        "publishMavenPublicationToMavenLocal",
+        "-PnoLocalArc",
+        "clean assemble -x test",
+        "maven-metadata-central.xml",
+    ):
+        assert required_dependency in closure_dockerfile, required_dependency
+
+    source_fix_dockerfile = (
+        root
+        / "docker"
+        / "java-refactor-delivery"
+        / "Dockerfile.project-full-source-fixes"
+    ).read_text(encoding="utf-8")
+    patch_dir = (
+        root / "docker" / "java-refactor-delivery" / "project-full-patches"
+    )
+    expected_patches = {
+        "canal-fastsql-schema-fixtures.patch",
+        "commons-io-url-fixture.patch",
+        "commons-text-url-fixture.patch",
+    }
+    assert {path.name for path in patch_dir.glob("*.patch")} == expected_patches
+    for patch_name in expected_patches:
+        assert patch_name in source_fix_dockerfile
+        patch_text = (patch_dir / patch_name).read_text(encoding="utf-8")
+        assert "@Ignore" not in patch_text
+        assert "@Disabled" not in patch_text
+
     acceptance = manifest["acceptance"]
     assert acceptance["sample_count"] == 751
     assert acceptance["project_count"] == 13

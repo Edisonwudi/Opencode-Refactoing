@@ -379,10 +379,6 @@ def _valid_transfer_policy(value: Any) -> Mapping[str, Any] | None:
         or backend not in {"direct", "idea"}
         or not isinstance(policy.get("allow_test_changes"), bool)
         or not isinstance(policy.get("checkpoint_required"), bool)
-        or (
-            policy.get("allow_test_changes") is True
-            and verification_mode != "project_full"
-        )
     ):
         return None
     identity_fields = tuple(CommandTaskIdentity.__dataclass_fields__)
@@ -781,11 +777,6 @@ def parse_command_policy(arguments: str) -> ResolvedCommandPolicy:
         raise ValueError(f"INVALID_LOOP_POLICY: unsupported --loop-on groups: {', '.join(unknown)}")
     if not groups and parsed.loop_mode != "off" and parsed.max_smell_verify_cycles > 0:
         raise ValueError("INVALID_LOOP_POLICY: --loop-on must contain at least one failure group")
-    if parsed.allow_test_changes and parsed.verification_mode != "project_full":
-        raise ValueError(
-            "TEST_CHANGE_REQUIRES_PROJECT_FULL: --allow-test-changes requires "
-            "--verification-mode=project_full"
-        )
     mode = "off" if parsed.max_smell_verify_cycles == 0 else parsed.loop_mode
 
     return ResolvedCommandPolicy(

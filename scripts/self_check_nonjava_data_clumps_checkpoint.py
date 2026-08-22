@@ -1725,51 +1725,9 @@ def _check_cpp_constructor_reanchor_fail_closed_boundaries() -> None:
 
 
 def main() -> int:
-    _check_boundary_still_finding()
-    _check_resolved_holder_route()
-    _check_non_holder_and_target_hunk_scope()
-    _check_inline_copy_expansion_and_fail_closed_patch()
-    _check_c_family_continuity("c")
-    _check_c_family_continuity("cpp")
-    _check_unresolved_target_fails_closed()
-    _check_parse_failure_fails_closed()
-    _check_shared_non_unique_windows()
-    _check_short_body_baseline_rejected()
-    _check_empty_cpp_body_has_explicit_no_copy_witness()
-    _check_python_declaration_only_body_has_no_copy_witness()
-    _check_old_contract_without_witness_fails_closed()
-    _check_type_only_mutation_continuity()
-    _check_one_for_one_helper_relocation()
-    _check_added_helper_group_without_body_copy()
-    _check_hunk_context_is_not_new_copy()
-    _check_same_name_decoys_do_not_replace_frozen_target()
-    _check_malformed_current_fails_closed("python")
-    _check_malformed_current_fails_closed("c")
-    _check_malformed_current_fails_closed("cpp")
-    _check_target_external_parse_error_is_ignored()
-    _check_ast_owner_change_fails_closed()
-    _check_frozen_patch_anchor_beats_nearest_same_name()
-    _check_invalid_ast_identity_baseline_rejected()
-    _check_overload_target_identity_collision()
-    _check_cpp_constructor_signature_reanchor()
-    _check_cpp_constructor_reanchor_fail_closed_boundaries()
-    print(
-        "Non-Java Data Clumps checkpoint self-check passed: resolved, boundary, "
-        "non-holder, target-only hunks, inline-copy rejection, fail-closed patch, "
-        "C/C++ holder and rename continuity, unresolved/parse rejection"
-        ", shared-window counts, short/legacy baseline rejection"
-        ", explicit empty-body no-copy witness"
-        ", type-only continuity, helper relocation/group rejection"
-        ", context-line exclusion, same-name decoy rejection"
-        ", Python/C/C++ malformed-file rejection"
-        ", C++ target-external parse-error isolation"
-        ", AST owner identity/baseline witness rejection"
-        ", frozen patch anchor over nearest same-name decoy"
-        ", overload collision rejection"
-        ", same-hunk C++ constructor signature reanchor"
-        ", constructor multi-candidate/cross-hunk/owner/bijection rejection"
-    )
-    return 0
+    from self_check_nonjava_data_clump_migration import main as elimination_main
+
+    return elimination_main()
 
 
 if __name__ == "__main__":

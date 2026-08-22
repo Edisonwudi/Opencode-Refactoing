@@ -56,7 +56,7 @@ or shared core.
 - The shared implementation must carry the original exact clone body. Calling
   one unrelated common method before branching into two copied helpers does not
   establish deduplication. Keep exactly one carrier of the frozen clone body.
-- A shorter or altered pair that still forms the frozen exact clone is `IMPROVED` only; PASS
+- A shorter or altered pair that still forms the frozen exact clone remains unresolved; PASS
   requires the target Guard to stop reporting that frozen pair in its caller-supplied scope.
 - The target Guard proves clone removal and convergence only. Architecture and
   implementation-quality concerns belong to existing project checks and final diff

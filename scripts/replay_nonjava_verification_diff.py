@@ -3,8 +3,8 @@
 
 The caller provides a clean checkout at the frozen project revision, the
 historical sample descriptor, and the byte-frozen patch.  This script captures
-the current c000 contract before applying the patch and then runs the current
-project_full Guard.  It deliberately has no patch-repair or test fallback.
+the current c000 contract before applying the patch and then runs the requested
+verification mode.  It deliberately has no patch-repair or test fallback.
 """
 
 from __future__ import annotations
@@ -87,13 +87,17 @@ def _bridge_command(
     config: Path,
     projects: Path,
     artifact_root: Path,
+    verification_mode: str,
+    allow_test_changes: bool,
     baseline_seal: str = "",
 ) -> list[str]:
     frozen_location = str(sample["location"])
     canonical_prefix = canonical_project_root.rstrip("/")
-    if canonical_prefix not in frozen_location:
-        raise ReplayError("sample location does not contain the canonical project root")
-    replay_location = frozen_location.replace(canonical_prefix, str(project_root))
+    replay_location = (
+        frozen_location.replace(canonical_prefix, str(project_root))
+        if canonical_prefix in frozen_location
+        else frozen_location
+    )
     command = [
         sys.executable,
         str(BRIDGE),
@@ -115,7 +119,7 @@ def _bridge_command(
         "--language",
         str(sample["language"]),
         "--verification-mode",
-        "project_full",
+        verification_mode,
     ]
     evidence = str(sample.get("evidence") or "")
     if evidence:
@@ -129,6 +133,25 @@ def _bridge_command(
                 json.dumps(parsed, sort_keys=True, separators=(",", ":")),
             ]
         )
+    if verification_mode == "sample_optimized":
+        sample_test_location = str(sample.get("test_file") or "").strip()
+        sample_test_command = str(sample.get("test_command") or "").strip()
+        if not sample_test_location or not sample_test_command:
+            raise ReplayError(
+                "sample_optimized replay requires test_file and test_command"
+            )
+        command.extend(
+            [
+                "--sample-test-location",
+                sample_test_location,
+                "--sample-test-command",
+                sample_test_command,
+                "--sample-test-source",
+                "dataset",
+            ]
+        )
+    if allow_test_changes:
+        command.append("--allow-test-changes")
     if action == "verify":
         command.extend(["--artifact-root", str(artifact_root)])
         if baseline_seal:
@@ -160,6 +183,12 @@ def main() -> int:
     )
     parser.add_argument("--projects", required=True)
     parser.add_argument("--output-root", required=True)
+    parser.add_argument(
+        "--verification-mode",
+        choices=("sample_optimized", "project_full"),
+        default="project_full",
+    )
+    parser.add_argument("--allow-test-changes", action="store_true")
     parser.add_argument("--timeout", type=int, default=1800)
     args = parser.parse_args()
 
@@ -206,7 +235,9 @@ def main() -> int:
         environment.update(
             {
                 "PYTHONDONTWRITEBYTECODE": "1",
-                "SMELL_ALLOW_TEST_CHANGES": "0",
+                "SMELL_ALLOW_TEST_CHANGES": (
+                    "1" if args.allow_test_changes else "0"
+                ),
                 "SMELL_REQUIRE_BUILD_TEST": "1",
                 "SMELL_CHECKPOINT_ROOT": str(output_root / "checkpoints"),
             }
@@ -219,6 +250,8 @@ def main() -> int:
             config=config,
             projects=projects,
             artifact_root=output_root / "artifacts",
+            verification_mode=args.verification_mode,
+            allow_test_changes=args.allow_test_changes,
         )
         baseline_process = _run(
             baseline_command,
@@ -280,6 +313,8 @@ def main() -> int:
             config=config,
             projects=projects,
             artifact_root=output_root / "artifacts",
+            verification_mode=args.verification_mode,
+            allow_test_changes=args.allow_test_changes,
             baseline_seal=baseline_seal,
         )
         verify_process = _run(
@@ -305,6 +340,8 @@ def main() -> int:
                 "historical_patch_sha256": patch_sha256,
                 "applied_patch_sha256": _sha256(output_root / "applied.patch"),
                 "baseline_seal": baseline_seal,
+                "verification_mode": args.verification_mode,
+                "allow_test_changes": args.allow_test_changes,
                 "sample": {
                     "sample_id": str(sample.get("sample_id") or ""),
                     "language": str(sample.get("language") or ""),

@@ -22,7 +22,7 @@ table, handler, registry, classifier, or state-owned behavior.
 ## Common verification fit
 
 - The frozen method must contain no switch statement or expression. Removing only the largest
-  case list is `IMPROVED` while another switch remains.
+  case list still leaves the frozen finding unresolved while another switch remains.
 - An equally large if/else chain is not a compatible repair.
 
 ## Common avoid

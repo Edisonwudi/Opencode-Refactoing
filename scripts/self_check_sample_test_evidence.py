@@ -22,6 +22,7 @@ from smell_core.guards import (  # noqa: E402
     _force_fresh_gradle_test_execution,
     _project_test_execution_evidence,
     _run_command_config,
+    _sample_test_cwd,
     _sample_test_execution_evidence,
     run_build_test_guard,
 )
@@ -121,6 +122,7 @@ def _check_project_evidence_cases(root: Path, cases: tuple[tuple, ...]) -> None:
             SimpleNamespace(project_root=case_root, language=language),
             started_ns,
             _command_result(command, output),
+            reports_reset=bool(report),
         )
         _assert_evidence_fields(case_name, evidence, expected)
 
@@ -129,8 +131,23 @@ def _check_delivery_dataset_contracts() -> None:
     """Keep every Java row on one explicit, fallback-free verification path."""
     checked = 0
     rows_seen = 0
+    paired_sample_tests = 0
     modes: Counter[str] = Counter()
     protected_rows: dict[tuple[str, str], tuple[str, str]] = {}
+    non_executable_declarations = {
+        "DirectLogFetcherTest",
+        "FileMixedMetaManagerTest",
+        "FormUtilsTest",
+        "InputStreamTemplateResourceTest",
+        "LocalBinlogEventParserTest",
+        "MemoryTableMetaTest",
+        "MindustryCoverageBoostHarness",
+        "MindustryDrawfLaserConstructCoverageBoostHarness",
+        "MindustryTantrosCoverageBoostHarness",
+        "MixedMetaManagerTest",
+        "MysqlEventParserTest",
+        "SpyPDFDocumentFactory",
+    }
     schema_root = ROOT / "dataset" / "java" / "delivery_schema"
     for path in sorted(schema_root.glob("*.csv")):
         with path.open(newline="", encoding="utf-8-sig") as handle:
@@ -150,21 +167,52 @@ def _check_delivery_dataset_contracts() -> None:
                 assert mode in {"sample_optimized", "project_full"}, (
                     f"{path.name}:{row.get('sample_id')} lacks an explicit final mode"
                 )
-                assert command, (
-                    f"{path.name}:{row.get('sample_id')} lacks the mandatory sample test command"
+                assert bool(test_file) == bool(command), (
+                    f"{path.name}:{row.get('sample_id')} has an incomplete sample test pair"
                 )
+                paired_sample_tests += bool(test_file)
                 if mode != "sample_optimized":
                     continue
+                if str(row.get("project_name") or "").strip() == "h2database":
+                    assert "cd h2" not in command and "h2/pom.xml" not in command, (
+                        f"{path.name}:{row.get('sample_id')} re-enters the resolved "
+                        "H2 build root"
+                    )
                 assert test_file and command, (
                     f"{path.name}:{row.get('sample_id')} has an incomplete sample oracle"
                 )
-                if path.name not in {"feature_envy.csv", "data_clumps.csv"}:
-                    continue
                 declared_classes = [
                     Path(part.strip()).stem
                     for part in test_file.split(";")
                     if part.strip()
                 ]
+                invalid = sorted(
+                    non_executable_declarations.intersection(declared_classes)
+                )
+                assert not invalid, (
+                    f"{path.name}:{row.get('sample_id')} declares non-executable "
+                    f"test artifact(s): {', '.join(invalid)}"
+                )
+                if "JcsegTest" in declared_classes:
+                    assert (
+                        path.name == "feature_envy.csv"
+                        and str(row.get("sample_id") or "").strip() == "21"
+                        and "java -cp" in command
+                        and "org.lionsoul.jcseg.test.JcsegTest" in command
+                    ), (
+                        f"{path.name}:{row.get('sample_id')} treats the jcseg main "
+                        "program as a Maven/JUnit test"
+                    )
+                assert (
+                    "--tests tantros_batch."
+                    "MindustryTantrosPlanetGeneratorCoverageBoost_ESTest"
+                    not in command
+                ), (
+                    f"{path.name}:{row.get('sample_id')} uses a package name for "
+                    "a default-package Mindustry test"
+                )
+                if path.name not in {"feature_envy.csv", "data_clumps.csv"}:
+                    continue
                 missing = [name for name in declared_classes if name not in command]
                 assert not missing, (
                     f"{path.name}:{row.get('sample_id')} command does not execute declared "
@@ -178,6 +226,7 @@ def _check_delivery_dataset_contracts() -> None:
                 }:
                     protected_rows[key] = (test_file, command)
     assert rows_seen == 751, rows_seen
+    assert paired_sample_tests == 714, paired_sample_tests
     assert checked == 120, checked
     assert modes == Counter({"sample_optimized": 711, "project_full": 40}), modes
     envy_test_file, envy_command = protected_rows[("feature_envy.csv", "6")]
@@ -194,7 +243,7 @@ def _check_delivery_dataset_contracts() -> None:
     assert "org.h2.test.unit.TestGeometryScope_ESTest" in clumps_command
     assert "org.h2.test.unit.TestGeometryUtils" in clumps_command
     print(
-        "  ok   751 rows have explicit modes and sample commands; "
+        "  ok   751 rows have explicit modes; 714 declare paired sample tests; "
         "120 envy/clumps commands match test_file"
     )
     print("  ok   feature_envy#6 and data_clumps#10 retain both behavior tests")
@@ -340,7 +389,7 @@ fi
             "DeclaredBehaviorTest"
         ]
         verification_contract = capture_verification_contract(two_stage_config)
-        assert verification_contract["contract_version"] == 5, verification_contract
+        assert verification_contract["contract_version"] == 6, verification_contract
         assert verification_contract["verification_command_source"] == (
             "project_manifest"
         )
@@ -365,9 +414,7 @@ fi
             alternate_dataset_config
         )
         assert alternate_contract["test"]["cwd"] == str(root.resolve())
-        assert alternate_contract["sample_test"]["cwd"] == str(
-            alternate_dataset_root.resolve()
-        )
+        assert alternate_contract["sample_test"]["cwd"] == str(root.resolve())
         optimized_contract = capture_verification_contract(
             SimpleNamespace(
                 **{
@@ -378,9 +425,7 @@ fi
                 }
             )
         )
-        assert optimized_contract["test"]["cwd"] == str(
-            alternate_dataset_root.resolve()
-        )
+        assert optimized_contract["test"]["cwd"] == str(root.resolve())
         command_sample_contract = capture_verification_contract(
             SimpleNamespace(
                 **{
@@ -391,6 +436,22 @@ fi
         )
         assert command_sample_contract["sample_test"]["cwd"] == str(
             root.resolve()
+        )
+        nested_build_root = root / "nested-build-root"
+        nested_build_root.mkdir()
+        nested_config = SimpleNamespace(
+            **{
+                **vars(alternate_dataset_config),
+                "cwd": nested_build_root,
+            }
+        )
+        nested_contract = capture_verification_contract(nested_config)
+        assert nested_contract["sample_test"]["source"] == "dataset"
+        assert nested_contract["sample_test"]["cwd"] == str(
+            nested_build_root.resolve()
+        )
+        assert _sample_test_cwd(nested_config).resolve() == (
+            nested_build_root.resolve()
         )
         (root / "target/surefire-reports/TEST-example.DeclaredBehaviorTest.xml").unlink()
         print("  ok   project_full freezes and executes project plus sample tests")
@@ -479,8 +540,69 @@ public final class LegacyMainBehaviorTest {
         ).hexdigest(), attestation
         legacy_contract = capture_verification_contract(legacy_config)
         assert legacy_contract["sample_test"]["evidence_adapter"]["selected"] is True
-        assert legacy_contract["contract_version"] == 5, legacy_contract
+        assert legacy_contract["contract_version"] == 6, legacy_contract
         print("  ok   direct Java main keeps its JVM boundary and emits an attestation")
+
+        optimized_main_config = SimpleNamespace(
+            **{
+                **vars(legacy_config),
+                "test": CommandConfig(command=legacy_command),
+                "test_source": "dataset",
+                "verification_mode": "sample_optimized",
+            }
+        )
+        optimized_main_guard = run_build_test_guard(optimized_main_config)
+        assert optimized_main_guard["success"] is True, optimized_main_guard
+        optimized_main_result = optimized_main_guard["details"]["test"]
+        assert optimized_main_result["evidence_adapter"]["selected"] is True
+        assert optimized_main_result["execution_evidence"]["executions"] == 1
+        print("  ok   sample_optimized applies the direct Java evidence adapter")
+
+        rounded_source = root / "src/test/java/example/RoundedMtimeBehaviorTest.java"
+        rounded_source.write_text(
+            "package example; public final class RoundedMtimeBehaviorTest {}\n",
+            encoding="utf-8",
+        )
+        rounded_script = root / "rounded-mtime-test.sh"
+        rounded_script.write_text(
+            """#!/bin/sh
+set -eu
+report=target/surefire-reports/TEST-example.RoundedMtimeBehaviorTest.xml
+mkdir -p "$(dirname "$report")"
+printf '%s\n' '<testsuite name="example.RoundedMtimeBehaviorTest" tests="1" failures="0" errors="0" skipped="0"></testsuite>' > "$report"
+touch -t 200001010000 "$report"
+""",
+            encoding="utf-8",
+        )
+        rounded_script.chmod(0o755)
+        stale_report = (
+            root
+            / "target/surefire-reports/TEST-example.RoundedMtimeBehaviorTest.xml"
+        )
+        stale_report.parent.mkdir(parents=True, exist_ok=True)
+        stale_report.write_text(
+            '<testsuite name="example.RoundedMtimeBehaviorTest" tests="99" '
+            'failures="0" errors="0" skipped="0"></testsuite>\n',
+            encoding="utf-8",
+        )
+        rounded_config = SimpleNamespace(
+            **{
+                **vars(legacy_config),
+                "test": CommandConfig(command="./rounded-mtime-test.sh"),
+                "sample_test": CommandConfig(command="./rounded-mtime-test.sh"),
+                "test_source": "dataset",
+                "verification_mode": "sample_optimized",
+                "sample_test_location": (
+                    "src/test/java/example/RoundedMtimeBehaviorTest.java"
+                ),
+                "sample_test_command": "./rounded-mtime-test.sh",
+            }
+        )
+        rounded_guard = run_build_test_guard(rounded_config)
+        assert rounded_guard["success"] is True, rounded_guard
+        rounded_execution = rounded_guard["details"]["test"]["execution_evidence"]
+        assert rounded_execution["tests"] == 1, rounded_execution
+        print("  ok   reset reports remain fresh across coarse filesystem mtimes")
 
         system_exit_source = (
             root / "src/test/java/example/SystemExitMainBehaviorTest.java"
@@ -772,6 +894,19 @@ public final class Result {
         _write_report(root, "SkippedBehaviorTest", 1, skipped=1)
         nested_started_ns = time.time_ns()
         _write_report(root, "NestedBehaviorTest$Case", 3)
+        structural_started_ns = time.time_ns()
+        structural_report = (
+            root
+            / "target/surefire-reports"
+            / "TEST-example.StructuralBehaviorTest.xml"
+        )
+        structural_report.write_text(
+            '<testsuite name="example.StructuralBehaviorTest" tests="0" '
+            'failures="0" errors="0" skipped="0">'
+            '<testcase classname="example.StructuralBehaviorTest$Nested" '
+            'name="runs"/></testsuite>\n',
+            encoding="utf-8",
+        )
         empty_started_ns = time.time_ns()
 
         _check_sample_evidence_cases(
@@ -821,6 +956,12 @@ public final class Result {
                         "tests": 3,
                         "classes": lambda classes: classes[0]["evidence_mode"] == "xml",
                     },
+                ),
+                (
+                    "structural testcases override a zero aggregate attribute",
+                    structural_started_ns,
+                    ("StructuralBehaviorTest",),
+                    {"success": True, "tests": 1},
                 ),
                 (
                     "JUnit console output without a fresh XML report fails closed", empty_started_ns,
@@ -884,7 +1025,19 @@ public final class Result {
         )
         assert masked_failure["success"] is False, masked_failure
         assert not masked_failure_marker.exists(), masked_failure
-        print("  ok   project scripts stop at the first failed command")
+        masked_command_marker = root / "masked-command-failure"
+        masked_command_failure = _run_command_config(
+            CommandConfig(
+                command=f"false; printf reached > {masked_command_marker}"
+            ),
+            cwd=root,
+            env={},
+            label="test",
+            project_root=root,
+        )
+        assert masked_command_failure["success"] is False, masked_command_failure
+        assert not masked_command_marker.exists(), masked_command_failure
+        print("  ok   project scripts and commands stop at the first failed step")
 
         _check_project_evidence_cases(
             root,

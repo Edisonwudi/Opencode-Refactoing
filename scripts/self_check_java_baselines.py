@@ -311,6 +311,7 @@ def resolve(
         verification_mode=verification_mode,
         sample_test_location=sample.test_file,
         sample_test_command=sample.test_command,
+        sample_test_source="dataset" if sample.test_command else "",
     )
     if "JAVA_HOME" not in sample.test_command:
         java_home = str(resolved.env.get("JAVA_HOME") or "").strip()

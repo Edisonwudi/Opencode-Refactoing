@@ -22,7 +22,7 @@ Read exactly one language route. The Java IDEA backend adds one mechanics refere
 2. Record guards, mutations, exits, exceptions, and cleanup in their original order.
 3. Prefer valid early exits when they preserve lifecycle; otherwise extract one cohesive branch or introduce focused dispatch.
 4. Remove the original nested implementation rather than copying it into a helper and leaving both paths.
-5. Call `smell_verify`; on `IMPROVED`, use the returned remaining depth/complexity hotspot as the next bounded step.
+5. Call `smell_verify`; if it reports that the frozen finding remains, use the returned remaining depth/complexity hotspot as the next bounded step.
 
 ## Verification contract
 

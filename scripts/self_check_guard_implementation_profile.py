@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,6 +18,10 @@ from smell_core.checkpoint_adapters import (  # noqa: E402
     _java_guard_implementation_profile,
     _smell_core_imports,
     _smell_core_module_path,
+    detector_profile_for,
+)
+from smell_core.exact_body_peers import (  # noqa: E402
+    BASELINE_EXACT_BODY_PEER_CONTRACT,
 )
 from smell_core.loop_policy import CHECKPOINT_SMELLS  # noqa: E402
 
@@ -90,6 +95,94 @@ def main() -> int:
         "java/target_semantic_guards.py",
     }.issubset(feature_envy)
 
+    retired_profile_fields = {
+        "code_clone_type1": {
+            "ast_declaration_identity",
+            "catalog_identity_schema",
+            "consolidation_contract",
+            "declaration_identity_contract",
+            "related_occurrence_closure",
+            "removed_declaration_witness",
+            "retained_endpoint_reanchor_contract",
+            "target_deletion_contract",
+        },
+        "data_clumps": {
+            "active_parse_byte_limit",
+            "active_parse_file_limit",
+            "exclude_parameter_object_owner_constructor",
+            "relation_query",
+            "track_baseline_body_dispersion",
+            "track_baseline_parameter_positions",
+            "track_baseline_parameter_types",
+        },
+        "feature_envy": {"catalog_identity_schema"},
+        "mysterious_name": {
+            "container_continuity_contract",
+            "container_identity_contract",
+            "local_successor",
+            "new_name_policy",
+            "non_target_container_closure",
+            "parameter_successor",
+            "reference_closure",
+            "same_hunk_witness_contract",
+            "successor_contract",
+        },
+    }
+    for smell, retired in retired_profile_fields.items():
+        profile = detector_profile_for(SimpleNamespace(
+            language="java",
+            smell=smell,
+        ))
+        assert retired.isdisjoint(profile), (smell, retired & set(profile), profile)
+        assert profile.get("source_parseability_contract"), (smell, profile)
+    clone_profile = detector_profile_for(SimpleNamespace(
+        language="java",
+        smell="code_clone_type1",
+    ))
+    assert "controller-changed-methods" in clone_profile["relocation_check"], clone_profile
+    clump_profile = detector_profile_for(SimpleNamespace(
+        language="java",
+        smell="data_clumps",
+    ))
+    assert "controller-explicit-source-scope" in clump_profile["relocation_check"], clump_profile
+
+    for smell in (
+        "long_method",
+        "nested_complexity",
+        "long_parameter_list",
+        "switch_statements",
+    ):
+        profile = detector_profile_for(SimpleNamespace(
+            language="python",
+            smell=smell,
+        ))
+        assert profile["version"].endswith(f"/{smell}/v5"), profile
+        assert profile["baseline_peer_contract"] == (
+            BASELINE_EXACT_BODY_PEER_CONTRACT
+        ), profile
+    for smell, version in (
+        ("feature_envy", 8),
+        ("mysterious_name", 9),
+    ):
+        profile = detector_profile_for(SimpleNamespace(
+            language="python",
+            smell=smell,
+        ))
+        assert profile["version"].endswith(f"/{smell}/v{version}"), profile
+        assert profile["baseline_peer_contract"] == (
+            BASELINE_EXACT_BODY_PEER_CONTRACT
+        ), profile
+    clone_nonjava = detector_profile_for(SimpleNamespace(
+        language="python",
+        smell="code_clone_type1",
+    ))
+    assert clone_nonjava["version"].endswith("/code_clone_type1/v8"), (
+        clone_nonjava
+    )
+    assert "peer-quota" in clone_nonjava["baseline_peer_contract"], (
+        clone_nonjava
+    )
+
     try:
         _java_guard_dependency_closure("unknown_smell")
     except ValueError:
@@ -97,7 +190,11 @@ def main() -> int:
     else:
         raise AssertionError("unknown Java Guard route did not fail closed")
 
-    print(f"guard implementation profile self-check PASS smells={len(CHECKPOINT_SMELLS)}")
+    print(
+        "guard implementation profile self-check PASS "
+        f"smells={len(CHECKPOINT_SMELLS)} retired_fields=absent "
+        "nonjava_exact_peer_profiles=7"
+    )
     return 0
 
 

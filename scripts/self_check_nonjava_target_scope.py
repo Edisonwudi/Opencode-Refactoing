@@ -130,7 +130,7 @@ def _check_language(language: str) -> None:
 
         config = _config(project, language, ["first", "second", "third"])
         with patch(
-            "smell_core.data_clumps.iter_function_signatures",
+            "smell_core.analysis.iter_function_signatures",
             side_effect=AssertionError("runtime Guard attempted project-wide discovery"),
         ):
             baseline = capture_baseline_finding_snapshot(config)
@@ -170,7 +170,7 @@ def _check_language(language: str) -> None:
             encoding="utf-8",
         )
         with patch(
-            "smell_core.data_clumps.iter_function_signatures",
+            "smell_core.analysis.iter_function_signatures",
             side_effect=AssertionError("runtime Guard attempted project-wide discovery"),
         ):
             current = capture_metric_snapshot(config, "group=forged")
@@ -231,20 +231,25 @@ def _check_other_local_guards(language: str) -> None:
         assert snapshot["finding_present"] is True, snapshot
         assert snapshot["guard_scope"]["files"] == [f"target{extension}"], snapshot
         assert snapshot["detector_profile"]["version"] == (
-            f"nonjava-target-guard/{language}/mysterious_name/v6"
+            f"nonjava-target-guard/{language}/mysterious_name/v9"
         ), snapshot
-        assert snapshot["detector_profile"]["source_parseability_contract"] == (
-            "selected-container-complete-boundary-with-frozen-file-recovery-v3"
+        assert snapshot["detector_profile"]["elimination_contract"] == (
+            "old-symbol-declaration-absent-v1"
         ), snapshot
-        assert snapshot["detector_profile"]["same_hunk_witness_contract"] == (
-            "target-old-new-lines-identifiers-same-unique-hunk-v1"
+        assert snapshot["detector_profile"]["relocation_check"] == (
+            "new-exact-container-body-excluding-baseline-peers-v2"
         ), snapshot
-        assert snapshot["detector_profile"]["container_identity_contract"] == (
-            "complete-parser-declaration-boundaries-conditional-anchor-and-sha256-v2"
+        assert snapshot["detector_profile"]["baseline_peer_contract"] == (
+            "stable-identity-then-explicit-ambiguous-lineage-v2"
         ), snapshot
-        assert snapshot["detector_profile"]["container_continuity_contract"] == (
-            "complete-container-cohort-old-current-target-patch-bijection-v1"
-        ), snapshot
+        for retired_contract in (
+            "source_parseability_contract",
+            "same_hunk_witness_contract",
+            "container_identity_contract",
+            "container_continuity_contract",
+            "successor_contract",
+        ):
+            assert retired_contract not in snapshot["detector_profile"], snapshot
 
         dead = resolve_run_config(
             refactor_config=load_refactor_config(None),
@@ -313,21 +318,14 @@ def _check_other_local_guards(language: str) -> None:
             cli_language=language,
             target_context={"symbol_kind": "local", "symbol_name": "m"},
         )
-        if language == "python":
-            repeated_snapshot = capture_baseline_finding_snapshot(repeated)
-            assert repeated_snapshot["finding_present"] is True, repeated_snapshot
-            assert repeated_snapshot["finding_identity"]["symbol_slots"] == [0], (
-                repeated_snapshot
-            )
+        try:
+            capture_baseline_finding_snapshot(repeated)
+        except ValueError as exc:
+            assert "MN_TARGET_DECLARATION_NOT_UNIQUE" in str(exc), exc
         else:
-            try:
-                capture_baseline_finding_snapshot(repeated)
-            except ValueError as exc:
-                assert "TARGET_AMBIGUOUS" in str(exc), exc
-            else:
-                raise AssertionError(
-                    "same kind/name at multiple declaration lines was aggregated"
-                )
+            raise AssertionError(
+                "same kind/name at multiple declaration lines was aggregated"
+            )
 
 
 def main() -> int:

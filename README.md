@@ -119,7 +119,7 @@ runs/<run-name>/samples/<sample>/
 
 最先看 `results.csv` 的 `status`、`resolution`、`accepted`、
 `termination_reason` 和 `duration_seconds`。正式接受必须是 `PASS / resolved`，且
-`accepted=true`；`IMPROVED` 只表示指标改善，仍不接受。完整判定方法见
+`accepted=true`；指标变化但冻结 finding 仍存在时仍是 Guard failure。完整判定方法见
 [`docs/verification-contract.md`](docs/verification-contract.md)。
 
 ## 常用运行方式
@@ -178,16 +178,18 @@ docker run --rm \
 
 | 结果 | 含义 | 接受 |
 |---|---|---:|
-| `PASS / resolved` | 冻结目标消失，production diff、Guard、build/test 全部通过 | 是 |
-| `IMPROVED / improved` | 指标下降但目标仍存在 | 否 |
+| `PASS / resolved` | Guard 明确确认冻结 finding 消失，且 production diff、build/test 与正式 receipt 全部通过 | 是 |
+| `IMPROVED / improved` | Guard 仍为 `remains`，但真实 production diff 使冻结指标严格改善，且 build/test 通过；继续修复 | 否 |
+| `SMELL_GUARD_FAILED` | Guard 明确确认冻结 finding 仍存在（Guard outcome=`remains`） | 否 |
+| 具体 detector/profile/contract 状态 | Guard 无法可靠判定（Guard outcome=`unresolved`） | 否 |
 | `EDIT_REQUIRED` | 没有有效生产源码改动 | 否 |
 | `BUILD_FAILED` / `TEST_FAILED` | 正式构建或测试失败 | 否 |
 | `FLAKY_TEST_INCONCLUSIVE` | 同候选测试结果不稳定 | 否 |
 | `FINAL_VERIFY_INFRA_FAILED` | 最终验证基础设施失败 | 否 |
 
 不要只根据一个 `status` 字段判断 PASS。`results.csv`、`result.json`、
-`verify.json` 与 `runner-final-receipt.json` 必须唯一且语义一致；最终 receipt 使用
-`canonical_status`、`canonical_accepted` 记录权威结果。
+`verify.json` 与 `runner-final-receipt.json` 必须唯一且语义一致；正式 receipt v2
+还会逐项绑定 Guard 三态、生产修改门和 build/test 结果。
 
 ## 更新与镜像边界
 
@@ -209,7 +211,7 @@ Java 环境镜像的唯一构建入口是
 | 文档 | 适合查什么 |
 |---|---|
 | [`docs/advanced-usage.md`](docs/advanced-usage.md) | provider、runner 模式、原生对照、手动 command、参数与外部控制器 |
-| [`docs/verification-contract.md`](docs/verification-contract.md) | c000、Target Guard、PASS/IMPROVED、loop、最终 receipt 与测试合同 |
+| [`docs/verification-contract.md`](docs/verification-contract.md) | c000、Target Guard、PASS、loop、最终 receipt 与测试合同 |
 | [`docs/language-and-dataset-contracts.md`](docs/language-and-dataset-contracts.md) | 四种语言范围、dataset 路径、非 Java selector、项目原生测试入口 |
 | [`docs/legacy-java-image-maven-repair.md`](docs/legacy-java-image-maven-repair.md) | 旧 Java 镜像 Maven 仓库 ID 不匹配的原因与修复流程 |
 | [`delivery/README.md`](delivery/README.md) | 镜像 tag/hash、载入、离线依赖和发布验收 |

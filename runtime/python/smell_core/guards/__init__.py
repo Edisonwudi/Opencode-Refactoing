@@ -96,21 +96,19 @@ GRADLE_TEST_TASK_RE = re.compile(
     r"(?P<task>(?:(?::[A-Za-z0-9_.-]+)+:test|:test|test))"
     r"(?=\s|$)"
 )
+JAVA_NATIVE_TEST_REPORT_DIRS = {
+    "failsafe-reports",
+    "surefire-reports",
+    "test-reports",
+    "test-results",
+}
 
 
-def validate_java_strict_verification_contract(
+def _validate_java_smell_guard_contract(
     config: ResolvedRunConfig,
 ) -> List[Dict[str, str]]:
-    """Return Java-only configuration violations for strict verification.
-
-    This validation intentionally lives below the bridge so direct Python
-    callers cannot obtain a Java PASS by omitting a smell guard, disabling a
-    build phase, or relying on ``_run_command_config``'s generic skipped result.
-    Non-Java configurations retain their existing behavior.
-    """
     if str(getattr(config, "language", "")).strip().lower() != "java":
         return []
-
     violations: List[Dict[str, str]] = []
     smell = str(getattr(config, "smell", "")).strip()
     profile = getattr(config, "profile", None)
@@ -129,6 +127,23 @@ def validate_java_strict_verification_contract(
                     f"Java guard type '{guard_type}' must equal configured smell '{smell}'."
                 ),
             })
+    return violations
+
+
+def validate_java_strict_verification_contract(
+    config: ResolvedRunConfig,
+) -> List[Dict[str, str]]:
+    """Return Java-only configuration violations for formal verification.
+
+    This validation intentionally lives below the bridge so direct Python
+    callers cannot obtain a Java PASS by omitting a smell guard, disabling a
+    build phase, or relying on ``_run_command_config``'s generic skipped result.
+    Non-Java configurations retain their existing behavior.
+    """
+    if str(getattr(config, "language", "")).strip().lower() != "java":
+        return []
+
+    violations = _validate_java_smell_guard_contract(config)
 
     defaults = getattr(config, "defaults", None)
     if getattr(defaults, "run_build", None) is not True:
@@ -175,29 +190,39 @@ def _java_verification_contract_failure(
     config: ResolvedRunConfig,
     result_type: str,
     violations: List[Dict[str, str]],
+    *,
+    reason: str = "JAVA_VERIFICATION_CONTRACT_INVALID",
+    outcome: str = "",
 ) -> Dict[str, object]:
     codes = ", ".join(item["code"] for item in violations)
-    return {
+    result: Dict[str, object] = {
         "type": result_type,
         "success": False,
+        "reason": reason,
         "message": f"Java strict verification contract is invalid: {codes}.",
         "details": {
             "detector": "java_strict_verification_contract",
-            "reason": "JAVA_VERIFICATION_CONTRACT_INVALID",
+            "reason": reason,
             "smell": str(getattr(config, "smell", "") or ""),
             "violations": violations,
         },
     }
+    if outcome:
+        result["outcome"] = outcome
+        result["details"]["outcome"] = outcome
+    return result
 
 
 def run_smell_guards(config: ResolvedRunConfig, context: Optional[GuardRunContext] = None) -> List[Dict[str, object]]:
-    strict_violations = validate_java_strict_verification_contract(config)
-    if strict_violations:
+    smell_config_violations = _validate_java_smell_guard_contract(config)
+    if smell_config_violations:
         return [
             _java_verification_contract_failure(
                 config,
                 str(getattr(config, "smell", "") or "java_smell_guard"),
-                strict_violations,
+                smell_config_violations,
+                reason="JAVA_GUARD_CONTRACT_INVALID",
+                outcome="unresolved",
             )
         ]
 
@@ -227,12 +252,13 @@ def run_smell_guards(config: ResolvedRunConfig, context: Optional[GuardRunContex
                 outcomes.append({
                     "type": guard_type,
                     "success": True,
+                    "outcome": "passed",
                     "message": (
-                        f"{guard_type} resolved: the frozen target smell is absent "
-                        "and the changed-scope Guard contract passed."
+                        f"{guard_type} resolved: the frozen target-Guard finding is absent."
                     ),
                     "details": {
                         "guard": "checkpoint_contract",
+                        "outcome": "passed",
                         "checkpoint_id": checkpoint.get("checkpoint_id"),
                         "guard_contract": checkpoint.get("guard_contract"),
                         "current_metrics": checkpoint.get("current_metrics"),
@@ -245,30 +271,15 @@ def run_smell_guards(config: ResolvedRunConfig, context: Optional[GuardRunContex
             {
                 "type": guard_type or "unknown",
                 "success": False,
+                "outcome": "unresolved",
                 "message": f"Unknown guard type '{guard_type}'.",
-                "details": None,
+                "details": {
+                    "reason": "GUARD_TYPE_UNKNOWN",
+                    "outcome": "unresolved",
+                },
             }
         )
     return outcomes
-
-
-def god_class_relative_reduction(context: Optional[GuardRunContext]) -> float:
-    """Largest relative reduction among non-Java finding-predicate metrics."""
-    delta = getattr(context, "metric_delta", None) if context is not None else None
-    if not isinstance(delta, dict):
-        return 0.0
-    objectives = delta.get("objectives")
-    if not isinstance(objectives, dict):
-        return 0.0
-    reductions = []
-    for metric in ("nom", "wmc", "loc"):
-        values = objectives.get(metric)
-        if not isinstance(values, dict):
-            continue
-        reduction = values.get("relative_reduction")
-        if isinstance(reduction, (int, float)) and not isinstance(reduction, bool):
-            reductions.append(float(reduction))
-    return max((0.0, *reductions))
 
 
 def _has_command_config(config: CommandConfig) -> bool:
@@ -288,8 +299,9 @@ def _resolved_verification_cwd(config: ResolvedRunConfig) -> Path:
 
 
 def _sample_test_cwd(config: ResolvedRunConfig) -> Path:
-    if str(getattr(config, "sample_test_source", "") or "") == "dataset":
-        return Path(config.dataset_root)
+    # Command provenance is audit metadata, not an execution-directory
+    # selector.  Every verification phase consumes the controller-resolved
+    # project build root unless its immutable command plan says otherwise.
     return _resolved_verification_cwd(config)
 
 
@@ -373,13 +385,28 @@ def run_build_test_guard(
             if config.verification_mode == "sample_optimized"
             else _resolved_verification_cwd(config)
         )
-        test_started_ns = time.time_ns()
         fresh_execution_required = bool(
             config.verification_mode == "sample_optimized"
             or require_test_execution
         )
+        test_command = config.test
+        test_evidence_adapter = None
+        java_verification = (
+            str(getattr(config, "language", "") or "").strip().lower()
+            == "java"
+        )
+        reports_reset = False
+        if java_verification and fresh_execution_required:
+            _reset_java_native_test_reports(config.project_root)
+            reports_reset = True
+        if java_verification and config.verification_mode == "sample_optimized":
+            reset_java_sample_test_evidence(config.project_root)
+            test_command, test_evidence_adapter = prepare_java_sample_test_command(
+                config
+            )
+        test_started_ns = time.time_ns()
         test_result = _run_command_config(
-            config.test,
+            test_command,
             cwd=test_cwd,
             env=config.env,
             label="test",
@@ -388,6 +415,8 @@ def run_build_test_guard(
             force_fresh_test_execution=fresh_execution_required,
             timeout_seconds=config.defaults.shell_timeout,
         )
+        if test_evidence_adapter is not None:
+            test_result["evidence_adapter"] = test_evidence_adapter
         if not test_result["success"]:
             message = f"Tests failed. {test_result['summary_text']}"
             if config.verification_mode == "sample_optimized":
@@ -408,6 +437,7 @@ def run_build_test_guard(
                 _sample_test_execution_evidence(
                     config,
                     test_started_ns,
+                    reports_reset=reports_reset,
                 )
                 if (
                     config.verification_mode == "sample_optimized"
@@ -417,6 +447,7 @@ def run_build_test_guard(
                     config,
                     test_started_ns,
                     test_result,
+                    reports_reset=reports_reset,
                 )
             )
             test_result["execution_evidence"] = execution
@@ -447,6 +478,7 @@ def run_build_test_guard(
             and _has_command_config(config.sample_test)
         ):
             reset_java_sample_test_evidence(config.project_root)
+            _reset_java_native_test_reports(config.project_root)
             sample_test_started_ns = time.time_ns()
             sample_test_command, evidence_adapter = (
                 prepare_java_sample_test_command(config)
@@ -481,6 +513,7 @@ def run_build_test_guard(
                 _sample_test_execution_evidence(
                     config,
                     sample_test_started_ns,
+                    reports_reset=True,
                 )
                 if str(config.sample_test_location or "").strip()
                 else _project_test_execution_evidence(
@@ -609,6 +642,8 @@ def _command_hash(command: str) -> str:
 def _sample_test_execution_evidence(
     config: ResolvedRunConfig,
     started_ns: int,
+    *,
+    reports_reset: bool = False,
 ) -> Dict[str, object]:
     """Require native evidence for every explicitly declared Java test class.
 
@@ -659,7 +694,11 @@ def _sample_test_execution_evidence(
             entry["source"] = source
 
     test_classes = [str(entry["test_class"]) for entry in entries]
-    fresh_reports = _fresh_test_reports(config.project_root, started_ns)
+    fresh_reports = _fresh_test_reports(
+        config.project_root,
+        started_ns,
+        reports_reset=reports_reset,
+    )
     attestations, invalid_attestations = _fresh_main_attestations(
         config,
         started_ns,
@@ -697,22 +736,12 @@ def _sample_test_execution_evidence(
                 )
             if not matched:
                 continue
-            tests_text = str(root.attrib.get("tests") or "").strip()
-            try:
-                tests = int(tests_text)
-            except ValueError:
-                tests = len(root.findall(".//testcase"))
-            try:
-                skipped = int(str(root.attrib.get("skipped") or "0"))
-            except ValueError:
-                skipped = len(root.findall(".//testcase/skipped"))
-            try:
-                failures = int(str(root.attrib.get("failures") or "0"))
-                errors = int(str(root.attrib.get("errors") or "0"))
-            except ValueError:
-                failures = len(root.findall(".//testcase/failure"))
-                errors = len(root.findall(".//testcase/error"))
-            non_skipped = max(tests - skipped, 0)
+            tests = _junit_report_count(root, "tests", "testcase")
+            skipped = _junit_report_count(root, "skipped", "skipped")
+            disabled = _junit_report_count(root, "disabled", "disabled")
+            failures = _junit_report_count(root, "failures", "failure")
+            errors = _junit_report_count(root, "errors", "error")
+            non_skipped = max(tests - skipped - disabled, 0)
             if non_skipped <= 0 or failures > 0 or errors > 0:
                 continue
             class_reports.append(
@@ -900,14 +929,35 @@ def _validate_main_attestation(
         raise ValueError("cwd_outside_project") from exc
 
 
+def _is_java_native_test_report(project_root: Path, report: Path) -> bool:
+    try:
+        relative = report.relative_to(project_root)
+    except ValueError:
+        return False
+    return any(part in JAVA_NATIVE_TEST_REPORT_DIRS for part in relative.parts)
+
+
+def _reset_java_native_test_reports(project_root: Path) -> None:
+    root = Path(project_root).expanduser().resolve()
+    for report in root.rglob("TEST-*.xml"):
+        if _is_java_native_test_report(root, report):
+            report.unlink()
+
+
 def _fresh_test_reports(
     project_root: Path,
     started_ns: int,
+    *,
+    reports_reset: bool = False,
 ) -> List[tuple[Path, ET.Element]]:
+    root = Path(project_root).expanduser().resolve()
     reports: List[tuple[Path, ET.Element]] = []
-    for report in project_root.rglob("TEST-*.xml"):
+    for report in root.rglob("TEST-*.xml"):
         try:
-            if report.stat().st_mtime_ns < started_ns:
+            if reports_reset:
+                if not _is_java_native_test_report(root, report):
+                    continue
+            elif report.stat().st_mtime_ns < started_ns:
                 continue
             reports.append((report, ET.parse(report).getroot()))
         except (OSError, ET.ParseError):
@@ -945,6 +995,8 @@ def _project_test_execution_evidence(
     config: ResolvedRunConfig,
     started_ns: int,
     command_result: Optional[Dict[str, object]] = None,
+    *,
+    reports_reset: bool = False,
 ) -> Dict[str, object]:
     """Require fresh non-zero execution when no narrower test is pinned."""
     reports: List[str] = []
@@ -952,7 +1004,11 @@ def _project_test_execution_evidence(
     executed = 0
     skipped_total = 0
     disabled_total = 0
-    for report, root in _fresh_test_reports(config.project_root, started_ns):
+    for report, root in _fresh_test_reports(
+        config.project_root,
+        started_ns,
+        reports_reset=reports_reset,
+    ):
         tests = _junit_report_count(root, "tests", "testcase")
         skipped = _junit_report_count(root, "skipped", "skipped")
         disabled = _junit_report_count(root, "disabled", "disabled")
@@ -960,7 +1016,11 @@ def _project_test_execution_evidence(
         errors = _junit_report_count(root, "errors", "error")
         skipped_total += skipped
         disabled_total += disabled
-        relative_report = str(report.relative_to(config.project_root))
+        relative_report = str(
+            report.relative_to(
+                Path(config.project_root).expanduser().resolve()
+            )
+        )
         if failures > 0 or errors > 0:
             failed_reports.append(relative_report)
             continue
@@ -1189,7 +1249,7 @@ def dead_code_checkpoint_absence_allowed(
     return bool(
         context.current_metrics.get("target_absence_allowed") is True
         and isinstance(evidence, dict)
-        and evidence.get("contract") == "exact-target-declaration-deletion-v2"
+        and evidence.get("contract") == "frozen-target-detector-absence-v1"
         and evidence.get("allowed") is True
     )
 
@@ -1219,7 +1279,7 @@ def _run_command_config(
         rendered_command = interpolate_command_text(command_config.command, project_root)
         if force_fresh_test_execution:
             rendered_command = _force_fresh_gradle_test_execution(rendered_command)
-        command, shell = rendered_command, True
+        command, shell = f"set -e\n{rendered_command}", True
     else:
         return {
             "label": label,

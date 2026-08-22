@@ -215,10 +215,11 @@ const COMMAND_LOOP_STATE_VERSION = 7
 const COMMAND_LOOP_STATE_ENV = "SMELL_COMMAND_LOOP_STATE_JSON"
 const BASELINE_CONTEXT_FILE_ENV = "SMELL_BASELINE_CONTEXT_FILE"
 const CONTROLLER_CONTEXT_AUDIT_FILE_ENV = "SMELL_CONTROLLER_CONTEXT_AUDIT_FILE"
+const MODEL_STREAM_HEARTBEAT_FILE_ENV = "SMELL_MODEL_STREAM_HEARTBEAT_FILE"
 const COMMAND_SESSION_STATE_ROOT_ENV = "SMELL_SESSION_STATE_ROOT"
 const COMMAND_SESSION_STATE_SCHEMA = "smell.session-command-state/v1"
 const COMMAND_SESSION_LINEAGE_SCHEMA = "smell.session-lineage/v1"
-const FORMAL_VERIFICATION_RECEIPT_SCHEMA = "smell.formal-verification-receipt/v1"
+const FORMAL_VERIFICATION_RECEIPT_SCHEMA = "smell.formal-verification-receipt/v2"
 const IDEA_PROTOCOL_RECEIPT_SCHEMA = "smell.idea-protocol-receipt/v1"
 const INITIAL_VERIFY_INSTRUCTION = "Call smell_verify now using the frozen command identity."
 const FRESH_CONFIRMATION_INSTRUCTION = "Do not edit the candidate; call smell_verify again for one fresh confirmation."
@@ -2735,9 +2736,6 @@ function parseCommandPolicyPayload(value: unknown): CommandPolicy {
   if (typeof payload.allow_test_changes !== "boolean") {
     throw new Error("INVALID_LOOP_POLICY: resolver returned no test-change policy")
   }
-  if (payload.allow_test_changes && verificationMode !== "project_full") {
-    throw new Error("TEST_CHANGE_REQUIRES_PROJECT_FULL: restored policy is inconsistent")
-  }
   if (!identity) {
     throw new Error("INVALID_COMMAND_TASK_IDENTITY: resolver returned no structured identity")
   }
@@ -2877,13 +2875,13 @@ function checkpointTargetIdentityPrompt(smell: string, payload: Record<string, u
         `  - metric=${item.metric}, current=${item.current}, ${item.boundaryKey}=${item.boundary}, required_reduction=${item.requiredReduction}, unit=${item.unit}`,
       )
     }
-    lines.push("- This budget is necessary planning information, not acceptance authority; final acceptance is still decided by frozen target identity, semantic closure, and the controller-owned configured build/test verification.")
-    lines.push("- After one coherent production edit, call smell_verify. While the source Guard is still above the passing route, it performs only the source check and cannot accept the sample or execute project_full.")
-    lines.push("- Follow source_guard_feedback for the next narrow correction. Do not manually run a heavy project build in the candidate source tree.")
+    lines.push("- This budget is planning and diagnostic information only. The smell verdict is decided solely by whether the frozen target-Guard finding remains; configured build/test verification is an independent final gate.")
+    lines.push("- After one coherent production edit, call smell_verify. While the source Guard is still above the passing route, it performs the source check and, only when the project manifest declares one, an isolated focused preflight; it cannot accept the sample or execute project_full.")
+    lines.push("- Follow focused_preflight diagnostics first when present; otherwise follow source_guard_feedback. Do not manually run a heavy project build in the candidate source tree.")
     lines.push("- Once the source Guard crosses a passing route, the same smell_verify call advances to final acceptance under the controller-owned verification mode.")
   }
-  lines.push("- The frozen target Guard and build/test result are the acceptance authority; do not scan or rewrite unrelated sources.")
-  lines.push("- Read mutable remaining counts, worklists, and next actions only from the latest smell_verify tool result.")
+  lines.push("- The frozen target Guard, production-edit gate, and build/test result are the acceptance authority; do not scan or rewrite unrelated sources.")
+  lines.push("- Read mutable remaining counts and next actions only from the latest smell_verify tool result.")
   return lines.join("\n")
 }
 
@@ -2923,8 +2921,9 @@ function commandControllerSystemContext(
       "",
       "Target Guard checkpoint contract:",
       "- Baseline capture must uniquely confirm the requested smell at the supplied target; context selects the entity but never supplies a verdict.",
-      "- An unchanged baseline can never pass; make a substantive production-source refactoring.",
-      "- A decreased metric is IMPROVED only. PASS requires the frozen target smell to disappear plus structural and build/test preservation.",
+      "- Metric, target-continuity, successor, and semantic-closure signals are diagnostics; they do not decide the smell verdict.",
+      "- Only after the source Guard returns passed (neither remains nor unresolved), formal verification exposes the production-delivery gate; an absent production-source diff is then EDIT_REQUIRED, never a smell failure.",
+      "- The smell gate passes only when the current detector reliably reports the frozen finding absent. Configured build/test verification remains independent.",
     )
   }
   if (isProtectedProjectFullCandidateShellPolicy(policy)) {
@@ -3446,6 +3445,73 @@ function writeControllerContextAudit(context: string, file: string | undefined):
   }
 }
 
+type ModelStreamHeartbeatState = {
+  deltaEvents: number
+  deltaBytes: number
+  firstDeltaEpochMs: number
+  lastDeltaEpochMs: number
+  lastWriteEpochMs: number
+  eventType: string
+  partType: string
+}
+
+const modelStreamHeartbeatStates = new Map<string, ModelStreamHeartbeatState>()
+let modelStreamHeartbeatWriteSequence = 0
+
+function recordModelStreamDelta(event: unknown, file: string | undefined): void {
+  if (!file) return
+  const eventRecord = recordValue(event)
+  const eventType = typeof eventRecord?.type === "string" ? eventRecord.type : ""
+  if (eventType !== "message.part.updated" && eventType !== "message.part.delta") return
+  const properties = recordValue(eventRecord?.properties)
+  const part = recordValue(properties?.part)
+  const delta = typeof properties?.delta === "string" ? properties.delta : ""
+  if (!delta) return
+  const sessionID = String(properties?.sessionID || part?.sessionID || "").trim()
+  if (!sessionID) return
+  const now = Date.now()
+  const previous = modelStreamHeartbeatStates.get(sessionID)
+  const state: ModelStreamHeartbeatState = {
+    deltaEvents: (previous?.deltaEvents || 0) + 1,
+    deltaBytes: (previous?.deltaBytes || 0) + Buffer.byteLength(delta, "utf8"),
+    firstDeltaEpochMs: previous?.firstDeltaEpochMs || now,
+    lastDeltaEpochMs: now,
+    lastWriteEpochMs: previous?.lastWriteEpochMs || 0,
+    eventType,
+    partType: String(part?.type || properties?.field || "unknown"),
+  }
+  modelStreamHeartbeatStates.set(sessionID, state)
+  if (state.lastWriteEpochMs && now - state.lastWriteEpochMs < 1_000) return
+
+  const directory = path.dirname(file)
+  mkdirSync(directory, { recursive: true, mode: 0o700 })
+  modelStreamHeartbeatWriteSequence += 1
+  const temporary = `${file}.${process.pid}.${modelStreamHeartbeatWriteSequence}.tmp`
+  const payload = {
+    schema_version: 1,
+    source: "opencode_plugin_message_delta",
+    session_id: sessionID,
+    event_type: state.eventType,
+    part_type: state.partType,
+    delta_events: state.deltaEvents,
+    delta_bytes: state.deltaBytes,
+    first_delta_epoch_ms: state.firstDeltaEpochMs,
+    last_delta_epoch_ms: state.lastDeltaEpochMs,
+  }
+  try {
+    writeFileSync(temporary, `${safeJsonStringify(payload)}\n`, {
+      encoding: "utf8",
+      flag: "wx",
+      mode: 0o600,
+    })
+    renameSync(temporary, file)
+    chmodSync(file, 0o600)
+    state.lastWriteEpochMs = now
+  } finally {
+    if (existsSync(temporary)) unlinkSync(temporary)
+  }
+}
+
 function buildLoopDecision(
   state: CommandLoopState,
   input: {
@@ -3700,6 +3766,9 @@ function formalVerificationObservation(
   const receipt = recordValue(payload.formal_verification_receipt)
   const identity = recordValue(receipt?.candidate_identity)
   const guard = recordValue(receipt?.guard)
+  const decisionGuard = recordValue(payload.smell_guard)
+  const candidateEdit = recordValue(receipt?.candidate_edit)
+  const decisionCandidateEdit = recordValue(payload.candidate_edit_guard)
   const buildTest = recordValue(receipt?.build_test)
   const artifactRefs = recordValue(receipt?.artifact_refs)
   const freshIsolation = receipt?.fresh_isolation
@@ -3722,6 +3791,62 @@ function formalVerificationObservation(
   const verificationConfigTree = typeof identity?.verification_config_tree === "string"
     ? identity.verification_config_tree.trim()
     : ""
+  const guardStateValid = Boolean(
+    guard
+    && typeof guard.success === "boolean"
+    && ["passed", "remains", "unresolved"].includes(String(guard.outcome || ""))
+    && Number.isInteger(guard.failure_count)
+    && Number(guard.failure_count) >= 0
+    && Number.isInteger(guard.unresolved_count)
+    && Number(guard.unresolved_count) >= 0
+  )
+  const candidateEditStateValid = Boolean(
+    candidateEdit
+    && typeof candidateEdit.success === "boolean"
+    && typeof candidateEdit.status === "string"
+    && candidateEdit.status.length > 0
+    && candidateEdit.status.length <= 128
+    && typeof candidateEdit.has_production_diff === "boolean"
+    && Number.isInteger(candidateEdit.changed_production_source_file_count)
+    && Number(candidateEdit.changed_production_source_file_count) >= 0
+  )
+  const guardMatchesDecision = Boolean(
+    guardStateValid
+    && decisionGuard
+    && decisionGuard.success === guard?.success
+    && decisionGuard.outcome === guard?.outcome
+    && decisionGuard.failure_count === guard?.failure_count
+    && decisionGuard.unresolved_count === guard?.unresolved_count
+  )
+  const candidateEditMatchesDecision = Boolean(
+    candidateEditStateValid
+    && decisionCandidateEdit
+    && decisionCandidateEdit.success === candidateEdit?.success
+    && decisionCandidateEdit.status === candidateEdit?.status
+    && decisionCandidateEdit.has_production_diff === candidateEdit?.has_production_diff
+    && decisionCandidateEdit.changed_production_source_file_count
+      === candidateEdit?.changed_production_source_file_count
+  )
+  const acceptedPass = Boolean(
+    payload.status === "PASS"
+    && payload.success === true
+    && payload.accepted === true
+    && payload.resolution === "resolved"
+  )
+  const acceptedStatesValid = Boolean(
+    !acceptedPass
+    || (
+      guard?.success === true
+      && guard?.outcome === "passed"
+      && guard?.failure_count === 0
+      && guard?.unresolved_count === 0
+      && candidateEdit?.success === true
+      && candidateEdit?.status === "PRODUCTION_EDIT_PRESENT"
+      && candidateEdit?.has_production_diff === true
+      && Number(candidateEdit?.changed_production_source_file_count) > 0
+      && buildTest?.success === true
+    )
+  )
   if (
     !receipt
     || receipt.schema_version !== FORMAL_VERIFICATION_RECEIPT_SCHEMA
@@ -3730,7 +3855,9 @@ function formalVerificationObservation(
     || receipt.success !== payload.success
     || receipt.accepted !== payload.accepted
     || receipt.resolution !== payload.resolution
-    || !guard
+    || !guardMatchesDecision
+    || !candidateEditMatchesDecision
+    || !acceptedStatesValid
     || !buildTest
     || !artifactRefs
     || (freshIsolation !== null && !recordValue(freshIsolation))
@@ -3946,21 +4073,13 @@ function applyCommandLoopDecision(
     }
   }
   const resolution = typeof payload.resolution === "string" ? payload.resolution : ""
-  const improvedOnly = payload.status === "IMPROVED" || resolution === "improved"
+  const improvedOnly = payload.status === "IMPROVED" && resolution === "improved"
   // A bridge PASS is an atomic contract.  Old or internally inconsistent
   // payloads must never stop the controller loop as accepted work.
   const passed = payload.status === "PASS"
     && resolution === "resolved"
     && payload.success === true
     && payload.accepted === true
-  // IMPROVED is durable metric progress, not acceptance. Keep the loop
-  // running toward resolved; exhausted budgets retain IMPROVED explicitly.
-  const checkpointObj = payload.checkpoint && typeof payload.checkpoint === "object" && !Array.isArray(payload.checkpoint)
-    ? payload.checkpoint as Record<string, unknown>
-    : undefined
-  const bestPartial = checkpointObj?.best_partial && typeof checkpointObj.best_partial === "object" && !Array.isArray(checkpointObj.best_partial)
-    ? checkpointObj.best_partial as Record<string, unknown>
-    : undefined
   const pack = payload.failure_pack && typeof payload.failure_pack === "object" && !Array.isArray(payload.failure_pack)
     ? payload.failure_pack as Record<string, unknown>
     : null
@@ -3977,10 +4096,8 @@ function applyCommandLoopDecision(
   let decision: "continue" | "stop" = "stop"
   let terminationReason = "PASS"
 
-  if (!passed || improvedOnly) {
-    const fingerprint = improvedOnly
-      ? "improved:" + JSON.stringify(bestPartial?.objectives ?? null)
-      : failureFingerprint(payload)
+  if (!passed) {
+    const fingerprint = failureFingerprint(payload)
     if (state.lastFailureFingerprint && state.lastFailureFingerprint === fingerprint) {
       state.noProgressCount += 1
     } else {
@@ -3989,19 +4106,17 @@ function applyCommandLoopDecision(
     state.lastFailureFingerprint = fingerprint
 
     if (state.policy.loop.mode === "off" || state.policy.loop.max_smell_verify_cycles <= 0) {
-      terminationReason = improvedOnly ? "IMPROVED_LOOP_DISABLED" : "LOOP_DISABLED"
-    } else if (!improvedOnly && !retryable) {
+      terminationReason = "LOOP_DISABLED"
+    } else if (!retryable) {
       terminationReason = "NON_REPAIRABLE_FAILURE"
     } else if (elapsedSeconds >= state.policy.loop.sample_deadline_seconds) {
-      terminationReason = improvedOnly ? "IMPROVED_SAMPLE_DEADLINE" : "SAMPLE_DEADLINE_REACHED"
+      terminationReason = "SAMPLE_DEADLINE_REACHED"
     } else if (state.noProgressCount >= state.policy.loop.no_progress_limit) {
-      terminationReason = improvedOnly
-        ? "IMPROVED_NO_PROGRESS_LIMIT_REACHED"
-        : "NO_PROGRESS_LIMIT_REACHED"
+      terminationReason = "NO_PROGRESS_LIMIT_REACHED"
     } else if (state.smellVerifyCycleCount >= state.policy.loop.max_smell_verify_cycles) {
       terminationReason = freshConfirmationRequired
         ? "FLAKY_TEST_INCONCLUSIVE"
-        : improvedOnly ? "IMPROVED_MAX_SMELL_VERIFY_CYCLES" : "MAX_SMELL_VERIFY_CYCLES_REACHED"
+        : "MAX_SMELL_VERIFY_CYCLES_REACHED"
     } else {
       state.smellVerifyCycleCount += 1
       decision = "continue"
@@ -4611,10 +4726,27 @@ export const SmellPlugin: Plugin = async ({ worktree, client }) => {
             && progressPayload?.status === "GUARD_PROGRESS_PASSED"
             && progressPayload?.applicable === true
             && progressPayload?.source_guard_passed === true
+            && progressPayload?.source_guard_outcome === "passed"
             && progressPayload?.ready_for_project_full === true
             && progressPayload?.project_full_executed === false
+            && typeof progressPayload?.focused_preflight_declared === "boolean"
+            && typeof progressPayload?.focused_preflight_eligible === "boolean"
           )
-          if (!progressPassed) {
+          const progressUnresolved = Boolean(
+            progressResult.exitCode === 0
+            && progressPayload?.schema_version === "smell.guard-progress/v1"
+            && progressPayload?.success === false
+            && progressPayload?.status === "GUARD_PROGRESS_UNRESOLVED"
+            && progressPayload?.applicable === true
+            && progressPayload?.checkpoint_required === true
+            && progressPayload?.source_guard_passed == null
+            && progressPayload?.source_guard_outcome === "unresolved"
+            && progressPayload?.ready_for_project_full === true
+            && progressPayload?.project_full_executed === false
+            && typeof progressPayload?.focused_preflight_declared === "boolean"
+            && typeof progressPayload?.focused_preflight_eligible === "boolean"
+          )
+          if (!progressPassed && !progressUnresolved) {
             const progressRequired = Boolean(
               progressResult.exitCode === 0
               && progressPayload?.schema_version === "smell.guard-progress/v1"
@@ -4623,8 +4755,11 @@ export const SmellPlugin: Plugin = async ({ worktree, client }) => {
               && progressPayload?.applicable === true
               && progressPayload?.checkpoint_required === true
               && progressPayload?.source_guard_passed === false
+              && progressPayload?.source_guard_outcome === "remains"
               && progressPayload?.ready_for_project_full === false
               && progressPayload?.project_full_executed === false
+              && typeof progressPayload?.focused_preflight_declared === "boolean"
+              && typeof progressPayload?.focused_preflight_eligible === "boolean"
             )
             const normalized = normalizeToolResult(name, progressResult)
             let preparedOutput: PreparedLoopOutput | null | undefined
@@ -5181,6 +5316,7 @@ export const SmellPlugin: Plugin = async ({ worktree, client }) => {
     event: async ({ event }) => {
       try {
         if (!event || typeof event.type !== "string") return
+        recordModelStreamDelta(event, envDefault(MODEL_STREAM_HEARTBEAT_FILE_ENV))
         if (event.type === "session.created") {
           const properties = (event as {
             properties?: {
@@ -5223,6 +5359,7 @@ export const SmellPlugin: Plugin = async ({ worktree, client }) => {
             commandSessionMetadata.delete(sessionID)
             commandSessionParents.delete(sessionID)
             protectedShellLineage.delete(sessionID)
+            modelStreamHeartbeatStates.delete(sessionID)
             deleteCommandSessionState(sessionID)
             deleteCommandSessionLineage(sessionID)
           }
@@ -5256,6 +5393,7 @@ export const SmellPlugin: Plugin = async ({ worktree, client }) => {
       commandSessionMetadata.clear()
       commandSessionParents.clear()
       protectedShellLineage.clear()
+      modelStreamHeartbeatStates.clear()
     },
   }
 }

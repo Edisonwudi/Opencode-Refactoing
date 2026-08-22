@@ -91,9 +91,11 @@ FINAL_VERIFICATION_MODES = {"sample_optimized", "project_full"}
 BUILTIN_AGENT = "opencode-builtin"
 RUNNER_FINAL_RECEIPT_SCHEMA = "smell.runner-final-receipt/v1"
 RUNNER_FINAL_VERIFY_MIN_REMAINING_SECONDS = 60.0
+DEFAULT_FINAL_VERIFY_RESERVE_SECONDS = 300
 PROCESS_TERM_TIMEOUT_SECONDS = 2.0
 PROCESS_KILL_TIMEOUT_SECONDS = 2.0
 PROCESS_DRAIN_TIMEOUT_SECONDS = 2.0
+PROCESS_SNAPSHOT_TIMEOUT_SECONDS = 2.0
 
 @dataclass(frozen=True)
 class Sample:
@@ -182,6 +184,7 @@ def _process_tree_snapshot(root_pid: int) -> tuple[dict[int, tuple[int, int]], s
             errors="replace",
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
+            timeout=PROCESS_SNAPSHOT_TIMEOUT_SECONDS,
             check=False,
         )
         rows: dict[int, tuple[int, int]] = {}
@@ -202,7 +205,7 @@ def _process_tree_snapshot(root_pid: int) -> tuple[dict[int, tuple[int, int]], s
                     continue
                 descendants.add(child_pid)
                 pending.append(child_pid)
-    except (OSError, ValueError):
+    except (OSError, ValueError, subprocess.TimeoutExpired):
         return {}, set()
     return rows, descendants
 
@@ -444,6 +447,14 @@ def _load_samples(dataset: Path) -> list[Sample]:
                         "non-Java mysterious_name rows require target_context_json.symbol_name"
                     )
             verification_mode = str(row.get("verification_mode") or "").strip()
+            test_location = str(row.get("test_file") or "").strip()
+            test_command = str(row.get("test_command") or "").strip()
+            if bool(test_location) != bool(test_command):
+                raise ValueError(
+                    "SAMPLE_TEST_SPEC_INCOMPLETE: "
+                    f"sample {row['sample_id']} must declare test_file and "
+                    "test_command together, or leave both empty for project_full"
+                )
             build_command = str(row.get("build_command") or "").strip()
             project_test_command = str(
                 row.get("project_test_command") or ""
@@ -468,8 +479,8 @@ def _load_samples(dataset: Path) -> list[Sample]:
                     evidence=_dataset_evidence(row),
                     raw={str(k): str(v) for k, v in row.items()},
                     target_context=target_context,
-                    test_location=str(row.get("test_file") or "").strip(),
-                    test_command=str(row.get("test_command") or "").strip(),
+                    test_location=test_location,
+                    test_command=test_command,
                     build_command=build_command,
                     project_test_command=project_test_command,
                     verification_cwd=verification_cwd,
@@ -512,11 +523,11 @@ def _effective_verification_mode(sample: Sample, args: argparse.Namespace) -> st
         )
     sample_mode = str(sample.verification_mode or "").strip()
     requested = cli_mode or sample_mode or "project_full"
-    # Once tests may change, a sample-only command can be edited together with
-    # the implementation and is no longer an independent behavior oracle.
-    # Use the project's complete frozen test command for every such task,
-    # regardless of the dataset row's ordinary optimization hint.
-    if getattr(args, "allow_test_changes", False):
+    # Preserve project_full as the safe default when test migration is enabled,
+    # while honoring an explicit sample_optimized experiment requested by the
+    # controller. The verification mode and test-change policy remain frozen
+    # independently in c000.
+    if getattr(args, "allow_test_changes", False) and not cli_mode:
         requested = "project_full"
     if requested == "sample_optimized" and not sample.test_location.strip():
         raise ValueError(
@@ -1505,6 +1516,7 @@ def _compute_status(opencode_returncode: int, verify_returncode: int, verify_pay
 
 OPENCODE_FATAL_PROVIDER_RETURN_CODE = 86
 SAMPLE_DEADLINE_EPOCH_MS_ENV = "SMELL_SAMPLE_DEADLINE_EPOCH_MS"
+MODEL_STREAM_HEARTBEAT_FILE_ENV = "SMELL_MODEL_STREAM_HEARTBEAT_FILE"
 
 
 def _opencode_failure_status(returncode: int) -> str:
@@ -1535,6 +1547,16 @@ def _fatal_provider_error(log_text: str) -> str:
 def _opencode_timeout_seconds(sample_deadline: int) -> int:
     """Keep the runner hard stop equal to the one public sample budget."""
     return sample_deadline
+
+
+def _final_verify_reserve_seconds(args: argparse.Namespace) -> int:
+    """Return the controller-owned budget that the model may not consume."""
+    return int(getattr(args, "final_verify_reserve", 0) or 0)
+
+
+def _agent_phase_seconds(args: argparse.Namespace) -> int:
+    """Expose only the baseline/model phase budget to the command loop."""
+    return max(0, int(args.sample_deadline) - _final_verify_reserve_seconds(args))
 
 
 def _deadline_epoch_ms(remaining_seconds: float) -> str:
@@ -1656,7 +1678,7 @@ def _command_arguments(task: str, args: argparse.Namespace, verification_mode: s
         f"--max-smell-verify-cycles={args.max_smell_verify_cycles}",
         f"--loop-no-progress-limit={args.loop_no_progress_limit}",
         f"--loop-on={args.loop_on}",
-        f"--sample-deadline={args.sample_deadline}",
+        f"--sample-deadline={_agent_phase_seconds(args)}",
     ]
     if getattr(args, "allow_test_changes", False):
         options.append("--allow-test-changes")
@@ -1776,6 +1798,7 @@ def _run_capture_baseline(
     args: argparse.Namespace,
     verification_mode: str,
     deadline_monotonic: float | None = None,
+    deadline_termination_reason: str = "SAMPLE_DEADLINE_REACHED",
 ) -> tuple[int, dict[str, Any]]:
     """Freeze the product finding before the model can edit the checkout."""
     cmd = [
@@ -1823,7 +1846,11 @@ def _run_capture_baseline(
     if remaining <= 0:
         returncode = 124
         stderr = ""
-        payload = _sample_deadline_payload(args.sample_deadline, stage="baseline")
+        payload = _sample_deadline_payload(
+            args.sample_deadline,
+            stage="baseline",
+            termination_reason=deadline_termination_reason,
+        )
     else:
         env[SAMPLE_DEADLINE_EPOCH_MS_ENV] = _deadline_epoch_ms(remaining)
         try:
@@ -1831,7 +1858,11 @@ def _run_capture_baseline(
         except subprocess.TimeoutExpired:
             returncode = 124
             stderr = ""
-            payload = _sample_deadline_payload(args.sample_deadline, stage="baseline")
+            payload = _sample_deadline_payload(
+                args.sample_deadline,
+                stage="baseline",
+                termination_reason=deadline_termination_reason,
+            )
         else:
             returncode = proc.returncode
             stderr = proc.stderr
@@ -1882,10 +1913,43 @@ def _sample_deadline_payload(
             "scope": (
                 "model-event-inactivity"
                 if termination_reason == "MODEL_EVENT_INACTIVITY_TIMEOUT"
+                else "agent-phase"
+                if termination_reason == "AGENT_PHASE_DEADLINE_REACHED"
                 else "sample"
             ),
             "stage": stage,
             "sample_deadline_seconds": sample_deadline,
+        },
+    }
+
+
+def _final_verify_budget_payload(
+    remaining_seconds: float,
+    *,
+    reserved_seconds: int,
+) -> dict[str, Any]:
+    return {
+        "schema_version": "smell.verify.decision/v1",
+        "success": False,
+        "accepted": False,
+        "progress": False,
+        "status": "FINAL_VERIFY_BUDGET_EXHAUSTED",
+        "resolution": "unresolved",
+        "project_full_executed": False,
+        "termination_reason": "FINAL_VERIFY_BUDGET_EXHAUSTED",
+        "failure_pack": {
+            "verify_status": "FINAL_VERIFY_BUDGET_EXHAUSTED",
+            "failure_category": "FINAL_VERIFY_BUDGET_EXHAUSTED",
+            "failure_group": "runner_final",
+            "failure_owner": "runner",
+            "retryable": False,
+            "retryable_by_model": False,
+            "next_action": "increase the reserved final-verification phase budget",
+        },
+        "final_verify_budget": {
+            "reserved_seconds": reserved_seconds,
+            "remaining_seconds": max(0.0, remaining_seconds),
+            "minimum_required_seconds": RUNNER_FINAL_VERIFY_MIN_REMAINING_SECONDS,
         },
     }
 
@@ -2359,7 +2423,11 @@ def _receipt_matches_current_candidate(
     ):
         return False
     category_counts = change_audit.get("category_counts")
-    if not isinstance(category_counts, dict) or int(category_counts.get("test") or 0):
+    if (
+        not isinstance(category_counts, dict)
+        or int(category_counts.get("test") or 0)
+        or int(category_counts.get("production") or 0) <= 0
+    ):
         return False
     try:
         artifact_diff = diff_path.read_text(encoding="utf-8", errors="surrogateescape")
@@ -2391,6 +2459,7 @@ def _receipt_matches_current_candidate(
         and current_audit.get("success") is True
         and isinstance(current_categories, dict)
         and int(current_categories.get("test") or 0) == 0
+        and int(current_categories.get("production") or 0) > 0
         and isinstance(current_diff, dict)
         and current_diff.get("returncode") == 0
         and current_diff.get("stdout") == artifact_diff
@@ -2517,6 +2586,40 @@ def _runner_final_verify(
     agent_verification_history: list[dict[str, Any]],
     builtin_mode: bool = False,
 ) -> tuple[int, dict[str, Any], dict[str, Any]]:
+    initial_remaining = (
+        None
+        if deadline_monotonic is None
+        else deadline_monotonic - time.monotonic()
+    )
+    if (
+        builtin_mode
+        and initial_remaining is not None
+        and initial_remaining < RUNNER_FINAL_VERIFY_MIN_REMAINING_SECONDS
+    ):
+        verify_payload = _final_verify_budget_payload(
+            initial_remaining,
+            reserved_seconds=_final_verify_reserve_seconds(args),
+        )
+        receipt_audit = {
+            **_runner_final_receipt_audit("FINAL_VERIFY_BUDGET_EXHAUSTED"),
+            "source": "runner_final",
+            "acceptance_authority": "independent_runner",
+            "promotion_authorized": False,
+            "raw_observation": _runner_observation_summary(1, verify_payload),
+            "terminal_evidence": {
+                "authorized": False,
+                "formal_terminal_valid": False,
+                "reason": "BUILTIN_NO_AGENT_TERMINAL",
+                "control": None,
+                "terminal_receipt": None,
+            },
+            "canonical_status": "FINAL_VERIFY_BUDGET_EXHAUSTED",
+            "canonical_accepted": False,
+            "remaining_seconds": max(0.0, initial_remaining),
+        }
+        _persist_verify_payload(sample_dir, verify_payload)
+        _persist_runner_final_receipt_audit(sample_dir, receipt_audit)
+        return 1, verify_payload, receipt_audit
     if builtin_mode:
         verify_returncode, raw_verify_payload = _run_verify(
             sample,
@@ -2652,6 +2755,29 @@ def _runner_final_verify(
             _persist_verify_payload(sample_dir, terminal_payload)
             _persist_runner_final_receipt_audit(sample_dir, receipt_audit)
             return terminal_returncode, terminal_payload, receipt_audit
+    if (
+        remaining is not None
+        and remaining < RUNNER_FINAL_VERIFY_MIN_REMAINING_SECONDS
+    ):
+        verify_payload = _final_verify_budget_payload(
+            remaining,
+            reserved_seconds=_final_verify_reserve_seconds(args),
+        )
+        receipt_audit = {
+            **_runner_final_receipt_audit("FINAL_VERIFY_BUDGET_EXHAUSTED"),
+            "source": "runner_final",
+            "acceptance_authority": "independent_runner",
+            "promotion_authorized": False,
+            "raw_observation": _runner_observation_summary(1, verify_payload),
+            "terminal_evidence": authorization,
+            "canonical_status": "FINAL_VERIFY_BUDGET_EXHAUSTED",
+            "canonical_accepted": False,
+            "reuse_rejected_reason": str(reuse_audit.get("reason") or ""),
+            "remaining_seconds": max(0.0, remaining),
+        }
+        _persist_verify_payload(sample_dir, verify_payload)
+        _persist_runner_final_receipt_audit(sample_dir, receipt_audit)
+        return 1, verify_payload, receipt_audit
     verify_returncode, raw_verify_payload = _run_verify(
         sample,
         sample_dir,
@@ -3308,6 +3434,7 @@ def _run_opencode(
     command_loop_state: dict[str, Any] | None = None,
     attempt_suffix: str = "",
     hard_timeout_seconds: int | None = None,
+    hard_timeout_termination_reason: str = "SAMPLE_DEADLINE_REACHED",
     baseline_seal: str = "",
 ) -> tuple[int, str, str]:
     """Run one initial or same-session OpenCode turn."""
@@ -3339,6 +3466,10 @@ def _run_opencode(
     controller_system_path = _attempt_artifact_path(
         sample_dir, "controller-system.txt", attempt_suffix
     )
+    stream_heartbeat_path = _attempt_artifact_path(
+        sample_dir, "model-stream-heartbeat.json", attempt_suffix
+    )
+    stream_heartbeat_path.unlink(missing_ok=True)
     message_manifest_path = _attempt_artifact_path(
         sample_dir, "message-manifest.json", attempt_suffix
     )
@@ -3393,6 +3524,7 @@ def _run_opencode(
     else:
         env.pop("SMELL_BASELINE_CONTEXT_FILE", None)
     env["SMELL_CONTROLLER_CONTEXT_AUDIT_FILE"] = str(controller_system_path)
+    env[MODEL_STREAM_HEARTBEAT_FILE_ENV] = str(stream_heartbeat_path)
     # Backend authority is the frozen command policy transported through the
     # same CLI surface used by an interactive command.  Do not add runner-only
     # environment switches that a manual `opencode run` cannot reproduce.
@@ -3449,6 +3581,7 @@ def _run_opencode(
             "SMELL_ALLOW_TEST_CHANGES",
             "SMELL_BASELINE_CONTEXT_FILE",
             "SMELL_CONTROLLER_CONTEXT_AUDIT_FILE",
+            MODEL_STREAM_HEARTBEAT_FILE_ENV,
             "SMELL_REFACTORING_BACKEND",
             "SMELL_ENABLE_IDEA_TOOLS",
             "SMELL_IDEA_PREPARED",
@@ -3488,12 +3621,18 @@ def _run_opencode(
         ),
         "time_budget": {
             "source": "sample-deadline",
-            "scope": "baseline-model-continuations-and-runner-final",
+            "scope": "phase-partitioned-sample-budget",
             "sample_deadline_seconds": args.sample_deadline,
-            "opencode_hard_timeout_seconds": hard_timeout_seconds or _opencode_timeout_seconds(args.sample_deadline),
-            "final_verify_budget": "remaining-sample-budget",
+            "agent_phase_deadline_seconds": _agent_phase_seconds(args),
+            "opencode_hard_timeout_seconds": hard_timeout_seconds or _agent_phase_seconds(args),
+            "final_verify_budget": "reserved-phase-budget",
+            "final_verify_reserved_seconds": _final_verify_reserve_seconds(args),
             "final_verify_mode": "runner_final",
             "idle_watchdog_enabled": True,
+            "idle_watchdog_activity_sources": [
+                "opencode_json_event",
+                "model_stream_delta",
+            ],
             "model_event_inactivity_timeout_seconds": model_event_inactivity_timeout,
             "idle_watchdog_suspends_for_child_processes": True,
         },
@@ -3528,6 +3667,9 @@ def _run_opencode(
         # detect session id.
         detected_sid = ""
         last_event_at = time.monotonic()
+        last_stream_activity_at: float | None = None
+        last_stream_heartbeat_mtime_ns = 0
+        stream_heartbeat_observed = False
 
         def _drain_stdout():
             nonlocal detected_sid, last_event_at
@@ -3553,6 +3695,7 @@ def _run_opencode(
         termination_reason = ""
         shutdown: dict[str, Any] = {}
         provider_failure = ""
+        watchdog_snapshot: dict[str, Any] = {}
         log_scan_offset = 0
         log_scan_tail = ""
         while proc.poll() is None:
@@ -3570,18 +3713,57 @@ def _run_opencode(
                 timeout_code = OPENCODE_FATAL_PROVIDER_RETURN_CODE
                 break
             now = time.monotonic()
+            try:
+                stream_heartbeat_mtime_ns = stream_heartbeat_path.stat().st_mtime_ns
+            except OSError:
+                stream_heartbeat_mtime_ns = 0
+            if (
+                stream_heartbeat_mtime_ns
+                and stream_heartbeat_mtime_ns != last_stream_heartbeat_mtime_ns
+            ):
+                last_stream_heartbeat_mtime_ns = stream_heartbeat_mtime_ns
+                last_stream_activity_at = now
+                stream_heartbeat_observed = True
             if now > deadline:
                 shutdown = _terminate_process_tree(proc)
                 timeout_code = 124
-                termination_reason = "SAMPLE_DEADLINE_REACHED"
+                termination_reason = hard_timeout_termination_reason
                 break
-            if now - last_event_at > model_event_inactivity_timeout:
+            last_model_activity_at = max(
+                last_event_at,
+                last_stream_activity_at or last_event_at,
+            )
+            if now - last_model_activity_at > model_event_inactivity_timeout:
                 if _process_tree_has_descendants(proc.pid):
                     # A bridge/build/test tool can be quiet for minutes. Give
                     # the model a fresh inactivity window after that child
                     # work completes instead of charging tool time as silence.
                     last_event_at = now
+                    if last_stream_activity_at is not None:
+                        last_stream_activity_at = now
                 else:
+                    watchdog_snapshot = {
+                        "activity_sources": [
+                            "opencode_json_event",
+                            "model_stream_delta",
+                        ],
+                        "last_activity_source": (
+                            "model_stream_delta"
+                            if last_stream_activity_at is not None
+                            and last_stream_activity_at >= last_event_at
+                            else "opencode_json_event"
+                        ),
+                        "stream_heartbeat_observed": stream_heartbeat_observed,
+                        "stream_heartbeat_file": str(stream_heartbeat_path),
+                        "json_event_inactivity_seconds": round(
+                            max(0.0, now - last_event_at), 3
+                        ),
+                        "model_stream_inactivity_seconds": (
+                            round(max(0.0, now - last_stream_activity_at), 3)
+                            if last_stream_activity_at is not None
+                            else None
+                        ),
+                    }
                     shutdown = _terminate_process_tree(proc)
                     timeout_code = 124
                     termination_reason = "MODEL_EVENT_INACTIVITY_TIMEOUT"
@@ -3640,6 +3822,7 @@ def _run_opencode(
                         "model_event_inactivity_timeout_seconds": (
                             model_event_inactivity_timeout
                         ),
+                        "watchdog": watchdog_snapshot,
                         "shutdown": shutdown,
                     },
                     indent=2,
@@ -3950,6 +4133,9 @@ def _run_sample(sample: Sample, run_dir: Path, args: argparse.Namespace) -> dict
         sample_budget_started_monotonic
         + _opencode_timeout_seconds(args.sample_deadline)
     )
+    agent_phase_deadline_monotonic = (
+        sample_deadline_monotonic - _final_verify_reserve_seconds(args)
+    )
 
     baseline_capture: dict[str, Any] | None = None
     baseline_seal = ""
@@ -3959,7 +4145,8 @@ def _run_sample(sample: Sample, run_dir: Path, args: argparse.Namespace) -> dict
             sample_dir,
             args,
             verification_mode,
-            deadline_monotonic=sample_deadline_monotonic,
+            deadline_monotonic=agent_phase_deadline_monotonic,
+            deadline_termination_reason="AGENT_PHASE_DEADLINE_REACHED",
         )
         baseline_status = _baseline_failure_status(
             baseline_returncode,
@@ -4007,8 +4194,14 @@ def _run_sample(sample: Sample, run_dir: Path, args: argparse.Namespace) -> dict
                 "resolution": "unresolved",
                 "accepted": False,
                 "progress": False,
-                "termination_reason": "SAMPLE_DEADLINE_REACHED",
-                "control_termination_reason": "SAMPLE_DEADLINE_REACHED",
+                "termination_reason": str(
+                    timeout_payload.get("termination_reason")
+                    or "AGENT_PHASE_DEADLINE_REACHED"
+                ),
+                "control_termination_reason": str(
+                    timeout_payload.get("termination_reason")
+                    or "AGENT_PHASE_DEADLINE_REACHED"
+                ),
                 "verification_termination_reason": str(
                     timeout_payload.get("termination_reason") or ""
                 ),
@@ -4021,7 +4214,7 @@ def _run_sample(sample: Sample, run_dir: Path, args: argparse.Namespace) -> dict
                     sample_budget_started_monotonic,
                 ),
                 "sample_dir": str(sample_dir),
-                "note": "sample_deadline_reached_during_baseline_capture",
+                "note": "agent_phase_deadline_reached_during_baseline_capture",
             }
             (sample_dir / "result.json").write_text(
                 json.dumps(
@@ -4141,9 +4334,10 @@ def _run_sample(sample: Sample, run_dir: Path, args: argparse.Namespace) -> dict
     opencode_termination_reason = ""
     last_trace: dict[str, Any] = _verification_trace("")
     while True:
-        remaining = int(sample_deadline_monotonic - time.monotonic())
+        remaining = int(agent_phase_deadline_monotonic - time.monotonic())
         if remaining <= 0:
             opencode_returncode = 124
+            opencode_termination_reason = "AGENT_PHASE_DEADLINE_REACHED"
             break
         attempt_suffix = "" if attempt_index == 0 else f".continue-{attempt_index}"
         (
@@ -4161,6 +4355,7 @@ def _run_sample(sample: Sample, run_dir: Path, args: argparse.Namespace) -> dict
             command_loop_state=command_loop_state,
             attempt_suffix=attempt_suffix,
             hard_timeout_seconds=remaining,
+            hard_timeout_termination_reason="AGENT_PHASE_DEADLINE_REACHED",
             baseline_seal=baseline_seal,
         )
         if attempt_termination_reason:
@@ -4516,7 +4711,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--sample-deadline",
         type=int,
         default=1800,
-        help="Single shared time budget for baseline capture, model turns, continuations, and final verification.",
+        help="Total time budget for baseline capture, model turns, continuations, and final verification.",
+    )
+    parser.add_argument(
+        "--final-verify-reserve",
+        type=int,
+        default=DEFAULT_FINAL_VERIFY_RESERVE_SECONDS,
+        help=(
+            "Seconds reserved exclusively for independent runner verification; "
+            "baseline/model work is stopped before this phase begins."
+        ),
     )
     parser.add_argument(
         "--model-event-inactivity-timeout",
@@ -4536,7 +4740,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--allow-test-changes",
         action="store_true",
-        help="Explicitly allow model edits under test-source roots. The controller still freezes verification configuration and requires the full build/test contract.",
+        help="Explicitly allow model edits under test-source roots. The controller freezes this policy independently from the selected verification mode.",
     )
     parser.add_argument(
         "--refactoring-backend",
@@ -4571,22 +4775,28 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    # The runner owns normalization of dataset/CLI optimization hints. Once
-    # test migration is enabled, only the complete project verification
-    # contract is an independent behavior gate.
+    # The runner owns normalization of dataset/CLI verification hints.
     if args.refactoring_backend == "idea" and args.agent == "smell-refactor-agent":
         parser.error("--refactoring-backend=idea requires the Java refactor agent")
     if args.refactoring_backend == "idea" and args.agent == BUILTIN_AGENT:
         parser.error("--agent=opencode-builtin supports the direct backend only")
     if args.model_event_inactivity_timeout <= 0:
         parser.error("--model-event-inactivity-timeout must be positive")
+    if args.final_verify_reserve < RUNNER_FINAL_VERIFY_MIN_REMAINING_SECONDS:
+        parser.error(
+            "--final-verify-reserve must be at least "
+            f"{int(RUNNER_FINAL_VERIFY_MIN_REMAINING_SECONDS)} seconds"
+        )
+    if args.final_verify_reserve >= args.sample_deadline:
+        parser.error("--final-verify-reserve must be smaller than --sample-deadline")
+    if not 60 <= _agent_phase_seconds(args) <= 7200:
+        parser.error(
+            "baseline/model phase budget (--sample-deadline minus "
+            "--final-verify-reserve) must be between 60 and 7200 seconds"
+        )
     # Validate the runner flags through the same parser used by the OpenCode
     # command hook, so batch and direct command invocations cannot drift.
-    policy_validation_mode = (
-        "project_full"
-        if args.allow_test_changes
-        else args.verification_mode or "project_full"
-    )
+    policy_validation_mode = args.verification_mode or "project_full"
     parse_command_policy(
         _command_arguments("validation task", args, policy_validation_mode)
     )
@@ -4624,7 +4834,9 @@ def main(argv: list[str] | None = None) -> int:
         ),
         "verification_modes": effective_verification_modes,
         "verification_mode_override": args.verification_mode,
-        "verification_mode_forced_by_test_changes": bool(args.allow_test_changes),
+        "verification_mode_forced_by_test_changes": bool(
+            args.allow_test_changes and args.verification_mode is None
+        ),
         "verification_mode_default": "project_full",
         "verification_command_cli": {
             "build_command": str(args.build_command or ""),
@@ -4642,10 +4854,12 @@ def main(argv: list[str] | None = None) -> int:
         ).loop.to_dict(),
         "time_budget": {
             "source": "sample-deadline",
-            "scope": "baseline-model-continuations-and-runner-final",
+            "scope": "phase-partitioned-sample-budget",
             "sample_deadline_seconds": args.sample_deadline,
-            "opencode_hard_timeout_seconds": _opencode_timeout_seconds(args.sample_deadline),
-            "final_verify_budget": "remaining-sample-budget",
+            "agent_phase_deadline_seconds": _agent_phase_seconds(args),
+            "opencode_hard_timeout_seconds": _agent_phase_seconds(args),
+            "final_verify_budget": "reserved-phase-budget",
+            "final_verify_reserved_seconds": _final_verify_reserve_seconds(args),
             "final_verify_mode": "runner_final",
             "idle_watchdog_enabled": True,
             "model_event_inactivity_timeout_seconds": (
