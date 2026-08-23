@@ -13,8 +13,8 @@ Build one closure worklist before editing:
    constructor, static method, instance method, or member of an override family.
 2. Search the whole production tree for the exact signature, its overload/override family,
    `this(...)` or `super(...)` constructor chains, method references, factories, and every
-   caller. Test references are migration sites only when the controller-frozen policy permits
-   test changes; they never define the finding.
+   caller. Test references may be migrated with the production API, but they never define the
+   finding.
 3. Select only parameters that form one cohesive request, value, or configuration concept.
    Keep unrelated control flags or services explicit instead of building a catch-all bag.
 4. Create one immutable, strongly typed holder, change the declaration and body, migrate the

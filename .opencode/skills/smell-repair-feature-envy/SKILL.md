@@ -29,4 +29,4 @@ Read exactly one language route. The Java IDEA backend adds one mechanics refere
 
 - Access-count reduction alone is insufficient when the responsibility remains in the source.
 - Preserve effect order and public entrypoints required by production callers.
-- Follow the frozen test-change and project-full verification policy.
+- Let `smell_verify` own configured build/test execution; test-source changes are not a separate Guard decision.

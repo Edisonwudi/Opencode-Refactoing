@@ -523,12 +523,6 @@ def _effective_verification_mode(sample: Sample, args: argparse.Namespace) -> st
         )
     sample_mode = str(sample.verification_mode or "").strip()
     requested = cli_mode or sample_mode or "project_full"
-    # Preserve project_full as the safe default when test migration is enabled,
-    # while honoring an explicit sample_optimized experiment requested by the
-    # controller. The verification mode and test-change policy remain frozen
-    # independently in c000.
-    if getattr(args, "allow_test_changes", False) and not cli_mode:
-        requested = "project_full"
     if requested == "sample_optimized" and not sample.test_location.strip():
         raise ValueError(
             "SAMPLE_ORACLE_TEST_FILE_MISSING: sample_optimized verification requires "
@@ -1605,7 +1599,6 @@ def _controller_context_manifest(
         },
         "policy": {
             "verification_mode": policy.get("verification_mode"),
-            "allow_test_changes": policy.get("allow_test_changes"),
             "refactoring_backend": refactoring_backend,
             "checkpoint_required": policy.get("checkpoint_required"),
             "loop_mode": loop.get("mode"),
@@ -1631,8 +1624,8 @@ def _append_synthetic_message_event(sample_dir: Path, event: dict[str, Any]) -> 
 
 
 def _task_prompt(sample: Sample, *, agent: str = "") -> str:
-    # Backend, verification, and test-change policy travel through command flags
-    # and controller system context; the user task remains backend-neutral.
+    # Backend and verification policy travel through command flags and
+    # controller system context; the user task remains backend-neutral.
     target_count = len(split_location_descriptors(sample.location))
     lines = [
         f"Project root: {sample.project_root}",
@@ -1680,8 +1673,6 @@ def _command_arguments(task: str, args: argparse.Namespace, verification_mode: s
         f"--loop-on={args.loop_on}",
         f"--sample-deadline={_agent_phase_seconds(args)}",
     ]
-    if getattr(args, "allow_test_changes", False):
-        options.append("--allow-test-changes")
     # The shared command parser intentionally consumes the free-form
     # instruction as the final option, so no controller flag may follow it.
     options.append(f"--loop-instruction={args.loop_instruction}")
@@ -1833,11 +1824,7 @@ def _run_capture_baseline(
     if sample.test_command:
         cmd.extend(["--sample-test-command", sample.test_command])
     _append_verification_command_args(cmd, sample)
-    if getattr(args, "allow_test_changes", False):
-        cmd.append("--allow-test-changes")
-
     env = os.environ.copy()
-    env["SMELL_ALLOW_TEST_CHANGES"] = "1" if getattr(args, "allow_test_changes", False) else "0"
     remaining = (
         float(args.sample_deadline)
         if deadline_monotonic is None
@@ -2079,7 +2066,6 @@ def _run_verify(
 
     env = os.environ.copy()
     env["SMELL_REQUIRE_BUILD_TEST"] = "1"
-    env["SMELL_ALLOW_TEST_CHANGES"] = "1" if getattr(args, "allow_test_changes", False) else "0"
     remaining = (
         float(args.sample_deadline)
         if deadline_monotonic is None
@@ -2356,28 +2342,7 @@ def _receipt_guard_evidence_complete(payload: dict[str, Any]) -> bool:
         and evidence_checkpoint.get("build_test_success")
         == checkpoint.get("build_test_success")
         and evidence.get("smell_guard") == payload.get("smell_guard")
-        and evidence.get("test_changes") == payload.get("test_changes")
     )
-
-
-def _receipt_tests_unchanged(payload: dict[str, Any]) -> bool:
-    test_changes = payload.get("test_changes")
-    if not (
-        isinstance(test_changes, dict)
-        and test_changes.get("success") is True
-        and test_changes.get("status") == "TEST_SOURCE_UNCHANGED"
-    ):
-        return False
-    count_keys = (
-        "added_count",
-        "changed_count",
-        "deleted_count",
-        "verification_config_added_count",
-        "verification_config_changed_count",
-        "verification_config_deleted_count",
-        "test_strength_violations_count",
-    )
-    return all(test_changes.get(key) in (None, 0) for key in count_keys)
 
 
 def _receipt_matches_current_candidate(
@@ -2425,7 +2390,6 @@ def _receipt_matches_current_candidate(
     category_counts = change_audit.get("category_counts")
     if (
         not isinstance(category_counts, dict)
-        or int(category_counts.get("test") or 0)
         or int(category_counts.get("production") or 0) <= 0
     ):
         return False
@@ -2458,7 +2422,6 @@ def _receipt_matches_current_candidate(
         isinstance(current_audit, dict)
         and current_audit.get("success") is True
         and isinstance(current_categories, dict)
-        and int(current_categories.get("test") or 0) == 0
         and int(current_categories.get("production") or 0) > 0
         and isinstance(current_diff, dict)
         and current_diff.get("returncode") == 0
@@ -2535,8 +2498,6 @@ def _agent_project_full_receipt(
         and checkpoint.get("build_test_success") is True
     ):
         return reject("FORMAL_GUARD_EVIDENCE_INCOMPLETE", digest)
-    if not _receipt_tests_unchanged(payload):
-        return reject("TEST_SOURCE_CHANGED", digest)
     if not _receipt_artifacts_complete(payload, sample_dir):
         return reject("EVIDENCE_INCOMPLETE", digest)
     if not (
@@ -3516,7 +3477,6 @@ def _run_opencode(
     env["SMELL_VERIFICATION_COMMAND_SOURCE"] = (
         sample.verification_command_source
     )
-    env["SMELL_ALLOW_TEST_CHANGES"] = "1" if getattr(args, "allow_test_changes", False) else "0"
     refactoring_backend = getattr(args, "refactoring_backend", "direct")
     baseline_context_path = sample_dir / "baseline-capture.json"
     if baseline_context_path.is_file():
@@ -3578,7 +3538,6 @@ def _run_opencode(
             "SMELL_PROJECT_TEST_COMMAND",
             "SMELL_VERIFICATION_CWD",
             "SMELL_VERIFICATION_COMMAND_SOURCE",
-            "SMELL_ALLOW_TEST_CHANGES",
             "SMELL_BASELINE_CONTEXT_FILE",
             "SMELL_CONTROLLER_CONTEXT_AUDIT_FILE",
             MODEL_STREAM_HEARTBEAT_FILE_ENV,
@@ -4186,7 +4145,6 @@ def _run_sample(sample: Sample, run_dir: Path, args: argparse.Namespace) -> dict
                 "location": execution_sample.location,
                 "verification_mode": verification_mode,
                 "verification_command_source": sample.verification_command_source,
-                "allow_test_changes": bool(getattr(args, "allow_test_changes", False)),
                 "refactoring_backend": getattr(args, "refactoring_backend", "direct"),
                 "agent": agent,
                 "status": "OPENCODE_TIMEOUT",
@@ -4619,7 +4577,6 @@ def _run_sample(sample: Sample, run_dir: Path, args: argparse.Namespace) -> dict
         "location": execution_sample.location,
         "verification_mode": verification_mode,
         "verification_command_source": verification_command_source,
-        "allow_test_changes": bool(getattr(args, "allow_test_changes", False)),
         "refactoring_backend": getattr(args, "refactoring_backend", "direct"),
         "agent": agent,
         "status": final_status,
@@ -4738,11 +4695,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Explicit run-wide override. Otherwise each CSV row is used, then project_full.",
     )
     parser.add_argument(
-        "--allow-test-changes",
-        action="store_true",
-        help="Explicitly allow model edits under test-source roots. The controller freezes this policy independently from the selected verification mode.",
-    )
-    parser.add_argument(
         "--refactoring-backend",
         choices=["direct", "idea"],
         default="direct",
@@ -4834,9 +4786,6 @@ def main(argv: list[str] | None = None) -> int:
         ),
         "verification_modes": effective_verification_modes,
         "verification_mode_override": args.verification_mode,
-        "verification_mode_forced_by_test_changes": bool(
-            args.allow_test_changes and args.verification_mode is None
-        ),
         "verification_mode_default": "project_full",
         "verification_command_cli": {
             "build_command": str(args.build_command or ""),

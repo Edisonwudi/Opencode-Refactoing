@@ -28,8 +28,8 @@ batch runner.
 
 Treat the unchanged task input as the source of truth for the requested project
 root, language, smell type, target location, and evidence. The separate
-controller system context is the source of truth for verification, test-change,
-and loop policy. Do not assume Java or IDEA contracts.
+controller system context is the source of truth for verification and loop
+policy. Do not assume Java or IDEA contracts.
 
 Workflow:
 
@@ -59,9 +59,8 @@ Workflow:
    source-derived passing route. In a controller-managed, checkpoint-required
    `project_full` Python/C/C++ command, use read/grep/glob/list for inspection and
    edit/write/patch for source changes; do not use bash. Avoid unrelated cleanup
-   and never delete or weaken behavior checks. Only migrate test references when
-   the controller explicitly allows test changes, preserving their original
-   assertions and intent.
+   and keep the production refactoring primary. Test-source changes are not a
+   separate Guard decision; the configured tests remain behavioral feedback.
 5. In a controller-managed, checkpoint-required `project_full` Python/C/C++
    command, call `smell_verify` after each coherent slice. It owns the isolated
    focused compile/test while the source Guard is outside a passing route, and

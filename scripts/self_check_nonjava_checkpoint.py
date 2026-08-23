@@ -122,10 +122,9 @@ def _check_syntactic_exact_body_peer_contract() -> None:
             assert ambiguous_peer["success"] is False, (smell, ambiguous_peer)
             current = ambiguous_peer["checkpoint"]["current_metrics"]
             assert current["ok"] is False, (smell, current)
-            assert current["error"] == "EXACT_BODY_LINEAGE_AMBIGUOUS", (
-                smell,
-                current,
-            )
+            assert current["error"] == (
+                "GUMTREE_LINEAGE_ISOMORPHIC_BASELINE_PEER_MAPPING"
+            ), (smell, current)
             identity = baseline["metrics"]["finding_identity"]
             peers = identity.get("baseline_exact_body_peers") or []
             assert (
@@ -137,8 +136,8 @@ def _check_syntactic_exact_body_peer_contract() -> None:
                 identity,
             )
 
-            # Deleting the decoy and exact-renaming/moving the real target has
-            # the same observable cardinality. It must not be guessed as PASS.
+            # Deleting the decoy and renaming the real target is observationally
+            # identical when both baseline declarations have the same payload.
             path.write_text(
                 padding
                 + "\n\n"
@@ -157,10 +156,9 @@ def _check_syntactic_exact_body_peer_contract() -> None:
             )
             target_current = ambiguous_target["checkpoint"]["current_metrics"]
             assert target_current["ok"] is False, (smell, target_current)
-            assert target_current["error"] == "EXACT_BODY_LINEAGE_AMBIGUOUS", (
-                smell,
-                target_current,
-            )
+            assert target_current["error"] == (
+                "GUMTREE_LINEAGE_ISOMORPHIC_BASELINE_PEER_MAPPING"
+            ), (smell, target_current)
 
         with tempfile.TemporaryDirectory(prefix=f"nonjava-{smell}-relocation-") as raw:
             project = Path(raw)
@@ -308,7 +306,7 @@ def main() -> int:
     print(
         "Non-Java checkpoint self-check passed: "
         "unchanged=0 reduced=PASS placeholder-line=PASS "
-        "ambiguous-renamed-moved-peers=4 new-relocations=4 cpp-overloads=2"
+        "gumtree-peer-ambiguity=4 new-relocations=4 cpp-overloads=2"
     )
     return 0
 

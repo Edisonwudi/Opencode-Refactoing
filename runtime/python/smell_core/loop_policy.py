@@ -47,7 +47,8 @@ class LoopPolicy:
     allowed_failure_groups: tuple[str, ...] = ("smell", "compile", "test")
     instruction: str = (
         "Read the latest failure_pack, make one narrow corrective edit, and call "
-        "smell_verify again. Respect the test-change policy frozen in c000."
+        "smell_verify again. Keep the production refactoring primary and use the "
+        "configured tests as behavioral feedback."
     )
     sample_deadline_seconds: int = 1800
 
@@ -68,7 +69,6 @@ class ResolvedCommandPolicy:
     task: str
     verification_mode: str
     refactoring_backend: str
-    allow_test_changes: bool
     loop: LoopPolicy
 
     def to_dict(self) -> dict[str, Any]:
@@ -76,7 +76,6 @@ class ResolvedCommandPolicy:
             "task": self.task,
             "verification_mode": self.verification_mode,
             "refactoring_backend": self.refactoring_backend,
-            "allow_test_changes": self.allow_test_changes,
             "loop": self.loop.to_dict(),
         }
 
@@ -296,7 +295,6 @@ def initial_command_loop_state(
         "task": "Continue the current smell refactoring task.",
         "verification_mode": command_payload["verification_mode"],
         "refactoring_backend": command_payload["refactoring_backend"],
-        "allow_test_changes": command_payload["allow_test_changes"],
         "checkpoint_required": command_payload["checkpoint_required"],
         "identity": dict(command_payload["identity"]),
         "loop": dict(command_payload["loop"]),
@@ -377,7 +375,6 @@ def _valid_transfer_policy(value: Any) -> Mapping[str, Any] | None:
         or verification_mode
         not in {"local", "auto", "sample_optimized", "project_full"}
         or backend not in {"direct", "idea"}
-        or not isinstance(policy.get("allow_test_changes"), bool)
         or not isinstance(policy.get("checkpoint_required"), bool)
     ):
         return None
@@ -576,15 +573,10 @@ def validate_transferable_command_loop_state(
         if outcome != "" or signature != "" or confirmation is not False:
             return None
     else:
-        java_identity = str(
-            (_state_record(policy.get("identity")) or {}).get("language") or ""
-        ).lower() == "java"
         for name, nonempty in (
             ("baseline_revision", True),
             ("baseline_tree", False),
             ("production_diff", True),
-            ("test_tree", java_identity),
-            ("verification_config_tree", java_identity),
         ):
             item = candidate.get(name)
             if (
@@ -753,11 +745,6 @@ def parse_command_policy(arguments: str) -> ResolvedCommandPolicy:
         choices=("direct", "idea"),
         default="direct",
     )
-    parser.add_argument(
-        "--allow-test-changes",
-        action="store_true",
-        help="controller-owned opt-in; frozen into c000 before the repair starts",
-    )
     parser.add_argument("--loop-mode", choices=sorted(LOOP_MODES), default="verify-failure")
     parser.add_argument("--max-smell-verify-cycles", type=int, default=10)
     parser.add_argument("--loop-no-progress-limit", type=int, default=3)
@@ -783,7 +770,6 @@ def parse_command_policy(arguments: str) -> ResolvedCommandPolicy:
         task=task,
         verification_mode=parsed.verification_mode,
         refactoring_backend=parsed.refactoring_backend,
-        allow_test_changes=bool(parsed.allow_test_changes),
         loop=LoopPolicy(
             mode=mode,
             max_smell_verify_cycles=parsed.max_smell_verify_cycles,

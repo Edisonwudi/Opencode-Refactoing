@@ -47,14 +47,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--base-url", default="https://api.minimaxi.com/v1")
     parser.add_argument("--api-key-env", default="SMELL_OPENCODE_API_KEY")
     parser.add_argument("--verification-mode", default="sample_optimized")
-    parser.add_argument(
-        "--allow-test-changes",
-        action="store_true",
-        help=(
-            "Allow audited test-source migrations without changing the "
-            "explicit verification mode."
-        ),
-    )
     parser.add_argument("--sample-deadline", type=int, default=1800)
     parser.add_argument("--final-verify-reserve", type=int, default=300)
     parser.add_argument("--smell", action="append", choices=DEFAULT_SMELLS)
@@ -283,8 +275,6 @@ def run_one(
         "--run-name",
         job_name,
     ]
-    if args.allow_test_changes:
-        command.append("--allow-test-changes")
     started = time.monotonic()
     with log_path.open("w", encoding="utf-8") as log:
         try:
@@ -364,7 +354,6 @@ def summarize(
         "effective_concurrency": args.resume_concurrency or args.jobs,
         "sample_deadline": args.sample_deadline,
         "final_verify_reserve": args.final_verify_reserve,
-        "allow_test_changes": args.allow_test_changes,
         "seed": args.seed,
         "results": sorted(results, key=lambda item: int(item["index"])),
     }
@@ -397,7 +386,6 @@ def main() -> int:
             "seed": args.seed,
             "sample_deadline": args.sample_deadline,
             "final_verify_reserve": args.final_verify_reserve,
-            "allow_test_changes": args.allow_test_changes,
         }
         mismatches = {
             key: {"previous": previous_config.get(key), "current": value}
@@ -447,7 +435,6 @@ def main() -> int:
         "base_url": args.base_url,
         "api_key_env": args.api_key_env,
         "requested_verification_mode": args.verification_mode,
-        "allow_test_changes": args.allow_test_changes,
         "verification_mode_counts": dict(
             sorted(
                 collections.Counter(

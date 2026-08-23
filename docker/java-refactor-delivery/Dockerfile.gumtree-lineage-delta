@@ -1,0 +1,8 @@
+ARG BASE_IMAGE=opencode-java-refactor-env:0.1.3-project-full-v7
+FROM ${BASE_IMAGE}
+
+USER root
+COPY runtime/gumtree-lineage/target/gumtree-lineage.jar \
+  /opt/opencode-runtime/gumtree-lineage/gumtree-lineage.jar
+ENV PATH=/opt/buildenv/jdks/temurin-17/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    SMELL_GUMTREE_LINEAGE_JAR=/opt/opencode-runtime/gumtree-lineage/gumtree-lineage.jar

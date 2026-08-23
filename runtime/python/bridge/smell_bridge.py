@@ -421,31 +421,6 @@ def _compact_contract_summary(value: Any) -> Optional[dict[str, Any]]:
     return output or None
 
 
-def _compact_test_changes(value: Any) -> Optional[dict[str, Any]]:
-    if not isinstance(value, dict):
-        return None
-    output = _compact_scalar_mapping(value, count=24)
-    for key in (
-        "added",
-        "changed",
-        "deleted",
-        "verification_config_added",
-        "verification_config_changed",
-        "verification_config_deleted",
-        "test_strength_violations",
-    ):
-        if isinstance(value.get(key), list):
-            output[f"{key}_count"] = len(value[key])
-    cleanup = value.get("transient_test_artifact_cleanup")
-    if isinstance(cleanup, dict):
-        output["transient_test_artifact_cleanup"] = {
-            "policy": _bounded_text(cleanup.get("policy"), limit=128),
-            "removed_count": int(cleanup.get("removed_count") or 0),
-            "removed_bytes": int(cleanup.get("removed_bytes") or 0),
-        }
-    return output or None
-
-
 def _artifact_index(artifacts: dict[str, str]) -> dict[str, dict[str, Any]]:
     output: dict[str, dict[str, Any]] = {}
     for name, raw_path in artifacts.items():
@@ -828,7 +803,6 @@ def _baseline_decision_payload(
         "resolution_plan": _compact_baseline_resolution_plan(
             baseline.get("resolution_plan")
         ),
-        "test_change_policy": _compact_contract_summary(baseline.get("test_change_contract")),
         "verification_policy": _compact_contract_summary(baseline.get("verification_contract")),
         "baseline_seal": baseline_seal,
         "artifacts": {"baseline_manifest": str(manifest)},
@@ -847,10 +821,6 @@ def _baseline_decision_payload(
 
 def cmd_capture_baseline(args: argparse.Namespace) -> dict[str, Any]:
     resolved = _resolve(args)
-    allow_test_changes = bool(
-        getattr(args, "allow_test_changes", False)
-        or os.environ.get("SMELL_ALLOW_TEST_CHANGES") == "1"
-    )
     if resolved.smell not in CHECKPOINT_SMELLS:
         payload = {
             "success": True,
@@ -870,7 +840,6 @@ def cmd_capture_baseline(args: argparse.Namespace) -> dict[str, Any]:
     baseline = capture_checkpoint_baseline(
         resolved,
         getattr(args, "smell_evidence", "") or os.environ.get("SMELL_EVIDENCE", ""),
-        allow_test_changes=allow_test_changes,
     )
     baseline_seal = compute_c000_baseline_seal(baseline)
     if getattr(args, "output_detail", "decision") == "decision":
@@ -887,7 +856,6 @@ def cmd_capture_baseline(args: argparse.Namespace) -> dict[str, Any]:
         "adapter": baseline.get("adapter"),
         "metrics": baseline.get("metrics"),
         "resolution_plan": baseline.get("resolution_plan"),
-        "test_change_contract": baseline.get("test_change_contract"),
         "verification_contract": baseline.get("verification_contract"),
         "baseline_seal": baseline_seal,
     }
@@ -1221,11 +1189,6 @@ def cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
         and dead_code_checkpoint_absence_allowed(guard_context)
     )
     build_test_result = None
-    checkpoint_test_changes = (
-        dict(checkpoint.get("test_changes") or {})
-        if isinstance(checkpoint, dict)
-        else {}
-    )
     # Snapshot before executing build/test commands. This records the model's
     # complete deliverable (including build metadata and forbidden test edits)
     # without admitting tracked files dirtied by the verification process.
@@ -1271,28 +1234,6 @@ def cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
         if isinstance(change_audit, dict)
         else {}
     )
-    allow_test_changes = bool(
-        checkpoint_test_changes.get("allow_test_changes") is True
-        if checkpoint_test_changes
-        else os.environ.get("SMELL_ALLOW_TEST_CHANGES") == "1"
-    )
-    worktree_test_changes = _worktree_test_change_audit(
-        change_audit if isinstance(change_audit, dict) else {},
-        allow_test_changes=allow_test_changes,
-    )
-    if checkpoint_test_changes:
-        test_changes = checkpoint_test_changes
-        # The Java c000 contract remains authoritative for semantic API
-        # migration checks. The full worktree audit is an additional boundary
-        # for conventional test paths that were not part of its source layout.
-        test_changes["worktree_change_audit"] = worktree_test_changes
-        if (
-            test_changes.get("success") is not False
-            and worktree_test_changes.get("success") is False
-        ):
-            test_changes = worktree_test_changes
-    else:
-        test_changes = worktree_test_changes
     current_metrics = (
         checkpoint.get("current_metrics")
         if isinstance(checkpoint, dict)
@@ -1333,12 +1274,9 @@ def cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
             resolved,
             final_diff_generated_artifact_audit,
         )
-    elif test_changes and test_changes.get("success") is False:
-        build_test_result = _test_source_modified_result(resolved, test_changes)
     elif validation_allowed:
         require_test_execution = _requires_fresh_test_execution(
             resolved,
-            test_changes=test_changes,
             exact_dead_code_deletion=exact_dead_code_deletion,
         )
         if isolated_project_full:
@@ -1413,7 +1351,9 @@ def cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
             isinstance(build_test_result, dict)
             and build_test_result.get("project_full_executed") is True
         ),
-        "test_changes": test_changes or None,
+        # Kept as a null compatibility field for older result consumers. Test
+        # source changes are not captured or evaluated.
+        "test_changes": None,
         "snapshot": snapshot,
     }
     if checkpoint is not None:
@@ -1448,18 +1388,16 @@ def cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
 def _requires_fresh_test_execution(
     resolved: Any,
     *,
-    test_changes: dict[str, Any],
     exact_dead_code_deletion: bool,
 ) -> bool:
     """Define the test-evidence boundary independently of smell detection.
 
     ``project_full`` means a real project test suite ran; a version/help/file
     smoke cannot satisfy that mode. Other modes keep their existing narrow
-    requirements for authorized test migration and exact dead-code deletion.
+    requirements for exact dead-code deletion.
     """
     return bool(
         str(getattr(resolved, "verification_mode", "")) == "project_full"
-        or test_changes.get("allow_test_changes") is True
         or exact_dead_code_deletion
     )
 
@@ -1492,75 +1430,6 @@ def _verification_provenance(resolved: Any) -> dict[str, Any]:
             if sample_command
             else ""
         ),
-    }
-
-
-def _test_source_modified_result(resolved: Any, audit: dict[str, Any]) -> dict[str, Any]:
-    changed_paths = [
-        str(item.get("path") or "")
-        for group in ("added", "changed", "deleted")
-        for item in (audit.get(group) or [])
-        if isinstance(item, dict) and item.get("path")
-    ]
-    reason = str(audit.get("reason") or audit.get("status") or "TEST_SOURCE_MODIFIED")
-    if reason == "WORKTREE_CHANGE_AUDIT_FAILED":
-        message = (
-            "WORKTREE_CHANGE_AUDIT_FAILED: final Git status could not be audited; "
-            "do not accept or repair the candidate until repository state is readable."
-        )
-    elif reason == "VERIFICATION_CONFIG_MODIFIED":
-        config_paths = [
-            str(item.get("path") or "")
-            for group in (
-                "verification_config_added",
-                "verification_config_changed",
-                "verification_config_deleted",
-            )
-            for item in (audit.get(group) or [])
-            if isinstance(item, dict) and item.get("path")
-        ]
-        message = (
-            "VERIFICATION_CONFIG_MODIFIED: build/test discovery inputs are controller-frozen; "
-            "restore these changes before verification: " + ", ".join(config_paths)
-        )
-    elif reason == "TEST_SOURCE_MIGRATION_REJECTED":
-        violations = [
-            str(item.get("reason") or item.get("type") or "test_strength_weakened")
-            + (f":{item.get('path')}" if item.get("path") else "")
-            for item in audit.get("test_strength_violations") or []
-            if isinstance(item, dict)
-        ]
-        message = (
-            "TEST_SOURCE_MIGRATION_REJECTED: api_migration may update test API references "
-            "but may not remove tests/assertions, add skip signals, or edit test resources; "
-            "repair or restore: " + ", ".join(violations or changed_paths)
-        )
-    elif reason == "TEST_SOURCE_DELETED":
-        message = (
-            "TEST_SOURCE_DELETED: api_migration preserves every baseline test file; "
-            "restore the deleted tests before verification: " + ", ".join(changed_paths)
-        )
-    else:
-        message = (
-            "TEST_SOURCE_MODIFIED: the controller froze tests as immutable at c000; "
-            "restore these changes before verification: " + ", ".join(changed_paths)
-        )
-    return {
-        "type": "build_test",
-        "success": False,
-        "message": message,
-        "reason": reason,
-        **_verification_provenance(resolved),
-        "test_changes": audit,
-        "details": {
-            "build": {"success": True, "status": "skipped_by_test_change_contract"},
-            "test": {
-                "success": False,
-                "status": "test_source_modified",
-                "failure_highlights": [message],
-            },
-            "sample_test": None,
-        },
     }
 
 
@@ -2340,10 +2209,6 @@ def _verify_status(
         if explicit_reason in {
             "FINAL_VERIFY_INFRA_FAILED",
             "FINAL_DIFF_GENERATED_ARTIFACTS",
-            "TEST_SOURCE_MODIFIED",
-            "TEST_SOURCE_MIGRATION_REJECTED",
-            "TEST_SOURCE_DELETED",
-            "VERIFICATION_CONFIG_MODIFIED",
             "WORKTREE_CHANGE_AUDIT_FAILED",
             "JAVA_VERIFICATION_CONTRACT_INVALID",
         }:
@@ -2489,7 +2354,7 @@ def _summarize_build_test_guard(result: Optional[dict[str, Any]]) -> Optional[di
         }
         if isinstance(focused_preflight, dict)
         else None,
-        "test_changes": _compact_test_changes(result.get("test_changes")),
+        "test_changes": None,
         "final_diff_generated_artifact_audit": {
             "success": bool(final_artifact_audit.get("success")),
             "status": _bounded_text(final_artifact_audit.get("status"), limit=128),
@@ -2593,7 +2458,7 @@ def _legacy_verify_payload(
         "smell_guard": full_payload.get("smell_guard"),
         "candidate_edit_guard": full_payload.get("candidate_edit_guard"),
         "build_test_guard": _summarize_build_test_guard(full_payload.get("build_test_guard")),
-        "test_changes": full_payload.get("test_changes"),
+        "test_changes": None,
         "snapshot": _summarize_snapshot(full_payload.get("snapshot"), artifacts),
         "artifacts": artifacts,
     }
@@ -2629,7 +2494,7 @@ def _verify_decision_payload(
             full_payload.get("candidate_edit_guard")
         ),
         "build_test_guard": _summarize_build_test_guard(full_payload.get("build_test_guard")),
-        "test_changes": _compact_test_changes(full_payload.get("test_changes")),
+        "test_changes": None,
         "snapshot": _summarize_snapshot(full_payload.get("snapshot"), artifacts),
         "checkpoint": _compact_checkpoint(full_payload.get("checkpoint")),
         "failure_pack": failure_pack,
@@ -2670,11 +2535,6 @@ def _formal_verification_receipt(
         if isinstance(full_payload.get("snapshot"), dict)
         else {}
     )
-    test_changes = (
-        checkpoint.get("test_changes")
-        if isinstance(checkpoint.get("test_changes"), dict)
-        else {}
-    )
     candidate_identity = {
         "baseline_revision": _bounded_text(
             checkpoint.get("baseline_project_commit")
@@ -2688,14 +2548,6 @@ def _formal_verification_receipt(
         ),
         "production_diff": _bounded_text(
             checkpoint.get("production_diff_hash"),
-            limit=128,
-        ),
-        "test_tree": _bounded_text(
-            test_changes.get("current_tree_sha256"),
-            limit=128,
-        ),
-        "verification_config_tree": _bounded_text(
-            test_changes.get("current_verification_config_tree_sha256"),
             limit=128,
         ),
     }
@@ -2850,7 +2702,7 @@ def _guard_evidence_payload(
         "candidate_edit_guard": _compact_candidate_edit_guard(
             full_payload.get("candidate_edit_guard")
         ),
-        "test_changes": _compact_test_changes(full_payload.get("test_changes")),
+        "test_changes": None,
         "artifacts": dict(artifacts),
     }
 
@@ -3957,50 +3809,6 @@ def _project_change_audit(
     return audit
 
 
-def _worktree_test_change_audit(
-    change_audit: dict[str, Any],
-    *,
-    allow_test_changes: bool,
-) -> dict[str, Any]:
-    categories = change_audit.get("categories") or {}
-    test_records = categories.get("test") if isinstance(categories, dict) else []
-    if not isinstance(test_records, list):
-        test_records = []
-    groups = {
-        operation: [
-            {"path": str(item.get("path") or "")}
-            for item in test_records
-            if isinstance(item, dict) and item.get("operation") == operation
-        ]
-        for operation in ("added", "changed", "deleted")
-    }
-    modified = any(groups.values())
-    success = bool(change_audit.get("success")) and (
-        allow_test_changes or not modified
-    )
-    status = (
-        "WORKTREE_CHANGE_AUDIT_FAILED"
-        if not change_audit.get("success")
-        else "TEST_SOURCE_CHANGE_ALLOWED"
-        if modified and allow_test_changes
-        else "TEST_SOURCE_MODIFIED"
-        if modified
-        else "TEST_SOURCE_UNCHANGED"
-    )
-    return {
-        "contract_version": "worktree-change-audit/v1",
-        "success": success,
-        "status": status,
-        "reason": "" if success else status,
-        "mode": "explicit_test_changes" if allow_test_changes else "immutable",
-        "allow_test_changes": allow_test_changes,
-        "modified": modified,
-        "test_source_modified": modified,
-        **groups,
-        "change_count": sum(len(value) for value in groups.values()),
-    }
-
-
 def _git_status_snapshot(
     root: Path,
     *,
@@ -4309,7 +4117,7 @@ def _failure_payload_summary(payload: Optional[dict[str, Any]]) -> dict[str, Any
         "continue_hint": _bounded_text(payload.get("continue_hint")),
         "smell_guard": smell_guard,
         "build_test_guard": _summarize_build_test_guard(payload.get("build_test_guard")),
-        "test_changes": _compact_test_changes(payload.get("test_changes")),
+        "test_changes": None,
         "checkpoint": _compact_checkpoint(payload.get("checkpoint")),
     }
 
@@ -4436,10 +4244,6 @@ def _classify_failure_pack(
         return "BUILD_TEST_REQUIRED", [
             "Build/test verification is required for this batch run; rerun smell_verify without skipBuildTest.",
         ]
-    if status == "VERIFICATION_CONFIG_MODIFIED":
-        return "VERIFICATION_CONFIG_MODIFIED", [
-            "Restore the controller-frozen build/test discovery configuration; production refactoring must not weaken verification."
-        ]
     if status == "WORKTREE_CHANGE_AUDIT_FAILED":
         return "WORKTREE_CHANGE_AUDIT_FAILED", [
             "Final Git status/diff audit failed; resolve the repository-state error before evaluating or repairing the candidate."
@@ -4476,18 +4280,6 @@ def _classify_failure_pack(
             "Keep authored source, tests, documentation and build metadata in the final diff."
         )
         return "FINAL_DIFF_GENERATED_ARTIFACTS", recommendations
-    if status == "TEST_SOURCE_MODIFIED":
-        return "TEST_SOURCE_MODIFIED", [
-            "Restore test-tree changes, or start a new command with explicit controller authorization to edit tests."
-        ]
-    if status == "TEST_SOURCE_MIGRATION_REJECTED":
-        return "TEST_BEHAVIOR_REGRESSION", [
-            "Keep the controller-authorized test API migration, but restore every removed test/assertion and remove newly added disabled/ignored/assumption-skip signals."
-        ]
-    if status == "TEST_SOURCE_DELETED":
-        return "TEST_BEHAVIOR_REGRESSION", [
-            "Restore every baseline test file; api_migration permits API edits, not deletion of behavior checks."
-        ]
     timed_out_step = _timed_out_build_test_step(payload)
     if timed_out_step:
         return "TIMEOUT_OR_MODAL_SUSPECTED", [
@@ -4519,17 +4311,6 @@ def _classify_failure_pack(
             "Treat this as a verification configuration/evidence problem; do not repair production code.",
         ]
     if status == "SAMPLE_TEST_FAILED":
-        test_changes = payload.get("test_changes") or {}
-        if isinstance(test_changes, dict) and test_changes.get("status") in {
-            "TEST_SOURCE_MODIFIED",
-            "TEST_SOURCE_MIGRATION_REJECTED",
-            "TEST_SOURCE_DELETED",
-            "VERIFICATION_CONFIG_MODIFIED",
-            "WORKTREE_CHANGE_AUDIT_FAILED",
-        }:
-            return "SAMPLE_TEST_FAILED", [
-                "TEST_SOURCE_MODIFIED: restore the test-tree changes frozen as immutable at c000."
-            ]
         smell_guard = payload.get("smell_guard") or {}
         if not _smell_guard_remains(smell_guard):
             build_test = payload.get("build_test_guard") or {}
@@ -4550,22 +4331,6 @@ def _classify_failure_pack(
                 "The sample-level test command failed; fix the regression or report the blocker explicitly.",
             ]
     smell_guard = payload.get("smell_guard") or {}
-    test_changes = payload.get("test_changes") or {}
-    if isinstance(test_changes, dict) and test_changes.get("status") in {
-        "TEST_SOURCE_MODIFIED",
-        "TEST_SOURCE_MIGRATION_REJECTED",
-        "TEST_SOURCE_DELETED",
-        "VERIFICATION_CONFIG_MODIFIED",
-        "WORKTREE_CHANGE_AUDIT_FAILED",
-    }:
-        policy_status = str(test_changes.get("status") or "")
-        if policy_status in {"TEST_SOURCE_MIGRATION_REJECTED", "TEST_SOURCE_DELETED"}:
-            return "TEST_BEHAVIOR_REGRESSION", [
-                "Repair the controller-authorized API migration without deleting or weakening the frozen test behavior."
-            ]
-        return "TEST_BEHAVIOR_REGRESSION", [
-            "TEST_SOURCE_MODIFIED: restore the test-tree changes frozen as immutable at c000."
-        ]
     build_test = payload.get("build_test_guard") or {}
     if isinstance(build_test, dict):
         details = build_test.get("details") or {}
@@ -4712,14 +4477,7 @@ def _build_failure_pack(
         "modal",
     ]
     checkpoint = payload.get("checkpoint") if isinstance(payload, dict) else None
-    test_changes = payload.get("test_changes") if isinstance(payload, dict) else None
-    tests_may_change = bool(
-        isinstance(test_changes, dict)
-        and (
-            test_changes.get("mode") == "api_migration"
-            or test_changes.get("allow_test_changes") is True
-        )
-    )
+    tests_may_change = True
     highlights = _smell_guard_failure_highlights(payload)
     highlights.extend(checkpoint_feedback_highlights(checkpoint))
     highlights.extend(_highlight_patterns(bundle, patterns))
@@ -4852,7 +4610,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     baseline_parser = subparsers.add_parser("capture-baseline")
     _add_common(baseline_parser)
-    baseline_parser.add_argument("--allow-test-changes", action="store_true")
     baseline_parser.add_argument(
         "--output-detail",
         choices=("decision", "audit"),

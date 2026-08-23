@@ -22,6 +22,11 @@ from .exact_body_peers import (
     classify_frozen_function_lineage,
     function_peer_identity,
 )
+from .lineage import (
+    GUMTREE_LINEAGE_CONTRACT,
+    DeclarationIdentity,
+    resolve_project_declaration_lineage,
+)
 
 
 FEATURE_ENVY_TARGET_CONTRACT = "frozen-target-detector-elimination-v1"
@@ -84,13 +89,7 @@ def feature_envy_target_snapshot(
     *,
     changed_patch: str | None = None,
 ) -> dict[str, Any]:
-    """Evaluate only the frozen source location and exact-body relocations.
-
-    Declaration names, owners, parameter lists, and patch-hunk layout are not
-    acceptance conditions.  If the old location no longer contains a target,
-    the finding is eliminated unless the same normalized body is still present
-    in the explicit target file and still satisfies the Feature Envy detector.
-    """
+    """Evaluate the frozen declaration after exact or GumTree lineage tracking."""
     del changed_patch
     language = str(getattr(config, "language", "") or "").lower()
     if language not in _NONJAVA_LANGUAGES:
@@ -211,6 +210,8 @@ def _capture_baseline_target(
         "declared_name": str(selected.declared_name or ""),
         "declared_owner": str(selected.owner_qualified_name or ""),
         "begin_line": int(selected.start_line),
+        "end_line": int(selected.end_line),
+        "lineage_contract": GUMTREE_LINEAGE_CONTRACT,
         "parameter_fingerprints": list(
             selected_record["parameter_fingerprints"]
         ),
@@ -265,6 +266,14 @@ def _evaluate_frozen_target(
     receiver: str,
     frozen_identity: dict[str, Any],
 ) -> dict[str, Any]:
+    if frozen_identity.get("lineage_contract") == GUMTREE_LINEAGE_CONTRACT:
+        return _evaluate_gumtree_target(
+            config,
+            target=target,
+            relative_file=relative_file,
+            receiver=receiver,
+            frozen_identity=frozen_identity,
+        )
     if not target.file_path.is_file():
         return _target_absent(relative_file, receiver, frozen_identity, file_exists=False)
     syntax_witnesses = source_syntax_issue_witnesses(
@@ -438,6 +447,157 @@ def _evaluate_frozen_target(
     if current_identity_snapshot is not None:
         return current_identity_snapshot
     return _target_absent(relative_file, receiver, frozen_identity, file_exists=True)
+
+
+def _evaluate_gumtree_target(
+    config: Any,
+    *,
+    target: Any,
+    relative_file: str,
+    receiver: str,
+    frozen_identity: dict[str, Any],
+) -> dict[str, Any]:
+    baseline_commit = str(getattr(config, "baseline_commit", "") or "")
+    begin = frozen_identity.get("begin_line")
+    end = frozen_identity.get("end_line")
+    if (
+        not baseline_commit
+        or not isinstance(begin, int)
+        or not isinstance(end, int)
+    ):
+        return _failure(
+            "GUMTREE_LINEAGE_BASELINE_UNAVAILABLE",
+            file=relative_file,
+            finding_identity=frozen_identity,
+        )
+    candidate_paths = tuple(
+        sorted(
+            {
+                relative_file,
+                *(
+                    str(value).replace("\\", "/")
+                    for value in tuple(
+                        getattr(config, "lineage_candidate_files", ()) or ()
+                    )
+                ),
+            }
+        )
+    )
+    signatures: list[tuple[str, Any]] = []
+    try:
+        for path in candidate_paths:
+            source = Path(config.project_root) / path
+            if not source.is_file():
+                continue
+            signatures.extend(
+                (path, signature)
+                for signature in function_signatures_in_file(
+                    source,
+                    str(config.language),
+                )
+            )
+    except Exception as exc:
+        return _failure(
+            "target_file_parse_failed",
+            file=relative_file,
+            finding_identity=frozen_identity,
+            detail=f"{type(exc).__name__}: {exc}",
+        )
+    frozen = DeclarationIdentity(
+        language=str(config.language),
+        path=relative_file,
+        name=str(frozen_identity.get("declared_name") or ""),
+        owner=str(frozen_identity.get("declared_owner") or ""),
+        parameter_fingerprints=tuple(
+            str(value)
+            for value in list(
+                frozen_identity.get("parameter_fingerprints") or ()
+            )
+        ),
+        begin_line=begin,
+        end_line=end,
+    )
+    declarations = tuple(
+        DeclarationIdentity(
+            language=str(config.language),
+            path=path,
+            name=str(signature.name or ""),
+            owner=str(signature.owner_qualified_name or ""),
+            parameter_fingerprints=tuple(
+                str(value) for value in signature.parameter_fingerprints
+            ),
+            begin_line=int(signature.start_line),
+            end_line=int(signature.end_line),
+        )
+        for path, signature in signatures
+    )
+    lineage = resolve_project_declaration_lineage(
+        config.project_root,
+        baseline_commit,
+        frozen,
+        candidate_paths=candidate_paths,
+        current_declarations=declarations,
+    )
+    if lineage.status == "unresolved":
+        reason = re.sub(r"[^A-Za-z0-9]+", "_", lineage.reason).strip("_").upper()
+        return _failure(
+            f"GUMTREE_LINEAGE_{reason or 'UNRESOLVED'}",
+            file=relative_file,
+            finding_identity=frozen_identity,
+        )
+    if lineage.status == "deleted":
+        return _target_absent(
+            relative_file,
+            receiver,
+            frozen_identity,
+            file_exists=target.file_path.is_file(),
+        )
+    declaration = lineage.declaration
+    matches = [
+        (path, signature)
+        for path, signature in signatures
+        if declaration is not None
+        and path == declaration.path
+        and int(signature.start_line) == declaration.begin_line
+        and int(signature.end_line) == declaration.end_line
+    ]
+    if len(matches) != 1:
+        return _failure(
+            "GUMTREE_LINEAGE_MAPPED_DECLARATION_MISSING",
+            file=relative_file,
+            finding_identity=frozen_identity,
+        )
+    path, signature = matches[0]
+    current_target = replace(
+        target,
+        project_path=Path(path),
+        file_path=Path(config.project_root) / path,
+        method=signature.name,
+        line=signature.start_line,
+    )
+    snapshot = _snapshot_for_signature(
+        config,
+        target=current_target,
+        signature=signature,
+        relative_file=path,
+        receiver=receiver,
+        identity=frozen_identity,
+    )
+    if snapshot.get("ok") is True:
+        snapshot["exact_relocation_detected"] = bool(
+            snapshot.get("finding_present")
+        ) and any(
+            (
+                declaration.path != relative_file,
+                declaration.name != frozen.name,
+                declaration.owner != frozen.owner,
+                declaration.parameter_fingerprints
+                != frozen.parameter_fingerprints,
+                declaration.begin_line != frozen.begin_line,
+                declaration.end_line != frozen.end_line,
+            )
+        )
+    return snapshot
 
 
 def _snapshot_for_signature(

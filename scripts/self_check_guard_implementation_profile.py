@@ -20,9 +20,7 @@ from smell_core.checkpoint_adapters import (  # noqa: E402
     _smell_core_module_path,
     detector_profile_for,
 )
-from smell_core.exact_body_peers import (  # noqa: E402
-    BASELINE_EXACT_BODY_PEER_CONTRACT,
-)
+from smell_core.lineage import GUMTREE_LINEAGE_CONTRACT  # noqa: E402
 from smell_core.loop_policy import CHECKPOINT_SMELLS  # noqa: E402
 
 
@@ -156,22 +154,20 @@ def main() -> int:
             language="python",
             smell=smell,
         ))
-        assert profile["version"].endswith(f"/{smell}/v5"), profile
-        assert profile["baseline_peer_contract"] == (
-            BASELINE_EXACT_BODY_PEER_CONTRACT
-        ), profile
+        assert profile["version"].endswith(f"/{smell}/v6"), profile
+        assert profile["selection_contract"] == GUMTREE_LINEAGE_CONTRACT, profile
+        assert "baseline_peer_contract" not in profile, profile
     for smell, version in (
-        ("feature_envy", 8),
-        ("mysterious_name", 9),
+        ("feature_envy", 9),
+        ("mysterious_name", 10),
     ):
         profile = detector_profile_for(SimpleNamespace(
             language="python",
             smell=smell,
         ))
         assert profile["version"].endswith(f"/{smell}/v{version}"), profile
-        assert profile["baseline_peer_contract"] == (
-            BASELINE_EXACT_BODY_PEER_CONTRACT
-        ), profile
+        assert profile["relocation_check"] == GUMTREE_LINEAGE_CONTRACT, profile
+        assert "baseline_peer_contract" not in profile, profile
     clone_nonjava = detector_profile_for(SimpleNamespace(
         language="python",
         smell="code_clone_type1",
@@ -193,7 +189,7 @@ def main() -> int:
     print(
         "guard implementation profile self-check PASS "
         f"smells={len(CHECKPOINT_SMELLS)} retired_fields=absent "
-        "nonjava_exact_peer_profiles=7"
+        "nonjava_gumtree_profiles=6"
     )
     return 0
 

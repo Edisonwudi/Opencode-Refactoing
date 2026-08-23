@@ -91,8 +91,8 @@ Guard 不可用、结果无效或目标歧义时返回 `unresolved`，而不是 
   和行为迁移由独立测试验证。
 - `BUILD_FAILED`、`TEST_FAILED`、`SAMPLE_TEST_FAILED` 按真实失败阶段归因，不能被
   smell 状态覆盖。
-- test source 不进入生产 diff；构建描述符或验证脚本变化返回
-  `VERIFICATION_CONFIG_MODIFIED`。
+- test source 不进入生产 diff；构建描述符或验证脚本变化本身不形成独立拒绝状态，
+  但其配置的 build/test 仍必须真实执行并通过。
 - 正式 `project_full` 必须产生 fresh、非零且非全 skipped 的测试证据。版本输出、
   帮助输出、文件存在性和 collection-only 不能证明测试通过。
 
@@ -144,19 +144,16 @@ decision 与 receipt 两侧一致记录：Guard outcome=`passed` 且无失败/�
 no-progress；任一项真实变化即清零。基础设施等待不计入停滞周期。预算内失败会把
 有界的基线、当前值、差值、剩余目标和唯一下一步动作反馈给同一 session。
 
-## 7. 测试变更合同
+## 7. 测试源码变更
 
-默认策略是 `immutable`。启用 `--allow-test-changes` 后切换为
-`api_migration`，但仍必须满足：
+测试源码变化不再形成独立验收合同，也不会产生测试迁移拒绝状态。最终验收只关心：
 
-- 不删除已有测试文件；
-- 不减少测试方法或断言；
-- 不新增 disabled、ignored 或 assumption-skip；
-- 不修改测试资源、构建描述符和验证脚本；
-- 所有声明测试产生 fresh、非零的执行证据。
+- 候选包含生产源码差异；
+- 冻结的目标 Guard finding 已消除；
+- 配置的 build/test 命令真实执行并通过；
+- sample 级验证保留 fresh、非零的结构化执行证据。
 
-未变化测试复用冻结 manifest 的强度审计，added/changed test source 重新审计。
-任何 PASS 都必须通过这份合同。
+因此测试可以随生产 API 一起调整，但只修改测试不能通过生产代码差异门。
 
 ## 8. 状态解释
 

@@ -21,6 +21,12 @@ from ..guard_scope import (
     GuardScopeError,
     read_current_bytes,
 )
+from ..lineage import (
+    GUMTREE_LINEAGE_CONTRACT,
+    DeclarationIdentity,
+    DeclarationLineage,
+    resolve_project_declaration_lineage,
+)
 from ..location import LocationTarget, parse_location_descriptor
 from .detector_utils import (
     erase_java_type,
@@ -30,7 +36,7 @@ from .detector_utils import (
 
 
 LONG_PARAMETER_LIST_THRESHOLD = 6
-LONG_PARAMETER_LIST_PROFILE_ID = "java-target-lpl-guard/v2"
+LONG_PARAMETER_LIST_PROFILE_ID = "java-target-lpl-guard/v3"
 DATA_CLUMPS_OCCURRENCE_THRESHOLD = 3
 DATA_CLUMPS_CLASS_THRESHOLD = 3
 DATA_CLUMPS_METHOD_NAME_THRESHOLD = 2
@@ -142,6 +148,8 @@ def evaluate_long_parameter_list_guard(
     selector: Mapping[str, Any] | None,
     *,
     analysis_files: Iterable[str | Path] | None = None,
+    lineage_candidate_files: Iterable[str | Path] | None = None,
+    baseline_commit: str = "",
 ) -> dict[str, Any]:
     """Evaluate the frozen long-signature target in an explicit file scope.
 
@@ -159,6 +167,7 @@ def evaluate_long_parameter_list_guard(
         root = _project_root(project_root)
         target = _coerce_location(root, location)
         explicit_analysis = _normalize_paths(root, analysis_files or ())
+        explicit_lineage = _normalize_paths(root, lineage_candidate_files or ())
         target_file = _relative_path(root, target.file_path)
         scope_files = tuple(sorted({target_file, *explicit_analysis}))
         parsed = _parse_scope(root, scope_files)
@@ -240,12 +249,13 @@ def evaluate_long_parameter_list_guard(
         baseline_siblings = _baseline_sibling_overloads(entity_identity)
         if identity_complete and (
             entity_identity.get("profile_id") != LONG_PARAMETER_LIST_PROFILE_ID
-            or baseline_siblings is None
+            or entity_identity.get("lineage_contract")
+            != GUMTREE_LINEAGE_CONTRACT
         ):
             violations.append(
                 _violation(
                     "BASELINE_LPL_PROFILE_MISMATCH",
-                    "Long Parameter List baseline sibling identity contract is unavailable",
+                    "Long Parameter List GumTree lineage contract is unavailable",
                 )
             )
             return _result(
@@ -300,12 +310,13 @@ def evaluate_long_parameter_list_guard(
                     "begin_line": match.begin_line,
                     "end_line": match.end_line,
                     "profile_id": LONG_PARAMETER_LIST_PROFILE_ID,
+                    "lineage_contract": GUMTREE_LINEAGE_CONTRACT,
+                    # Retained as capture evidence for baseline audits. The
+                    # verification path below is GumTree-authoritative and
+                    # does not use peer scoring or quota consumption.
                     "baseline_sibling_overload_identities": [
                         item.witness()
-                        for item in sorted(
-                            parsed.callables,
-                            key=_callable_sort_key,
-                        )
+                        for item in sorted(parsed.callables, key=_callable_sort_key)
                         if item != match
                         and item.file == match.file
                         and _same_frozen_owner(item.owner, match.owner)
@@ -313,6 +324,85 @@ def evaluate_long_parameter_list_guard(
                     ],
                 }
             witness["target"] = match.witness()
+            return _result(
+                ok=True,
+                target_match_count=1,
+                target_smell_present=(
+                    parameter_count >= LONG_PARAMETER_LIST_THRESHOLD
+                ),
+                target_missing=False,
+                objectives={"parameter_count": parameter_count},
+                entity_identity=entity_identity,
+                witness=witness,
+                guard_violations=violations,
+            )
+
+        if identity_complete and baseline_commit:
+            lineage_scope = _parse_scope(
+                root,
+                tuple(sorted(set(parsed.files).union(explicit_lineage))),
+            )
+            lineage = _resolve_lpl_lineage(
+                root,
+                baseline_commit,
+                entity_identity,
+                lineage_scope,
+            )
+            witness["declaration_lineage"] = _lineage_witness(lineage)
+            if lineage.status == "unresolved":
+                violations.append(
+                    _violation(
+                        "TARGET_LINEAGE_UNRESOLVED",
+                        "GumTree could not establish one verifiable declaration successor",
+                        lineage_reason=lineage.reason,
+                        lineage_error=lineage.error,
+                    )
+                )
+                return _result(
+                    ok=False,
+                    target_match_count=0,
+                    target_smell_present=False,
+                    target_missing=False,
+                    objectives={},
+                    entity_identity=entity_identity,
+                    witness=witness,
+                    guard_violations=violations,
+                )
+            if lineage.status == "deleted":
+                return _result(
+                    ok=True,
+                    target_match_count=0,
+                    target_smell_present=False,
+                    target_missing=True,
+                    objectives={"parameter_count": 0},
+                    entity_identity=entity_identity,
+                    witness=witness,
+                    guard_violations=violations,
+                )
+            successor = _callable_for_lineage(
+                lineage_scope.callables,
+                lineage,
+            )
+            if successor is None:
+                violations.append(
+                    _violation(
+                        "TARGET_LINEAGE_UNRESOLVED",
+                        "GumTree successor does not resolve to one parsed declaration",
+                        lineage_reason="mapped_declaration_not_found",
+                    )
+                )
+                return _result(
+                    ok=False,
+                    target_match_count=0,
+                    target_smell_present=False,
+                    target_missing=False,
+                    objectives={},
+                    entity_identity=entity_identity,
+                    witness=witness,
+                    guard_violations=violations,
+                )
+            parameter_count = len(successor.parameter_types)
+            witness["target"] = successor.witness()
             return _result(
                 ok=True,
                 target_match_count=1,
@@ -1304,6 +1394,90 @@ def _identity_line_span(
     ):
         return None
     return begin, end
+
+
+def _resolve_lpl_lineage(
+    project_root: Path,
+    baseline_commit: str,
+    identity: Mapping[str, Any],
+    parsed: _ParsedScope,
+) -> DeclarationLineage:
+    span = _identity_line_span(identity)
+    frozen_file = str(identity.get("file") or "").strip()
+    if span is None or not frozen_file:
+        return DeclarationLineage(
+            status="unresolved",
+            reason="baseline_identity_invalid",
+        )
+    frozen = DeclarationIdentity(
+        language="java",
+        path=frozen_file,
+        name=str(identity.get("method") or ""),
+        owner=str(identity.get("class") or ""),
+        parameter_fingerprints=_type_tuple(identity.get("parameter_types")),
+        begin_line=span[0],
+        end_line=span[1],
+    )
+    current = tuple(
+        DeclarationIdentity(
+            language="java",
+            path=item.file,
+            name=item.method,
+            owner=item.owner,
+            parameter_fingerprints=tuple(item.parameter_types),
+            begin_line=item.begin_line,
+            end_line=item.end_line,
+        )
+        for item in parsed.callables
+    )
+    return resolve_project_declaration_lineage(
+        project_root,
+        baseline_commit,
+        frozen,
+        candidate_paths=parsed.files,
+        current_declarations=current,
+    )
+
+
+def _lineage_witness(lineage: DeclarationLineage) -> dict[str, Any]:
+    declaration = lineage.declaration
+    return {
+        "contract": GUMTREE_LINEAGE_CONTRACT,
+        "status": lineage.status,
+        "reason": lineage.reason,
+        "error": lineage.error,
+        "declaration": (
+            {
+                "file": declaration.path,
+                "class": declaration.owner,
+                "method": declaration.name,
+                "parameter_types": list(
+                    declaration.parameter_fingerprints
+                ),
+                "begin_line": declaration.begin_line,
+                "end_line": declaration.end_line,
+            }
+            if declaration is not None
+            else None
+        ),
+    }
+
+
+def _callable_for_lineage(
+    callables: Sequence[_JavaCallable],
+    lineage: DeclarationLineage,
+) -> _JavaCallable | None:
+    declaration = lineage.declaration
+    if declaration is None:
+        return None
+    matches = [
+        item
+        for item in callables
+        if item.file == declaration.path
+        and item.begin_line == declaration.begin_line
+        and item.end_line == declaration.end_line
+    ]
+    return matches[0] if len(matches) == 1 else None
 
 
 def _baseline_sibling_overloads(

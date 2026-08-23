@@ -13,6 +13,12 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 from ..analysis import method_basename
+from ..lineage import (
+    GUMTREE_LINEAGE_CONTRACT,
+    DeclarationIdentity,
+    DeclarationLineage,
+    resolve_project_declaration_lineage,
+)
 from ..location import LocationTarget, parse_location_descriptor
 from ..target_context import validate_target_context
 from . import semantic_detector as semantic
@@ -146,6 +152,7 @@ def evaluate_target_semantic_guard(
         Sequence[Sequence[int] | Mapping[str, int]],
     ]
     | None = None,
+    baseline_commit: str = "",
 ) -> dict[str, Any]:
     """Re-evaluate one frozen target inside its target-plus-change scope.
 
@@ -180,20 +187,45 @@ def evaluate_target_semantic_guard(
         if semantic.scoped_model_has_parse_errors(model):
             raise ValueError("SCOPED_SOURCE_PARSE_UNRESOLVED")
         findings = _run_evaluator(normalized_smell, model)
-        declarations = _identity_declarations(
-            normalized_smell,
-            model,
-            baseline_identity,
+        current_identity: Mapping[str, Any] = baseline_identity
+        lineage: DeclarationLineage | None = None
+        if normalized_smell == "feature_envy" and baseline_commit:
+            if baseline_identity.get("lineage_contract") != GUMTREE_LINEAGE_CONTRACT:
+                raise ValueError("BASELINE_TARGET_LINEAGE_CONTRACT_MISSING")
+            lineage = _resolve_semantic_method_lineage(
+                root,
+                baseline_commit,
+                baseline_identity,
+                model,
+            )
+            if lineage.status == "unresolved":
+                raise ValueError(
+                    f"TARGET_LINEAGE_UNRESOLVED:{lineage.reason}:{lineage.error}"
+                )
+            if lineage.status == "mapped":
+                current_identity = _mapped_semantic_identity(
+                    baseline_identity,
+                    lineage,
+                    model,
+                )
+        declarations = (
+            []
+            if lineage is not None and lineage.status == "deleted"
+            else _identity_declarations(
+                normalized_smell,
+                model,
+                current_identity,
+            )
         )
         matches = [
             item
             for item in findings
             if _same_identity(
                 normalized_smell,
-                baseline_identity,
+                current_identity,
                 _finding_identity(normalized_smell, item, model),
             )
-        ]
+        ] if not (lineage is not None and lineage.status == "deleted") else []
     except Exception as exc:
         return _analysis_failed(exc, entity_identity=dict(baseline_identity))
 
@@ -202,12 +234,18 @@ def evaluate_target_semantic_guard(
         violations.append("TARGET_SMELL_REMAINS")
     if len(matches) > 1:
         violations.append("TARGET_AMBIGUOUS")
-    relocations = _relocations(
-        normalized_smell,
-        findings,
-        matches,
-        model,
-        baseline,
+    relocations = (
+        []
+        if normalized_smell == "feature_envy"
+        and baseline_commit
+        and baseline_identity.get("lineage_contract") == GUMTREE_LINEAGE_CONTRACT
+        else _relocations(
+            normalized_smell,
+            findings,
+            matches,
+            model,
+            baseline,
+        )
     )
     violations.extend(
         f"FEATURE_ENVY_RELOCATED:{_finding_label(item)}"
@@ -219,7 +257,23 @@ def evaluate_target_semantic_guard(
         _finding_witness(normalized_smell, item, model, role="target")
         for item in matches[:1]
     ]
-    if not witness and declarations:
+    if lineage is not None:
+        declaration = lineage.declaration
+        witness.insert(
+            0,
+            {
+                "role": "declaration_lineage",
+                "contract": GUMTREE_LINEAGE_CONTRACT,
+                "status": lineage.status,
+                "reason": lineage.reason,
+                "file": declaration.path if declaration is not None else "",
+                "begin_line": (
+                    declaration.begin_line if declaration is not None else 0
+                ),
+                "end_line": declaration.end_line if declaration is not None else 0,
+            },
+        )
+    if not matches and declarations:
         witness.append(
             _declaration_witness(
                 normalized_smell,
@@ -415,11 +469,97 @@ def _finding_identity(
         ),
         "method": _stable_method(finding.method),
     }
+    if record is not None:
+        identity.update(
+            {
+                "begin_line": int(record.begin_line),
+                "end_line": int(record.end_line),
+                "parameter_types": list(record.parameter_types),
+                "lineage_contract": GUMTREE_LINEAGE_CONTRACT,
+            }
+        )
     if smell == "refused_bequest":
         identity["parent"] = str(finding.attributes.get("parent") or "")
     if smell == "dead_code":
         identity["kind"] = str(finding.attributes.get("kind") or "")
     return identity
+
+
+def _resolve_semantic_method_lineage(
+    project_root: Path,
+    baseline_commit: str,
+    identity: Mapping[str, Any],
+    model: semantic.ProjectModel,
+) -> DeclarationLineage:
+    frozen_file = str(identity.get("file") or "")
+    begin = identity.get("begin_line")
+    end = identity.get("end_line")
+    if (
+        not baseline_commit
+        or not frozen_file
+        or not isinstance(begin, int)
+        or not isinstance(end, int)
+    ):
+        return DeclarationLineage("unresolved", "baseline_identity_invalid")
+    frozen = DeclarationIdentity(
+        language="java",
+        path=frozen_file,
+        name=method_basename(str(identity.get("method") or "")) or "",
+        owner=str(identity.get("class") or ""),
+        parameter_fingerprints=tuple(
+            str(value) for value in list(identity.get("parameter_types") or ())
+        ),
+        begin_line=begin,
+        end_line=end,
+    )
+    current = tuple(
+        DeclarationIdentity(
+            language="java",
+            path=str(item.file),
+            name=str(item.method_name),
+            owner=str(item.owner_qualified_name),
+            parameter_fingerprints=tuple(str(value) for value in item.parameter_types),
+            begin_line=int(item.begin_line),
+            end_line=int(item.end_line),
+        )
+        for item in model.methods
+    )
+    return resolve_project_declaration_lineage(
+        project_root,
+        baseline_commit,
+        frozen,
+        candidate_paths=tuple(sorted({str(item.file) for item in model.methods})),
+        current_declarations=current,
+    )
+
+
+def _mapped_semantic_identity(
+    baseline_identity: Mapping[str, Any],
+    lineage: DeclarationLineage,
+    model: semantic.ProjectModel,
+) -> dict[str, Any]:
+    declaration = lineage.declaration
+    if declaration is None:
+        raise ValueError("TARGET_LINEAGE_MAPPED_DECLARATION_MISSING")
+    records = [
+        item
+        for item in model.methods
+        if str(item.file) == declaration.path
+        and int(item.begin_line) == declaration.begin_line
+        and int(item.end_line) == declaration.end_line
+    ]
+    if len(records) != 1:
+        raise ValueError("TARGET_LINEAGE_MAPPED_DECLARATION_MISSING")
+    record = records[0]
+    return {
+        **dict(baseline_identity),
+        "file": str(record.file),
+        "class": str(record.owner_qualified_name),
+        "method": _stable_method(record.method_signature),
+        "begin_line": int(record.begin_line),
+        "end_line": int(record.end_line),
+        "parameter_types": list(record.parameter_types),
+    }
 
 
 def _same_identity(

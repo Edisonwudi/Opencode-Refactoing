@@ -193,6 +193,8 @@ class ResolvedRunConfig:
     # ``finding_contract`` remains only for non-Java checkpoint compatibility.
     guard_contract: Dict[str, Any] = field(default_factory=dict)
     guard_scope: Any = None
+    baseline_commit: str = ""
+    lineage_candidate_files: tuple[str, ...] = ()
 
     @property
     def verification_cwd(self) -> Path:
@@ -242,6 +244,8 @@ class ResolvedRunConfig:
             "target_context": copy.deepcopy(self.target_context),
             "finding_contract": copy.deepcopy(self.finding_contract),
             "guard_contract": copy.deepcopy(self.guard_contract),
+            "baseline_commit": self.baseline_commit,
+            "lineage_candidate_files": list(self.lineage_candidate_files),
             "guard_scope": (
                 {
                     "changed_files": list(self.guard_scope.changed_files),

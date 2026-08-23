@@ -227,7 +227,7 @@ def _assert_syntax_fail(result: dict[str, object], label: str) -> None:
     )
 
 
-def _assert_exact_lineage_unresolved(
+def _assert_gumtree_lineage_unresolved(
     result: dict[str, object],
     label: str,
 ) -> None:
@@ -236,7 +236,7 @@ def _assert_exact_lineage_unresolved(
         dict(result.get("checkpoint") or {}).get("current_metrics") or {}
     )
     assert current.get("ok") is False, (label, current)
-    assert current.get("error") == "EXACT_BODY_LINEAGE_AMBIGUOUS", (
+    assert current.get("error") == "GUMTREE_LINEAGE_ISOMORPHIC_BASELINE_PEER_MAPPING", (
         label,
         current,
     )
@@ -642,10 +642,7 @@ def _assert_baseline_exact_body_peer_is_not_relocation() -> None:
             location,
             evidence,
         )
-        _assert_exact_lineage_unresolved(
-            repaired,
-            "python/renamed-moved-baseline-exact-body-peer",
-        )
+        _assert_pass(repaired, "python/renamed-moved-baseline-exact-body-peer")
         identity = dict(dict(baseline.get("metrics") or {}).get("finding_identity") or {})
         peers = list(identity.get("baseline_exact_body_peers") or [])
         assert (
@@ -668,7 +665,7 @@ def _assert_baseline_exact_body_peer_is_not_relocation() -> None:
             location,
             evidence,
         )
-        _assert_exact_lineage_unresolved(
+        _assert_gumtree_lineage_unresolved(
             ambiguous_target,
             "python/deleted-decoy-real-target-relocation",
         )
@@ -804,7 +801,8 @@ def main() -> int:
     print(
         "non-Java Mysterious Name self-check passed: "
         "Python/C/C++ rename/deletion and placeholder-line accepted; "
-        "renamed/moved baseline exact peer unresolved; exact relocation rejected; "
+        "baseline peer kept distinct; isomorphic single successor unresolved; "
+        "mapped relocation rejected; "
         "C++ overload excluded; explicit cohorts=4 dataset-aligned=3"
     )
     return 0

@@ -408,11 +408,10 @@ check(
     "project_full_is_effective_default",
     R._effective_verification_mode(
         loaded[0],
-        argparse.Namespace(verification_mode=None, allow_test_changes=False),
+        argparse.Namespace(verification_mode=None),
     ),
     "project_full",
 )
-check("test_changes_default_forbidden", parsed.allow_test_changes, False)
 check("direct_backend_is_default", parsed.refactoring_backend, "direct")
 check(
     "idea_backend_is_explicit",
@@ -490,12 +489,12 @@ child.wait()
                 os.killpg(child_pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-check(
-    "test_changes_explicit_opt_in",
-    parser.parse_args(["--dataset", "/tmp/input.csv", "--allow-test-changes"]).allow_test_changes,
-    True,
-)
-for removed_flag in ("--timeout", "--verify-timeout", "--opencode-log-idle-timeout"):
+for removed_flag in (
+    "--timeout",
+    "--verify-timeout",
+    "--opencode-log-idle-timeout",
+    "--allow-test-changes",
+):
     try:
         with contextlib.redirect_stderr(io.StringIO()):
             parser.parse_args(["--dataset", "/tmp/input.csv", removed_flag, "1"])
@@ -840,19 +839,16 @@ for name, raw in [
         failures.append(f"{name}: expected ValueError")
     except ValueError as exc:
         check_true(name, str(exc).startswith("INVALID_LOOP_POLICY:"))
-sample_test_changes = parse_command_policy(
-    "--verification-mode=sample_optimized --allow-test-changes -- task"
-)
-check(
-    "explicit_sample_mode_allows_test_changes",
-    sample_test_changes.verification_mode,
-    "sample_optimized",
-)
-check(
-    "explicit_sample_mode_freezes_test_change_policy",
-    sample_test_changes.allow_test_changes,
-    True,
-)
+try:
+    parse_command_policy(
+        "--verification-mode=sample_optimized --allow-test-changes -- task"
+    )
+    failures.append("removed_command_test_change_flag: expected ValueError")
+except ValueError as exc:
+    check_true(
+        "removed_command_test_change_flag",
+        str(exc).startswith("INVALID_LOOP_POLICY:"),
+    )
 
 print("== _parse_session_id_from_json_events ==")
 # Real --format json event format: sessionID is a TOP-LEVEL field.
@@ -898,8 +894,6 @@ def command_state(
         "baseline_revision": "base-revision",
         "baseline_tree": "base-tree",
         "production_diff": "production-diff",
-        "test_tree": "test-tree",
-        "verification_config_tree": "verification-config-tree",
     }
     if terminal_receipt is not None and "formalVerificationReceipt" not in terminal_receipt:
         terminal_receipt = {
@@ -969,7 +963,6 @@ def command_state(
             "task": "Continue the current smell refactoring task.",
             "verification_mode": "project_full",
             "refactoring_backend": "direct",
-            "allow_test_changes": False,
             "checkpoint_required": True,
             "identity": {
                 "project_root": "/tmp/project",
@@ -1071,7 +1064,7 @@ def formal_pass_payload(loop: dict, state: dict) -> dict:
             "verification_mode": "project_full",
             "project_full_executed": True,
         },
-        "test_changes": {"success": True, "status": "TEST_SOURCE_UNCHANGED"},
+        "test_changes": None,
         "checkpoint": {
             "accepted": True,
             "resolution": "resolved",
@@ -1860,8 +1853,6 @@ with tempfile.TemporaryDirectory() as tmp:
             "--verification-command-source" in baseline_cmd,
         )
         check_true("baseline_keeps_sample_test_source", "--sample-test-source" in baseline_cmd)
-        check("baseline_disallows_test_changes_cli", "--allow-test-changes" in baseline_cmd, False)
-        check("baseline_disallows_test_changes_env", baseline_env.get("SMELL_ALLOW_TEST_CHANGES"), "0")
         R._run_verify(
             sample,
             Path(tmp),
@@ -1885,7 +1876,7 @@ with tempfile.TemporaryDirectory() as tmp:
         baseline_timeout_rc, baseline_timeout_payload = R._run_capture_baseline(
             sample,
             expired_baseline_dir,
-            argparse.Namespace(projects="", sample_deadline=1, allow_test_changes=True),
+            argparse.Namespace(projects="", sample_deadline=1),
             "project_full",
             deadline_monotonic=time.monotonic() - 1,
         )
@@ -1920,7 +1911,7 @@ with tempfile.TemporaryDirectory() as tmp:
         timeout_rc, timeout_payload = R._run_verify(
             sample,
             Path(tmp),
-            argparse.Namespace(projects="", sample_deadline=1, allow_test_changes=True),
+            argparse.Namespace(projects="", sample_deadline=1),
             "project_full",
             baseline_seal="controller-seal",
             deadline_monotonic=time.monotonic() - 1,
@@ -1959,37 +1950,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check_true("final_verify_keeps_target_context", "--target-context-json" in final_cmd)
     check_true("final_verify_uses_controller_seal", "--baseline-seal" in final_cmd and "controller-seal" in final_cmd)
     check("final_verify_remains_standard_decision", "--guard-progress-only" in final_cmd, False)
-    check("dataset_runner_freezes_tests", final_env.get("SMELL_ALLOW_TEST_CHANGES"), "0")
     check("final_verify_requires_build_test", final_env.get("SMELL_REQUIRE_BUILD_TEST"), "1")
-
-    R._run = fake_run
-    try:
-        R._run_capture_baseline(
-            sample,
-            Path(tmp),
-            argparse.Namespace(projects="", sample_deadline=1, allow_test_changes=True),
-            "sample_optimized",
-        )
-        allowed_baseline_cmd = captured["cmd"]
-        allowed_baseline_env = captured["env"]
-        check_true("baseline_allows_test_changes_cli", "--allow-test-changes" in allowed_baseline_cmd)
-        check("baseline_allows_test_changes_env", allowed_baseline_env.get("SMELL_ALLOW_TEST_CHANGES"), "1")
-        R._run_verify(
-            sample,
-            Path(tmp),
-            argparse.Namespace(projects="", sample_deadline=1, allow_test_changes=True),
-            "sample_optimized",
-            baseline_seal="controller-seal",
-        )
-        allowed_final_cmd = captured["cmd"]
-        allowed_final_env = captured["env"]
-        # verify reads the frozen policy from c000; its parser intentionally
-        # has no policy-mutating CLI flag. The controller repeats the value in
-        # the child environment for audit consistency.
-        check("final_verify_has_no_policy_mutation_cli", "--allow-test-changes" in allowed_final_cmd, False)
-        check("final_verify_allows_test_changes_env", allowed_final_env.get("SMELL_ALLOW_TEST_CHANGES"), "1")
-    finally:
-        R._run = original_run
 
 print("== baseline deadline terminal artifacts ==")
 with tempfile.TemporaryDirectory() as tmp:
@@ -2012,7 +1973,6 @@ with tempfile.TemporaryDirectory() as tmp:
         worktree=False,
         agent="",
         verification_mode="project_full",
-        allow_test_changes=True,
         refactoring_backend="direct",
         sample_deadline=0,
         projects="",
@@ -2074,7 +2034,6 @@ with tempfile.TemporaryDirectory() as tmp:
         worktree=False,
         agent="",
         verification_mode="project_full",
-        allow_test_changes=False,
         refactoring_backend="direct",
         sample_deadline=60,
         model_event_inactivity_timeout=1,
@@ -2186,7 +2145,6 @@ with tempfile.TemporaryDirectory() as tmp:
         worktree=False,
         agent="opencode-builtin",
         verification_mode="project_full",
-        allow_test_changes=False,
         refactoring_backend="direct",
         sample_deadline=60,
         model_event_inactivity_timeout=1,
@@ -2439,8 +2397,6 @@ if continued:
             "baseline_revision": "base",
             "baseline_tree": "",
             "production_diff": "diff",
-            "test_tree": "",
-            "verification_config_tree": "",
         },
         "outcome": "pass",
         "diagnostic_signature": "PASS",
@@ -2498,7 +2454,6 @@ state = {
         "task": "Continue the current smell refactoring task.",
         "verification_mode": "project_full",
         "refactoring_backend": "direct",
-        "allow_test_changes": False,
         "checkpoint_required": True,
         "identity": {
             "project_root": "/tmp/project", "smell": "long_method",
@@ -2672,7 +2627,6 @@ args = argparse.Namespace(
     loop_on="smell,compile,test",
     loop_instruction="Repair from the latest failure pack",
     sample_deadline=1800,
-    allow_test_changes=False,
     refactoring_backend="direct",
 )
 prompt_plain = R._task_prompt(sample)
@@ -2802,7 +2756,6 @@ print(json.dumps({"type": "message", "sessionID": "ses_zero_verify"}))
         projects="",
         sample_deadline=600,
         final_verify_reserve=60,
-        allow_test_changes=False,
         refactoring_backend="idea",
         loop_mode="verify-failure",
         max_smell_verify_cycles=2,
@@ -2963,7 +2916,6 @@ print(json.dumps({"type": "message", "sessionID": "ses_builtin"}))
         opencode_base_url="",
         projects="",
         sample_deadline=60,
-        allow_test_changes=False,
         refactoring_backend="direct",
         loop_mode="verify-failure",
         max_smell_verify_cycles=10,
@@ -3185,10 +3137,6 @@ print(json.dumps({"type": "message", "sessionID": "ses_active_tool"}), flush=Tru
     check("active_tool_process_suspends_inactivity_watchdog", tool_rc, 0)
     check("active_tool_process_is_not_terminated", tool_reason, "")
 
-allowed_args = argparse.Namespace(**{**vars(args), "allow_test_changes": True})
-allowed_roundtrip = parse_command_policy(R._command_arguments(prompt_plain, allowed_args, "project_full"))
-check("command_roundtrip_allows_test_changes", allowed_roundtrip.allow_test_changes, True)
-
 refused = Sample(
     sample_id="2",
     language="java",
@@ -3257,13 +3205,13 @@ check_true(
     and "bulk snapshot" in feature_envy_skill,
 )
 check_true(
-    "feature_envy_skill_uses_architecture_boundary_and_frozen_test_policy",
+    "feature_envy_skill_uses_architecture_boundary_and_test_execution_gate",
     "extract-collaboration-workflow-preserve-receiver-api" in feature_envy_skill
     and "ordered application workflow" in feature_envy_skill
     and "external or stable protocol/port" in feature_envy_skill
     and "same-source-class fallback" in feature_envy_skill
-    and "controller-frozen `allow_test_changes`" in feature_envy_skill
-    and "frozen `project_full`" in feature_envy_skill
+    and "Test-source edits are not a separate Guard decision" in feature_envy_skill
+    and "successful execution of the configured tests" in feature_envy_skill
     and all(
         term not in feature_envy_skill.lower()
         for term in ("mock", "spy", "test double", "test-visible", "wanted but not invoked")

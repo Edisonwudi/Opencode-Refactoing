@@ -141,7 +141,6 @@ def main() -> int:
         environment.update(
             {
                 "PYTHONDONTWRITEBYTECODE": "1",
-                "SMELL_ALLOW_TEST_CHANGES": "0",
                 "SMELL_CHECKPOINT_ROOT": str(checkpoint_root),
             }
         )

@@ -98,7 +98,6 @@ type CommandPolicy = {
   task: string
   verification_mode: VerificationMode
   refactoring_backend: RefactoringBackend
-  allow_test_changes: boolean
   loop: LoopPolicy
   identity: CommandTaskIdentity
   checkpoint_required: boolean
@@ -127,7 +126,7 @@ type CommandIdentityEnvironment = Record<CommandIdentityKey, string | undefined>
 type BridgeIdentityArgs =
   & Pick<ControllerIdentity, "projectRoot" | "smell" | "location">
   & Omit<ControllerIdentity, "projectRoot" | "smell" | "location" | "verificationMode" | "checkpointRequired">
-  & { verificationMode?: string; baselineSeal?: string; allowTestChanges?: boolean }
+  & { verificationMode?: string; baselineSeal?: string }
 
 type CommandLoopState = {
   policy: CommandPolicy
@@ -173,8 +172,6 @@ type FormalCandidateIdentity = {
   baselineRevision: string
   baselineTree: string
   productionDiff: string
-  testTree: string
-  verificationConfigTree: string
 }
 
 type FormalCandidateState = {
@@ -307,7 +304,6 @@ function commonArgs(input: BridgeIdentityArgs): string[] {
   const args: string[] = []
   for (const [key, controllerKey, , flag] of COMMAND_IDENTITY_CLI_FIELDS) {
     if (key === "target_context_json") addOptional(args, "--baseline-seal", input.baselineSeal)
-    if (key === "verification_mode" && input.allowTestChanges) args.push("--allow-test-changes")
     const value = input[controllerKey]
     if (key === "project_root" || key === "smell" || key === "location") {
       args.push(flag, value as string)
@@ -2733,9 +2729,6 @@ function parseCommandPolicyPayload(value: unknown): CommandPolicy {
   if (refactoringBackend !== "direct" && refactoringBackend !== "idea") {
     throw new Error("INVALID_LOOP_POLICY: resolver returned an unsupported refactoring backend")
   }
-  if (typeof payload.allow_test_changes !== "boolean") {
-    throw new Error("INVALID_LOOP_POLICY: resolver returned no test-change policy")
-  }
   if (!identity) {
     throw new Error("INVALID_COMMAND_TASK_IDENTITY: resolver returned no structured identity")
   }
@@ -2819,7 +2812,6 @@ function parseCommandPolicyPayload(value: unknown): CommandPolicy {
     task: payload.task,
     verification_mode: verificationMode as VerificationMode,
     refactoring_backend: refactoringBackend,
-    allow_test_changes: payload.allow_test_changes,
     checkpoint_required: payload.checkpoint_required,
     identity: Object.fromEntries(
       COMMAND_IDENTITY_FIELDS.map(([key]) => [key, identity[key]]),
@@ -2897,7 +2889,6 @@ function commandControllerSystemContext(
     "Controller-owned verification, identity, and loop policy:",
     "- target_identity: frozen from the original user message and enforced by the controller.",
     `- verification_mode: ${policy.verification_mode}`,
-    `- allow_test_changes: ${policy.allow_test_changes}`,
     `- refactoring_backend: ${backend}`,
     `- loop_mode: ${policy.loop.mode}`,
     `- max_smell_verify_cycles: ${policy.loop.max_smell_verify_cycles}`,
@@ -2912,9 +2903,7 @@ function commandControllerSystemContext(
     "When loop.decision is stop, stop and report loop.termination_reason.",
   ]
   lines.push(
-    policy.allow_test_changes
-      ? "The controller allows test-source migration for this task. Every changed test is audited and the frozen build/test command must still pass."
-      : "Test sources are immutable for this task; TEST_SOURCE_MODIFIED is a verification failure.",
+    "Test-source edits are not independently audited or rejected. Acceptance still requires a production-source edit, a passing target Guard, and the configured build/test command.",
   )
   if (policy.checkpoint_required) {
     lines.push(
@@ -3013,8 +3002,6 @@ function commandLoopStateSnapshot(state: CommandLoopState): Record<string, unkno
             baseline_revision: state.formalCandidateState.candidateIdentity.baselineRevision,
             baseline_tree: state.formalCandidateState.candidateIdentity.baselineTree,
             production_diff: state.formalCandidateState.candidateIdentity.productionDiff,
-            test_tree: state.formalCandidateState.candidateIdentity.testTree,
-            verification_config_tree: state.formalCandidateState.candidateIdentity.verificationConfigTree,
           }
         : null,
       outcome: state.formalCandidateState.outcome,
@@ -3113,18 +3100,6 @@ function restoreCommandLoopState(raw: string | undefined): CommandLoopState | un
         || typeof candidateIdentityRecord.production_diff !== "string"
         || !candidateIdentityRecord.production_diff
         || candidateIdentityRecord.production_diff.length > 128
-        || typeof candidateIdentityRecord.test_tree !== "string"
-        || (
-          String(policy.identity.language || "").toLowerCase() === "java"
-          && !candidateIdentityRecord.test_tree
-        )
-        || candidateIdentityRecord.test_tree.length > 128
-        || typeof candidateIdentityRecord.verification_config_tree !== "string"
-        || (
-          String(policy.identity.language || "").toLowerCase() === "java"
-          && !candidateIdentityRecord.verification_config_tree
-        )
-        || candidateIdentityRecord.verification_config_tree.length > 128
         || formalOutcome === ""
         || !formalDiagnosticSignature
       ))
@@ -3199,8 +3174,6 @@ function restoreCommandLoopState(raw: string | undefined): CommandLoopState | un
               baselineRevision: String(candidateIdentityRecord.baseline_revision),
               baselineTree: String(candidateIdentityRecord.baseline_tree),
               productionDiff: String(candidateIdentityRecord.production_diff),
-              testTree: String(candidateIdentityRecord.test_tree),
-              verificationConfigTree: String(candidateIdentityRecord.verification_config_tree),
             }
           : null,
         outcome: String(formalOutcome) as FormalCandidateState["outcome"],
@@ -3756,7 +3729,6 @@ function failureFingerprint(payload: Record<string, unknown>): string {
 
 function formalVerificationObservation(
   payload: Record<string, unknown>,
-  requireJavaEvidence: boolean = false,
 ): {
   receipt: Record<string, unknown>
   candidateIdentity: FormalCandidateIdentity
@@ -3784,12 +3756,6 @@ function formalVerificationObservation(
     : ""
   const productionDiff = typeof identity?.production_diff === "string"
     ? identity.production_diff.trim()
-    : ""
-  const testTree = typeof identity?.test_tree === "string"
-    ? identity.test_tree.trim()
-    : ""
-  const verificationConfigTree = typeof identity?.verification_config_tree === "string"
-    ? identity.verification_config_tree.trim()
     : ""
   const guardStateValid = Boolean(
     guard
@@ -3866,10 +3832,6 @@ function formalVerificationObservation(
     || baselineTree.length > 128
     || !productionDiff
     || productionDiff.length > 128
-    || (requireJavaEvidence && !testTree)
-    || testTree.length > 128
-    || (requireJavaEvidence && !verificationConfigTree)
-    || verificationConfigTree.length > 128
     || !["pass", "test_failed", "failed"].includes(String(outcome || ""))
     || !diagnosticSignature
     || diagnosticSignature.length > 128
@@ -3880,8 +3842,6 @@ function formalVerificationObservation(
       baselineRevision,
       baselineTree,
       productionDiff,
-      testTree,
-      verificationConfigTree,
     },
     outcome: outcome as Exclude<FormalCandidateState["outcome"], "">,
     diagnosticSignature,
@@ -3897,8 +3857,6 @@ function sameFormalCandidate(
     && left.baselineRevision === right.baselineRevision
     && left.baselineTree === right.baselineTree
     && left.productionDiff === right.productionDiff
-    && left.testTree === right.testTree
-    && left.verificationConfigTree === right.verificationConfigTree
   )
 }
 
@@ -3991,10 +3949,7 @@ function applyFormalVerificationConsistency(
   payload: Record<string, unknown>,
   state: CommandLoopState,
 ): void {
-  const observation = formalVerificationObservation(
-    payload,
-    String(state.policy.identity.language || "").toLowerCase() === "java",
-  )
+  const observation = formalVerificationObservation(payload)
   if (!observation) {
     if (
       state.policy.checkpoint_required
@@ -5249,7 +5204,6 @@ export const SmellPlugin: Plugin = async ({ worktree, client }) => {
             smell: String(identity.smell),
             location: String(identity.location),
             targetContextJson: identity.targetContextJson,
-            allowTestChanges: policy.allow_test_changes,
             verificationMode: policy.verification_mode,
             sampleTestLocation: identity.sampleTestLocation,
             sampleTestCommand: identity.sampleTestCommand,

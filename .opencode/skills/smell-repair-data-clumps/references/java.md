@@ -95,9 +95,8 @@ Route-specific edit steps:
    create or reuse exactly one typed holder there; keep unrelated parameters outside it.
 3. Migrate a complete family at a time: declaration, overrides/implementations, all
    production callers, and forwarding helpers. Remove the old separated signature. If the
-   frozen policy permits test changes, migrate only affected test callers while preserving
-   assertions; otherwise leave tests unchanged and let full verification expose a real
-   compatibility blocker.
+   production API requires test changes, migrate affected test callers with that API. They
+   remain behavioral feedback but are not a separate Guard decision.
 4. Before the first `smell_verify`, migrate enough complete declaration families or whole
    components for the projected scoped count of ordinary declarations to be at most two. It
    is valid to migrate one cohesive component and leave disconnected

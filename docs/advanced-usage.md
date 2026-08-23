@@ -84,8 +84,8 @@ python3 scripts/run_smell_dataset.py \
 - 模型退出后，runner 基于启动前冻结的 c000 做一次独立最终验证；
 - 模型侧验证次数和 runner 恢复次数都应为 0。
 
-独立验证可以产生正式 PASS，但不会放宽 finding、production diff、测试变更或
-build/test 合同。这一模式用于能力对照，不是交付 Agent 的降级路径。
+独立验证可以产生正式 PASS，但不会放宽 finding、production diff 或 build/test
+执行合同。这一模式用于能力对照，不是交付 Agent 的降级路径。
 
 ## 3. 验证模式与项目命令
 
@@ -123,8 +123,8 @@ CLI 与 CSV 同时声明时三项必须一致，否则 runner 在模型启动前
 项目子根适合放在 manifest。
 
 CSV 的 `test_file`、`test_command` 只表示样本级测试，不等同于项目级完整测试。
-验证模式按“显式 CLI > CSV > `project_full`”解析；`--allow-test-changes` 始终强制
-`project_full`。最终命令、cwd 和来源都会冻结进 c000。
+验证模式按“显式 CLI > CSV > `project_full`”解析。最终命令、cwd 和来源都会冻结进
+c000；测试源码是否变化不再影响验证模式。
 
 ## 4. 手动 OpenCode 会话
 
@@ -143,7 +143,6 @@ Java command 支持的 policy 参数包括：
 
 - `--verification-mode=sample_optimized|project_full`；
 - `--refactoring-backend=direct|idea`；
-- `--allow-test-changes`；
 - `--loop-mode=off|verify-failure`；
 - `--max-smell-verify-cycles=0..10`；
 - `--loop-no-progress-limit=1..5`；
@@ -157,18 +156,13 @@ IDEA backend 只适用于另行配置了 IDEA service 的开发环境，不包�
 `unsupported_target` 后的 `preview -> idea_edit -> smell_verify`；失败不会转回
 普通文本编辑。
 
-## 5. 测试迁移
+## 5. 测试源码变更
 
-测试默认以 `immutable` 冻结。只有 controller 显式传
-`--allow-test-changes` 才切换为 `api_migration`：
-
-- 已有测试文件不得删除；
-- 测试方法和断言不得减少；
-- 不得新增 disabled、ignored、assumption-skip；
-- 测试资源、构建描述符和验证脚本仍不可改；
-- 声明测试必须在最终命令中产生 fresh、非零的执行证据。
-
-允许测试迁移只解决 API 同步问题，不降低 PASS 门槛。
+controller 不再单独快照、审计或拒绝测试源码变更，因此不会再产生
+`TEST_SOURCE_MODIFIED`、`TEST_SOURCE_MIGRATION_REJECTED` 或
+`TEST_SOURCE_DELETED`。这不降低 PASS 门槛：候选仍必须包含生产源码差异，冻结的
+目标 Guard 必须消除，声明的 sample/project 测试必须产生 fresh、非零的执行证据并
+通过。只修改测试的候选仍会得到 `EDIT_REQUIRED`。
 
 ## 6. 外部批量控制器
 

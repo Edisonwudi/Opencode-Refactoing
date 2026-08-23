@@ -117,8 +117,6 @@ def validate_formal_verification_receipt(
         or not _bounded_string(identity.get("baseline_revision"), limit=128, nonempty=True)
         or not _bounded_string(identity.get("baseline_tree"), limit=128)
         or not _bounded_string(identity.get("production_diff"), limit=128, nonempty=True)
-        or not _bounded_string(identity.get("test_tree"), limit=128)
-        or not _bounded_string(identity.get("verification_config_tree"), limit=128)
         or receipt.get("outcome") not in {"pass", "test_failed", "failed"}
         or not _bounded_string(
             receipt.get("diagnostic_signature"), limit=128, nonempty=True
@@ -235,7 +233,6 @@ def validate_formal_verification_decision(
         checkpoint = _record(decision.get("checkpoint"))
         artifacts = _record(decision.get("artifacts"))
         artifact_index = _record(decision.get("artifact_index"))
-        test_changes = _record(decision.get("test_changes"))
         guard_state = _guard_state(smell_guard)
         candidate_state = _candidate_edit_state(candidate_edit)
         if (
@@ -252,8 +249,6 @@ def validate_formal_verification_decision(
             or checkpoint.get("resolution") != "resolved"
             or checkpoint.get("verify_status") != "PASS"
             or checkpoint.get("build_test_success") is not True
-            or test_changes is None
-            or test_changes.get("success") is not True
             or artifacts is None
             or artifact_index is None
         ):

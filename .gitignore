@@ -60,6 +60,7 @@ runs/
 # ---------- Local materialization / synchronization ----------
 /backups/
 /runtime/python/smell_core/defaults/projects.java.local.yaml
+/runtime/gumtree-lineage/target/
 
 # ---------- Editor / tooling ----------
 .zcode/

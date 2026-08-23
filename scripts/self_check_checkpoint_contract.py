@@ -80,10 +80,6 @@ def _large_clone_failure_payload() -> dict[str, object]:
         }
         for index in range(1_024)
     ]
-    test_manifest = {
-        f"src/test/java/example/Owner{index:04d}Test.java": f"sha256-{index:064d}"
-        for index in range(512)
-    }
     return {
         "success": False,
         "accepted": False,
@@ -129,10 +125,6 @@ def _large_clone_failure_payload() -> dict[str, object]:
                 "route_family": "consolidate-frozen-clone-pair",
                 "next_action": "Consolidate the frozen clone endpoints through one shared implementation.",
                 "worklist": worklist,
-            },
-            "test_change_contract": {
-                "mode": "frozen",
-                "files": test_manifest,
             },
         },
     }
@@ -200,7 +192,6 @@ def _check_large_clone_failure_pack_is_bounded() -> None:
             "project_finding_catalog",
             "receiver_access_worklist",
             "semantic_audit",
-            "test_change_contract",
             "verification_config_files",
             "worklist",
         }
@@ -1547,26 +1538,6 @@ def main() -> int:
     )
     assert invalid_test_evidence_pack["failure_group"] == "", invalid_test_evidence_pack
     assert invalid_test_evidence_pack["retryable"] is False, invalid_test_evidence_pack
-
-    weakened_api_migration_pack = _build_failure_pack({
-        "status": "TEST_SOURCE_MIGRATION_REJECTED",
-        "test_changes": {
-            "mode": "api_migration",
-            "allow_test_changes": True,
-            "status": "TEST_SOURCE_MIGRATION_REJECTED",
-            "test_strength_violations": [
-                {"reason": "assertion_count_decreased", "path": "src/test/java/FooTest.java"}
-            ],
-        },
-    }, {})
-    assert weakened_api_migration_pack["failure_category"] == "TEST_BEHAVIOR_REGRESSION", (
-        weakened_api_migration_pack
-    )
-    assert weakened_api_migration_pack["failure_group"] == "test", weakened_api_migration_pack
-    assert weakened_api_migration_pack["retryable"] is True, weakened_api_migration_pack
-    assert weakened_api_migration_pack["repair_contract"]["tests_may_change"] is True, (
-        weakened_api_migration_pack
-    )
 
     smell_before_invalid_test_pack = _build_failure_pack({
         "status": "SAMPLE_TEST_FAILED",

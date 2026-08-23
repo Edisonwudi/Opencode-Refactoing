@@ -194,7 +194,6 @@ def main() -> int:
             "image": args.image,
             "network": "none",
             "concurrency": 1,
-            "allow_test_changes": False,
             "model_invoked": False,
             "replay_script_sha256": _sha256(replay_script),
             "compiler_cache": _compiler_cache_manifest(args.image, jobs),

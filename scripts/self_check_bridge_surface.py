@@ -209,14 +209,105 @@ def main() -> int:
 
     assert smell_bridge._requires_fresh_test_execution(
         SimpleNamespace(verification_mode="project_full"),
-        test_changes={},
         exact_dead_code_deletion=False,
     ) is True
     assert smell_bridge._requires_fresh_test_execution(
         SimpleNamespace(verification_mode="auto"),
-        test_changes={},
         exact_dead_code_deletion=False,
     ) is False
+
+    # Historical checkpoints may still contain a rejected test-change audit.
+    # It is compatibility data only: a production edit plus a passing Guard
+    # must proceed to the configured test command and may be accepted.
+    originals = {
+        "resolve": smell_bridge._resolve,
+        "checkpoint": smell_bridge._checkpoint_context,
+        "guards": smell_bridge.run_smell_guards,
+        "audit": smell_bridge._project_change_audit,
+        "build_test": smell_bridge._run_build_test_in_candidate_with_cleanup,
+        "finalize": smell_bridge._finalize_verify_artifacts_and_output,
+    }
+    test_execution_calls: list[bool] = []
+    try:
+        smell_bridge._resolve = lambda _args: SimpleNamespace(
+            project_root=Path("/tmp/project"),
+            language="java",
+            smell="long_method",
+            locations=[SimpleNamespace(file_path=Path("src/main/java/Foo.java"))],
+            sample_test_location="src/test/java/FooTest.java",
+            verification_mode="sample_optimized",
+            build_source="fixture",
+            test_source="fixture",
+            profile=SimpleNamespace(retry_hint_template=""),
+        )
+        smell_bridge._checkpoint_context = lambda *_args, **_kwargs: (
+            object(),
+            {
+                "test_changes": {
+                    "success": False,
+                    "status": "historical_test_change_rejection",
+                },
+                "current_metrics": {"finding_present": False},
+                "delta": {"metric_progress": False},
+            },
+        )
+        smell_bridge.run_smell_guards = lambda *_args, **_kwargs: [{
+            "type": "long_method",
+            "success": True,
+            "outcome": "passed",
+        }]
+        smell_bridge._project_change_audit = lambda *_args, **_kwargs: {
+            "success": True,
+            "categories": {
+                "production": [{"path": "src/main/java/Foo.java"}],
+                "test": [{"path": "src/test/java/FooTest.java"}],
+                "build_metadata": [],
+                "other": [],
+            },
+            "final_diff_generated_artifact_audit": {
+                "success": True,
+                "status": "FINAL_DIFF_GENERATED_ARTIFACTS_ABSENT",
+            },
+        }
+
+        def passing_tests(*_args, **_kwargs):
+            test_execution_calls.append(True)
+            return {
+                "success": True,
+                "verification_mode": "sample_optimized",
+                "details": {
+                    "build": {"success": True},
+                    "test": {"success": True},
+                    "sample_test": None,
+                },
+            }
+
+        smell_bridge._run_build_test_in_candidate_with_cleanup = passing_tests
+        smell_bridge._finalize_verify_artifacts_and_output = (
+            lambda payload, **_kwargs: payload
+        )
+        changed_test_result = smell_bridge.cmd_verify(SimpleNamespace(
+            guard_progress_only=False,
+            focused_preflight_only=False,
+            skip_build_test=False,
+            run_build_test=True,
+            snapshot=False,
+            baseline_seal="controller-seal",
+            smell_evidence="",
+            output_detail="audit",
+        ))
+    finally:
+        smell_bridge._resolve = originals["resolve"]
+        smell_bridge._checkpoint_context = originals["checkpoint"]
+        smell_bridge.run_smell_guards = originals["guards"]
+        smell_bridge._project_change_audit = originals["audit"]
+        smell_bridge._run_build_test_in_candidate_with_cleanup = originals[
+            "build_test"
+        ]
+        smell_bridge._finalize_verify_artifacts_and_output = originals["finalize"]
+    assert test_execution_calls == [True], test_execution_calls
+    assert changed_test_result["status"] == "PASS", changed_test_result
+    assert changed_test_result["test_changes"] is None, changed_test_result
 
     receipt_artifacts = {
         "guard_evidence": "/tmp/artifacts/guard-evidence.json",
@@ -284,8 +375,6 @@ def main() -> int:
         "baseline_revision": "base-revision",
         "baseline_tree": "base-tree",
         "production_diff": "existing-production-diff-id",
-        "test_tree": "existing-test-tree-id",
-        "verification_config_tree": "existing-verification-config-tree-id",
     }, pass_receipt
     assert pass_receipt["outcome"] == "pass", pass_receipt
     assert pass_receipt["diagnostic_signature"] == "PASS", pass_receipt
@@ -458,7 +547,7 @@ def main() -> int:
     )
     assert (
         changed_test_tree_payload["formal_verification_receipt"]["candidate_identity"]
-        != pass_receipt["candidate_identity"]
+        == pass_receipt["candidate_identity"]
     ), changed_test_tree_payload
     assert len(json.dumps(pass_decision).encode("utf-8")) < (
         smell_bridge.DECISION_MAX_BYTES

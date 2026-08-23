@@ -21,14 +21,8 @@ from .checkpoint_contract import CHECKPOINT_CONTRACT_VERSION, evaluate_checkpoin
 from .config import interpolate_command_text
 from .java_test_evidence import java_sample_test_evidence_contract
 from .resolution_plan import build_resolution_plan
-from .test_change_contract import (
-    TestChangeContractError,
-    capture_test_change_contract,
-    clean_transient_test_artifacts,
-    evaluate_test_change_contract,
-    is_standard_java_test_path,
-)
 from .java.source_layout import JavaSourceLayout, discover_java_source_layout
+from .java.source_layout import standard_test_root
 from .guard_scope import (
     GuardScopeError,
     GuardVerificationScope,
@@ -519,8 +513,6 @@ def capture_baseline_finding_snapshot(
 def capture_checkpoint_baseline(
     config: Any,
     evidence: str = "",
-    *,
-    allow_test_changes: bool = False,
 ) -> dict[str, Any]:
     """Capture the immutable c000 metric snapshot for a migrated smell."""
     smell = str(config.smell)
@@ -561,7 +553,6 @@ def capture_checkpoint_baseline(
             raise ValueError(
                 "DETECTOR_PROFILE_MISMATCH: recapture c000 with the current target Guard"
             )
-        existing_policy = existing.get("test_change_contract")
         if is_java:
             frozen_verification = existing.get("verification_contract")
             current_verification = capture_verification_contract(config)
@@ -577,12 +568,6 @@ def capture_checkpoint_baseline(
                     "CHECKPOINT_VERIFICATION_CONTRACT_MISMATCH: resolved "
                     "build/test verification changed since c000 capture"
                 )
-            if not isinstance(existing_policy, dict):
-                raise ValueError("CHECKPOINT_RECAPTURE_REQUIRED: c000 has no frozen test-change contract")
-            if bool(existing_policy.get("allow_test_changes")) != bool(allow_test_changes):
-                raise ValueError(
-                    "CHECKPOINT_POLICY_MISMATCH: allow_test_changes is immutable after c000 capture"
-                )
         return existing
 
     metrics = capture_baseline_finding_snapshot(config, evidence)
@@ -590,15 +575,6 @@ def capture_checkpoint_baseline(
         _guard_contract(smell, metrics, getattr(config, "target_context", {}))
         if is_java
         else _finding_contract(smell, metrics, getattr(config, "target_context", {}))
-    )
-    test_change_contract = (
-        capture_test_change_contract(
-            root,
-            declared_test_files=str(getattr(config, "sample_test_location", "") or ""),
-            allow_test_changes=allow_test_changes,
-        )
-        if str(config.language) == "java"
-        else None
     )
     verification_contract = capture_verification_contract(config) if is_java else None
     targets = _target_records(config, root)
@@ -626,8 +602,6 @@ def capture_checkpoint_baseline(
         manifest["guard_contract"] = finding_contract
     else:
         manifest["finding_contract"] = finding_contract
-    if test_change_contract is not None:
-        manifest["test_change_contract"] = test_change_contract
     if verification_contract is not None:
         manifest["verification_contract"] = verification_contract
     manifest[BASELINE_SEAL_FIELD] = {
@@ -704,7 +678,7 @@ def _is_production_source(
                 )
         if layout is not None and layout.is_test_path(relative):
             return False
-        if project_root is None and is_standard_java_test_path(relative):
+        if project_root is None and standard_test_root(relative) is not None:
             return False
     lowered = normalized.lower()
     return not any(
@@ -784,7 +758,6 @@ def prepare_checkpoint(
     baseline = load_checkpoint_baseline(root, smell, location)
     if baseline is None:
         return {"required": False, "reason": "baseline_checkpoint_missing"}
-    transient_test_artifact_cleanup: dict[str, Any] | None = None
     actual_baseline_seal = validate_c000_baseline_seal(baseline)
     if str(config.language) == "java":
         if not expected_baseline_seal:
@@ -818,24 +791,6 @@ def prepare_checkpoint(
                 "current_verification_contract_hash": _canonical_hash(
                     current_verification
                 ),
-            }
-        frozen_test_contract = baseline.get("test_change_contract")
-        if not isinstance(frozen_test_contract, dict):
-            return {
-                "required": False,
-                "reason": "checkpoint_recapture_required",
-            }
-        try:
-            transient_test_artifact_cleanup = clean_transient_test_artifacts(
-                root,
-                frozen_test_contract,
-            )
-        except TestChangeContractError as exc:
-            return {
-                "required": False,
-                "reason": exc.status.lower(),
-                "error": exc.message,
-                "details": dict(exc.details),
             }
     state_path = task_root / "task-state.json"
     state = _read_json(state_path)
@@ -910,6 +865,8 @@ def prepare_checkpoint(
             )
         ]
     baseline_commit = str(baseline.get("project_commit") or "")
+    config.baseline_commit = baseline_commit
+    config.lineage_candidate_files = tuple(sorted(production_sources))
     patch = _diff_patch(root, baseline_commit)
     production_patch = _diff_patch(root, baseline_commit, production_sources)
     # Scope is frozen before evaluation.  Java Guard adapters therefore cannot
@@ -987,24 +944,6 @@ def prepare_checkpoint(
             "current_metrics": current,
         }
     has_production_diff = bool(production_sources)
-    test_changes = None
-    if str(config.language) == "java":
-        frozen_test_contract = baseline.get("test_change_contract")
-        if not isinstance(frozen_test_contract, dict):
-            return {
-                "required": False,
-                "reason": "checkpoint_recapture_required",
-                "guard_contract": finding_contract,
-                "current_metrics": current,
-            }
-        test_changes = evaluate_test_change_contract(
-            root,
-            frozen_test_contract,
-        ).to_dict()
-        if transient_test_artifact_cleanup is not None:
-            test_changes["transient_test_artifact_cleanup"] = (
-                transient_test_artifact_cleanup
-            )
     evaluation = evaluate_checkpoint_contract(
         baseline_metrics,
         current,
@@ -1018,8 +957,6 @@ def prepare_checkpoint(
         "changed_production_source_files": production_sources,
         "target_missing": bool(current.get("target_missing")),
     }
-    if test_changes is not None:
-        delta["test_changes"] = test_changes
     resolution_plan = build_resolution_plan(
         smell,
         finding_contract=finding_contract,
@@ -1056,8 +993,6 @@ def prepare_checkpoint(
         manifest["guard_contract"] = finding_contract
     else:
         manifest["finding_contract"] = finding_contract
-    if test_changes is not None:
-        manifest["test_changes"] = test_changes
     if persist:
         _write_json(checkpoint_dir / "manifest.json", manifest)
         _write_json(checkpoint_dir / "metrics.json", current)

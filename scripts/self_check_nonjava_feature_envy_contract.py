@@ -295,14 +295,14 @@ def _commit(project: Path, filename: str, source: str) -> Path:
     return path
 
 
-def _assert_exact_lineage_unresolved(
+def _assert_gumtree_lineage_unresolved(
     result: dict[str, object],
     label: str,
 ) -> None:
     assert result["success"] is False, (label, result)
     current = result["checkpoint"]["current_metrics"]
     assert current["ok"] is False, (label, current)
-    assert current["error"] == "EXACT_BODY_LINEAGE_AMBIGUOUS", (
+    assert current["error"] == "GUMTREE_LINEAGE_ISOMORPHIC_BASELINE_PEER_MAPPING", (
         label,
         current,
     )
@@ -796,9 +796,11 @@ def baseline_peer(order):
             location="demo.py:method=total_price|line=10",
             receiver="order",
         )
-        _assert_exact_lineage_unresolved(
-            repaired,
-            "python/renamed-moved-baseline-exact-body-peer",
+        assert repaired["success"] is True, repaired
+        repaired_current = repaired["checkpoint"]["current_metrics"]
+        assert repaired_current["finding_present"] is False, repaired_current
+        assert repaired_current["exact_relocation_detected"] is False, (
+            repaired_current
         )
         identity = baseline["metrics"]["finding_identity"]
         peers = identity.get("baseline_exact_body_peers") or []
@@ -822,7 +824,7 @@ def baseline_peer(order):
             location="demo.py:method=total_price|line=10",
             receiver="order",
         )
-        _assert_exact_lineage_unresolved(
+        _assert_gumtree_lineage_unresolved(
             ambiguous_target,
             "python/deleted-decoy-real-target-relocation",
         )
@@ -927,7 +929,7 @@ static int total_price(struct Order *order) {
             )
             assert baseline["success"] is True, (language, baseline)
             profile = baseline["metrics"]["detector_profile"]
-            assert profile["version"].endswith("/feature_envy/v8"), profile
+            assert profile["version"].endswith("/feature_envy/v9"), profile
             assert profile["elimination_contract"].endswith(
                 "detector-elimination-v1"
             ), profile
@@ -1076,7 +1078,7 @@ def total_price(order):
     print(
         "nonjava-feature-envy-contract PASS "
         "languages=3 legal_owner/name/signature changes=3 exact_relocation=1 "
-        "ambiguous_renamed_moved_baseline_exact_peer=1 cpp_overload=1 "
+        "gumtree_isomorphic_peer_ambiguity=1 cpp_overload=1 "
         "ordinary_fail_closed=2 "
         "exact_budget=3 denominator_gaming=1 selector_mismatch_rejected=1"
     )

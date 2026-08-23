@@ -407,7 +407,7 @@ def main() -> int:
         assert '"verification_mode": "project_full"' in direct.stdout
         assert '"verification_modes": [' in direct.stdout
 
-        forced_project_full = subprocess.run(
+        removed_flag = subprocess.run(
             [
                 sys.executable,
                 str(ROOT / "scripts" / "run_smell_dataset.py"),
@@ -420,21 +420,14 @@ def main() -> int:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
-        assert forced_project_full.returncode == 0, forced_project_full.stderr
-        assert '"verification_mode_override": null' in forced_project_full.stdout
-        assert (
-            '"verification_mode_forced_by_test_changes": true'
-            in forced_project_full.stdout
-        )
+        assert removed_flag.returncode == 2, removed_flag
+        assert "unrecognized arguments" in removed_flag.stderr
 
-        explicit_sample_test_changes = runner._effective_verification_mode(
+        explicit_sample_mode = runner._effective_verification_mode(
             strict_oracle,
-            argparse.Namespace(
-                verification_mode="sample_optimized",
-                allow_test_changes=True,
-            ),
+            argparse.Namespace(verification_mode="sample_optimized"),
         )
-        assert explicit_sample_test_changes == "sample_optimized"
+        assert explicit_sample_mode == "sample_optimized"
 
         direct_cli_spec = subprocess.run(
             [

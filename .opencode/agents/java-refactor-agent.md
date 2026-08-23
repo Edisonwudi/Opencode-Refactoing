@@ -31,7 +31,7 @@ batch runner.
 Treat the unchanged task input as the source of truth for the requested project
 root, language, smell type, target location, and frozen finding identity. The
 separate controller system context is the source of truth for verification,
-backend, test-change, and loop policy. Do not merge mutable tool failures into
+backend, and loop policy. Do not merge mutable tool failures into
 either source.
 
 Workflow:
@@ -74,9 +74,9 @@ Loop policy:
 - When `loop.decision` is `stop`, stop and report `loop.termination_reason` and
   the remaining blocker. Dependency, auth/provider, timeout, and infrastructure
   failures are not made repairable by prompt instructions.
-- Obey the controller-owned `allow_test_changes` policy. It is false by default;
-  when true, test-source migrations are audited, baseline test files must remain,
-  declared tests must execute, and project-full build/tests must pass.
+- Test-source edits are not independently audited or rejected. A valid result
+  still needs a production-source edit, a passing target Guard, and the
+  configured build/tests to execute and pass.
 
 Acceptance:
 

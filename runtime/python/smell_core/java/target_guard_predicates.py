@@ -19,6 +19,11 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from ..location import LocationTarget, parse_location_descriptor
+from ..lineage import (
+    GUMTREE_LINEAGE_CONTRACT,
+    DeclarationIdentity,
+    resolve_project_declaration_lineage,
+)
 from .ast_ncss import run_ast_ncss
 from . import syntactic_detector as syntax
 
@@ -90,6 +95,154 @@ def evaluate_target_guard_predicate(
     if helper is None:
         return _unsupported_result(str(smell))
     return helper(project_root, location, selector)
+
+
+def resolve_target_guard_predicate_lineage(
+    config: Any,
+    selector: Mapping[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]] | Mapping[str, Any] | None:
+    """Resolve the frozen container for a Java target-local predicate."""
+
+    identity = dict(selector)
+    smell = str(config.smell)
+    if identity.get("lineage_contract") != GUMTREE_LINEAGE_CONTRACT:
+        if smell == "mysterious_name":
+            return None
+        return _lineage_error(smell, "BASELINE_TARGET_LINEAGE_CONTRACT_MISSING")
+    scope = getattr(config, "guard_scope", None)
+    baseline_commit = str(getattr(scope, "baseline_commit", "") or "")
+    root = Path(config.project_root).expanduser().resolve()
+    frozen_file = str(identity.get("file") or "").replace("\\", "/")
+    begin = identity.get("begin_line")
+    end = identity.get("end_line")
+    fingerprint = str(identity.get("parameter_type_fingerprint") or "")
+    if (
+        not baseline_commit
+        or not frozen_file
+        or not isinstance(begin, int)
+        or not isinstance(end, int)
+    ):
+        return _lineage_error(smell, "GUMTREE_LINEAGE_BASELINE_UNAVAILABLE")
+    changed = tuple(getattr(scope, "changed_production_files", ()) or ())
+    candidate_paths = tuple(sorted({frozen_file, *(str(item) for item in changed)}))
+    existing = [root / path for path in candidate_paths if (root / path).is_file()]
+    try:
+        _, methods = syntax.load_project_model(root, existing)
+    except (OSError, RuntimeError, UnicodeError, ValueError):
+        return _lineage_error(smell, "SCOPED_SOURCE_PARSE_UNRESOLVED")
+    frozen = DeclarationIdentity(
+        language="java",
+        path=frozen_file,
+        name=_method_name(identity.get("method")),
+        owner=str(identity.get("class") or ""),
+        parameter_fingerprints=(fingerprint,),
+        begin_line=begin,
+        end_line=end,
+    )
+    declarations = tuple(
+        DeclarationIdentity(
+            language="java",
+            path=str(method.rel_path),
+            name=str(method.method_name),
+            owner=str(method.class_name or ""),
+            parameter_fingerprints=(
+                str(
+                    syntax.method_parameter_type_fingerprint(method.signature)
+                    or ""
+                ),
+            ),
+            begin_line=int(method.begin_line),
+            end_line=int(method.end_line),
+        )
+        for method in methods
+    )
+    lineage = resolve_project_declaration_lineage(
+        root,
+        baseline_commit,
+        frozen,
+        candidate_paths=candidate_paths,
+        current_declarations=declarations,
+    )
+    witness = {
+        "contract": GUMTREE_LINEAGE_CONTRACT,
+        "status": lineage.status,
+        "reason": lineage.reason,
+        "error": lineage.error,
+    }
+    if lineage.status == "unresolved":
+        return {
+            **_lineage_error(smell, "TARGET_LINEAGE_UNRESOLVED"),
+            "entity_identity": identity,
+            "witness": {"declaration_lineage": witness},
+        }
+    if lineage.status == "deleted":
+        return {
+            "ok": True,
+            "target_match_count": 0,
+            "target_smell_present": False,
+            "target_missing": True,
+            "target_absence_allowed": True,
+            "objectives": {
+                "long_method": {"ast_ncss": 0.0},
+                "nested_complexity": {"cognitive_complexity": 0.0},
+                "switch_statements": {
+                    "switch_count": 0.0,
+                    "switch_case_count": 0.0,
+                    "switch_density": 0.0,
+                },
+                "mysterious_name": {
+                    "target_suspicious_name_present": 0.0,
+                },
+            }[smell],
+            "entity_identity": identity,
+            "witness": {"declaration_lineage": witness},
+            "guard_violations": [],
+        }
+    declaration = lineage.declaration
+    matches = [
+        method
+        for method in methods
+        if declaration is not None
+        and str(method.rel_path) == declaration.path
+        and int(method.begin_line) == declaration.begin_line
+        and int(method.end_line) == declaration.end_line
+    ]
+    if len(matches) != 1:
+        return _lineage_error(smell, "GUMTREE_LINEAGE_MAPPED_DECLARATION_MISSING")
+    method = matches[0]
+    resolved_location = {
+        "file_path": root / method.rel_path,
+        "project_path": method.rel_path,
+        "method": method.signature,
+        "class_name": method.class_name,
+        "line": method.begin_line,
+    }
+    resolved_selector = {
+        **identity,
+        "file": method.rel_path,
+        "class": method.class_name,
+        "method": method.signature,
+        "source_signature": method.signature,
+        "parameter_type_fingerprint": (
+            syntax.method_parameter_type_fingerprint(method.signature)
+        ),
+    }
+    return resolved_location, resolved_selector, witness
+
+
+def _lineage_error(smell: str, status: str) -> TargetGuardResult:
+    return {
+        "ok": False,
+        "guard_rule_id": f"java-target-guard/{smell}/v5",
+        "target_match_count": 0,
+        "target_smell_present": False,
+        "target_missing": False,
+        "objectives": {},
+        "entity_identity": {},
+        "witness": {"error": status},
+        "guard_violations": [],
+        "error": status,
+    }
 
 
 def capture_long_method(
@@ -330,6 +483,12 @@ def evaluate_mysterious_name(
             ),
         }
     match = matches[0]
+    container_methods = [
+        method
+        for method in methods
+        if str(method.class_name or "") == str(match.class_name or "")
+        and str(method.signature or "") == str(match.method or "")
+    ]
     identity = {
         "kind": "symbol",
         "file": target.relative_file,
@@ -343,6 +502,15 @@ def evaluate_mysterious_name(
         "symbol_name": str(match.symbol_name or ""),
         "rule_id": str(match.rule_id or ""),
     }
+    if len(container_methods) == 1:
+        container = container_methods[0]
+        identity.update(
+            {
+                "begin_line": int(container.begin_line),
+                "end_line": int(container.end_line),
+                "lineage_contract": GUMTREE_LINEAGE_CONTRACT,
+            }
+        )
     return {
         "ok": True,
         "target_match_count": 1,
@@ -634,6 +802,9 @@ def _method_identity(
         "parameter_type_fingerprint": (
             syntax.method_parameter_type_fingerprint(method.signature)
         ),
+        "begin_line": int(method.begin_line),
+        "end_line": int(method.end_line),
+        "lineage_contract": GUMTREE_LINEAGE_CONTRACT,
     }
 
 

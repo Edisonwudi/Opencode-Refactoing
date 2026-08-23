@@ -207,7 +207,6 @@ def main() -> None:
                 {
                     "baseline_project_commit": baseline_commit,
                     "test_changes": {
-                        "allow_test_changes": True,
                         "success": True,
                     },
                 },
@@ -468,7 +467,6 @@ def main() -> None:
                 {
                     "baseline_project_commit": baseline_commit,
                     "test_changes": {
-                        "allow_test_changes": True,
                         "success": True,
                     },
                 },
@@ -720,7 +718,6 @@ def main() -> None:
                 {
                     "baseline_project_commit": baseline_commit,
                     "test_changes": {
-                        "allow_test_changes": True,
                         "success": True,
                     },
                 },

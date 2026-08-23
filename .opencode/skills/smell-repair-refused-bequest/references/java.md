@@ -10,9 +10,8 @@ contracts, delegating to real owners, splitting interfaces, or pushing behavior 
 - The reported child/parent contract mismatch should be gone.
 - Unsupported-operation throws, empty overrides, null stubs, and constant stubs reported
   by the target Guard must be deleted, implemented, or delegated.
-- Obey the controller-frozen test-change policy. When tests are immutable, keep them
-  unchanged. When migration is allowed, change only APIs/callers required by the production
-  refactoring, preserve or strengthen assertions, and pass the full project test command.
+- Test-source edits are not a separate Guard decision. Keep the production refactoring primary,
+  and pass the configured build/test command after the frozen finding is eliminated.
 - Derive the repair route from the source. Evidence may help locate a target, but it cannot
   require a particular route or make a non-finding pass/fail.
 

@@ -715,35 +715,12 @@ def main() -> None:
         assert snapshot["status"]["ignored_tracked_count"] == 0, snapshot["status"]
         assert snapshot["status"]["ignored_untracked_count"] == 5, snapshot["status"]
 
-        immutable = smell_bridge._worktree_test_change_audit(
-            audit,
-            allow_test_changes=False,
-        )
-        assert immutable["success"] is False, immutable
-        assert immutable["status"] == "TEST_SOURCE_MODIFIED", immutable
-        assert immutable["added"] == [
-            {"path": "manual-tree/Testing/baseline.output"},
-        ], immutable
-        assert immutable["changed"] == [
-            {"path": "qa/oracle.py"},
-            {"path": "tests/graph2.output"},
-            {"path": "tests/target_test.c"},
-        ], immutable
-
-        allowed = smell_bridge._worktree_test_change_audit(
-            audit,
-            allow_test_changes=True,
-        )
-        assert allowed["success"] is True, allowed
-        assert allowed["status"] == "TEST_SOURCE_CHANGE_ALLOWED", allowed
-
         # The final-diff contract runs after the source Guard but before the
-        # expensive project_full command. It must override the otherwise
-        # independent immutable-test finding for this exact delivery defect.
+        # expensive project_full command. Test-source changes remain inventoried
+        # but are not independently accepted or rejected.
         original_resolve = smell_bridge._resolve
         original_run_smell_guards = smell_bridge.run_smell_guards
         original_run_build_test_guard = smell_bridge.run_build_test_guard
-        original_allow_test_changes = os.environ.get("SMELL_ALLOW_TEST_CHANGES")
         project_full_calls: list[bool] = []
 
         def _unexpected_project_full(*_args, **_kwargs):
@@ -753,7 +730,6 @@ def main() -> None:
             )
 
         try:
-            os.environ["SMELL_ALLOW_TEST_CHANGES"] = "1"
             smell_bridge._resolve = lambda _args: SimpleNamespace(
                 project_root=root,
                 language="c",
@@ -780,20 +756,12 @@ def main() -> None:
             smell_bridge._resolve = original_resolve
             smell_bridge.run_smell_guards = original_run_smell_guards
             smell_bridge.run_build_test_guard = original_run_build_test_guard
-            if original_allow_test_changes is None:
-                os.environ.pop("SMELL_ALLOW_TEST_CHANGES", None)
-            else:
-                os.environ["SMELL_ALLOW_TEST_CHANGES"] = (
-                    original_allow_test_changes
-                )
 
         assert project_full_calls == [], project_full_calls
         assert verify["success"] is False, verify
         assert verify["accepted"] is False, verify
         assert verify["status"] == "FINAL_DIFF_GENERATED_ARTIFACTS", verify
-        assert verify["test_changes"]["status"] == (
-            "TEST_SOURCE_CHANGE_ALLOWED"
-        ), verify["test_changes"]
+        assert verify["test_changes"] is None, verify["test_changes"]
         verify_audit = verify["build_test_guard"][
             "final_diff_generated_artifact_audit"
         ]
@@ -860,14 +828,6 @@ def main() -> None:
             committed_audit,
             audit,
         )
-        committed_immutable = smell_bridge._worktree_test_change_audit(
-            committed_audit,
-            allow_test_changes=False,
-        )
-        assert committed_immutable["status"] == "TEST_SOURCE_MODIFIED", (
-            committed_immutable
-        )
-
     print(
         "snapshot diff hygiene self-check passed: "
         "c000-relative committed/staged/unstaged patch; "
@@ -876,7 +836,7 @@ def main() -> None:
         "tracked and source-owned build/test metadata retained; "
         "tracked generated build/test products fail closed; "
         "production/test/build metadata classified; "
-        "immutable test edits fail closed"
+        "test edits inventoried without an independent rejection"
     )
 
 

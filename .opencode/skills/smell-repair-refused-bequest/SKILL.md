@@ -24,4 +24,4 @@ Repair the rejected inheritance contract with real behavior or a justified hiera
 
 - Preserve subtype and production caller contracts.
 - Do not relocate the rejection to another override or capability.
-- Let the controller own build/test execution and test-change policy.
+- Let the controller own build/test execution; test-source changes are not a separate Guard decision.

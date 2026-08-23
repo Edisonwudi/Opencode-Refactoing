@@ -13,7 +13,6 @@ import subprocess
 from typing import Any, Mapping
 
 from .source_layout import standard_test_root
-from ..analysis import method_basename
 from ..guard_scope import (
     GuardScopeError,
     build_changed_line_ranges,
@@ -29,8 +28,6 @@ _LOCAL_PREDICATE_SMELLS = frozenset(
         "mysterious_name",
     }
 )
-
-
 def capture_java_target_guard(config: Any) -> dict[str, Any]:
     """Capture exactly one real target smell for c000."""
     return _run_java_target_guard(config, capture=True)
@@ -58,8 +55,18 @@ def _run_java_target_guard(config: Any, *, capture: bool) -> dict[str, Any]:
         from .target_guard_predicates import (
             capture_target_guard_predicate,
             evaluate_target_guard_predicate,
+            resolve_target_guard_predicate_lineage,
         )
 
+        lineage_witness: dict[str, Any] = {}
+        if not capture:
+            resolved = resolve_target_guard_predicate_lineage(config, selector)
+            if isinstance(resolved, Mapping):
+                return _normalize(smell, resolved)
+            if resolved is not None:
+                resolved_location, resolved_selector, lineage_witness = resolved
+                locations[0] = resolved_location
+                selector = resolved_selector
         predicate = (
             capture_target_guard_predicate
             if capture
@@ -71,6 +78,12 @@ def _run_java_target_guard(config: Any, *, capture: bool) -> dict[str, Any]:
             locations[0],
             selector,
         )
+        if lineage_witness:
+            result = dict(result)
+            result["entity_identity"] = dict(frozen_identity or {})
+            witness = dict(result.get("witness") or {})
+            witness["declaration_lineage"] = lineage_witness
+            result["witness"] = witness
     else:
         result = _dispatch_scoped_guard(
             smell,
@@ -110,24 +123,18 @@ def _dispatch_scoped_guard(
         )
         if smell == "long_parameter_list":
             relation_files = target_files
-            if not capture:
-                relation_files = tuple(
-                    sorted(
-                        set(target_files).union(
-                            _lpl_changed_candidate_files(
-                                root,
-                                changed_files,
-                                selector,
-                            )
-                        )
-                    )
-                )
             _enforce_explicit_scope_budget(root, relation_files)
             return evaluate_long_parameter_list_guard(
                 root,
                 locations[0],
                 selector,
                 analysis_files=relation_files,
+                lineage_candidate_files=(changed_files if not capture else ()),
+                baseline_commit=(
+                    str(getattr(scope, "baseline_commit", "") or "")
+                    if not capture
+                    else ""
+                ),
             )
         # Re-run the same exact parameter-group relation query at capture and
         # verification.  Reusing only baseline files would allow a clump to be
@@ -265,6 +272,7 @@ def _dispatch_scoped_guard(
                 "witness": contract.get("witness") or [],
             },
             changed_line_ranges=changed_line_ranges,
+            baseline_commit=str(getattr(scope, "baseline_commit", "") or ""),
         )
         if relation_witness:
             _attach_relation_witness(evaluated, relation_witness)
@@ -423,80 +431,6 @@ def _changed_range_map(
             continue
         result.setdefault(relative, []).append((int(start), int(end)))
     return result
-
-
-def _lpl_changed_candidate_files(
-    project_root: Path,
-    changed_files: tuple[str, ...],
-    selector: Mapping[str, Any],
-) -> tuple[str, ...]:
-    """Select only changed files that may contain the frozen LPL method.
-
-    This is a streaming exact-name query over Git's already known diff paths,
-    not a Java source scan.  The relational Guard subsequently performs the
-    strict owner/signature check on the bounded result.
-    """
-    method = (
-        method_basename(
-            str(selector.get("method") or selector.get("container_method") or "")
-        )
-        or ""
-    ).strip()
-    if not method:
-        return ()
-    candidates = tuple(
-        path
-        for path in changed_files
-        if _file_contains_method_declaration(project_root / path, method)
-    )
-    _enforce_explicit_scope_budget(project_root, candidates)
-    return candidates
-
-
-def _file_contains_method_declaration(path: Path, method: str) -> bool:
-    """Stream one explicit changed file looking for ``method(``.
-
-    The overlap keeps identifiers split at chunk boundaries observable while
-    avoiding loading a large changed source into memory merely to decide
-    whether the target Guard should parse it.
-    """
-    needle = method.encode("utf-8", errors="strict")
-    if not needle:
-        return False
-    overlap = max(64, len(needle) + 16)
-    tail = b""
-    try:
-        with path.open("rb") as stream:
-            while True:
-                chunk = stream.read(64 * 1024)
-                if not chunk:
-                    return False
-                data = tail + chunk
-                start = 0
-                while True:
-                    index = data.find(needle, start)
-                    if index < 0:
-                        break
-                    before = data[index - 1 : index] if index else b""
-                    after = data[index + len(needle) :]
-                    if (
-                        not before
-                        or not (
-                            before.isalnum()
-                            or before in {b"_", b"$"}
-                        )
-                    ):
-                        stripped = after.lstrip()
-                        if stripped.startswith(b"("):
-                            return True
-                    start = index + 1
-                tail = data[-overlap:]
-    except OSError as exc:
-        raise GuardScopeError(
-            "LPL_CHANGED_SCOPE_QUERY_FAILED",
-            f"Cannot query an explicit changed Java source: {exc}",
-            path=str(path),
-        ) from exc
 
 
 def _data_clump_candidate_files(project_root: Path, group: str) -> tuple[str, ...]:

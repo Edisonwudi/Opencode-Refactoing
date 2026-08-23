@@ -997,7 +997,6 @@ if command == "resolve-command":
         "task": "Continue the current Java refactoring task.",
         "verification_mode": "project_full",
         "refactoring_backend": "idea",
-        "allow_test_changes": False,
         "checkpoint_required": False,
         "identity": identity,
         "loop": {
@@ -1030,8 +1029,6 @@ elif command == "verify":
                 "baseline_revision": "idea-baseline",
                 "baseline_tree": "idea-tree",
                 "production_diff": "idea-production-diff",
-                "test_tree": "idea-test-tree",
-                "verification_config_tree": "idea-config-tree",
             },
             "outcome": "pass",
             "diagnostic_signature": "PASS",
@@ -2610,7 +2607,6 @@ function runCommandPolicyDecisionSelfCheck(pluginModule) {
       task: "task",
       verification_mode: "project_full",
       refactoring_backend: "direct",
-      allow_test_changes: false,
       checkpoint_required: true,
       identity: {
         project_root: "/tmp/project",
@@ -2703,16 +2699,10 @@ function runCommandPolicyDecisionSelfCheck(pluginModule) {
     undefined,
     "last_failure_fingerprint",
   )
-  const candidateIdentity = (
-    productionDiff = "candidate-diff-a",
-    testTree = "test-tree-a",
-    verificationConfigTree = "verification-config-tree-a",
-  ) => ({
+  const candidateIdentity = (productionDiff = "candidate-diff-a") => ({
     baseline_revision: "baseline-revision",
     baseline_tree: "baseline-tree",
     production_diff: productionDiff,
-    test_tree: testTree,
-    verification_config_tree: verificationConfigTree,
   })
   const passedSmellGuard = () => ({
     success: true,
@@ -2734,8 +2724,6 @@ function runCommandPolicyDecisionSelfCheck(pluginModule) {
     outcome,
     diagnosticSignature,
     productionDiff = "candidate-diff-a",
-    testTree = "test-tree-a",
-    verificationConfigTree = "verification-config-tree-a",
   }) => ({
     schema_version: "smell.formal-verification-receipt/v2",
     terminal_stage: "formal_verify",
@@ -2743,7 +2731,7 @@ function runCommandPolicyDecisionSelfCheck(pluginModule) {
     success,
     accepted,
     resolution,
-    candidate_identity: candidateIdentity(productionDiff, testTree, verificationConfigTree),
+    candidate_identity: candidateIdentity(productionDiff),
     outcome,
     diagnostic_signature: diagnosticSignature,
     guard: {
@@ -2798,11 +2786,7 @@ function runCommandPolicyDecisionSelfCheck(pluginModule) {
       productionDiff,
     }),
   })
-  const formalPass = (
-    productionDiff = "candidate-diff-a",
-    testTree = "test-tree-a",
-    verificationConfigTree = "verification-config-tree-a",
-  ) => ({
+  const formalPass = (productionDiff = "candidate-diff-a") => ({
     success: true,
     accepted: true,
     progress: true,
@@ -2819,8 +2803,6 @@ function runCommandPolicyDecisionSelfCheck(pluginModule) {
       outcome: "pass",
       diagnosticSignature: "PASS",
       productionDiff,
-      testTree,
-      verificationConfigTree,
     }),
   })
   const newFormalState = () => ({
@@ -3001,8 +2983,6 @@ function runCommandPolicyDecisionSelfCheck(pluginModule) {
       baselineRevision: "baseline-revision",
       baselineTree: "baseline-tree",
       productionDiff: "candidate-diff-a",
-      testTree: "test-tree-a",
-      verificationConfigTree: "verification-config-tree-a",
     },
     outcome: "test_failed",
     diagnosticSignature: "test-diagnostic-a",
@@ -3073,23 +3053,6 @@ function runCommandPolicyDecisionSelfCheck(pluginModule) {
     "status",
   )
 
-  const changedTestTreeState = newFormalState()
-  hooks.applyCommandLoopDecision(
-    { output: JSON.stringify(formalFailure("test-diagnostic-a")), metadata: {} },
-    changedTestTreeState,
-  )
-  const changedTestTreePass = {
-    output: JSON.stringify(formalPass("candidate-diff-a", "test-tree-b")),
-    metadata: {},
-  }
-  hooks.applyCommandLoopDecision(changedTestTreePass, changedTestTreeState)
-  assertEqual(
-    "formal_changed_test_tree_is_a_different_candidate",
-    JSON.parse(changedTestTreePass.output).status,
-    "PASS",
-    "status",
-  )
-
   const missingReceiptState = newFormalState()
   const missingReceiptPass = {
     output: JSON.stringify({ success: true, accepted: true, status: "PASS", resolution: "resolved" }),
@@ -3099,32 +3062,6 @@ function runCommandPolicyDecisionSelfCheck(pluginModule) {
   assertEqual(
     "formal_checkpoint_pass_without_receipt_fails_closed",
     JSON.parse(missingReceiptPass.output).status,
-    "FORMAL_VERIFICATION_RECEIPT_INVALID",
-    "status",
-  )
-  const incompleteIdentityState = newFormalState()
-  const incompleteIdentityPass = formalPass()
-  delete incompleteIdentityPass.formal_verification_receipt.candidate_identity.test_tree
-  const incompleteIdentityResult = {
-    output: JSON.stringify(incompleteIdentityPass),
-    metadata: {},
-  }
-  hooks.applyCommandLoopDecision(incompleteIdentityResult, incompleteIdentityState)
-  assertEqual(
-    "formal_checkpoint_receipt_missing_test_identity_fails_closed",
-    JSON.parse(incompleteIdentityResult.output).status,
-    "FORMAL_VERIFICATION_RECEIPT_INVALID",
-    "status",
-  )
-  const emptyJavaIdentityState = newFormalState()
-  const emptyJavaIdentityResult = {
-    output: JSON.stringify(formalPass("candidate-diff-java", "", "")),
-    metadata: {},
-  }
-  hooks.applyCommandLoopDecision(emptyJavaIdentityResult, emptyJavaIdentityState)
-  assertEqual(
-    "formal_java_receipt_empty_test_identity_fails_closed",
-    JSON.parse(emptyJavaIdentityResult.output).status,
     "FORMAL_VERIFICATION_RECEIPT_INVALID",
     "status",
   )
@@ -3140,12 +3077,12 @@ function runCommandPolicyDecisionSelfCheck(pluginModule) {
     },
   }
   const emptyNonJavaIdentityResult = {
-    output: JSON.stringify(formalPass("candidate-diff-python", "", "")),
+    output: JSON.stringify(formalPass("candidate-diff-python")),
     metadata: {},
   }
   hooks.applyCommandLoopDecision(emptyNonJavaIdentityResult, nonJavaIdentityState)
   assertEqual(
-    "formal_nonjava_receipt_allows_empty_java_trees",
+    "formal_nonjava_receipt_uses_production_identity",
     JSON.parse(emptyNonJavaIdentityResult.output).status,
     "PASS",
     "status",
@@ -3153,7 +3090,7 @@ function runCommandPolicyDecisionSelfCheck(pluginModule) {
   assertCond(
     "formal_nonjava_empty_tree_state_restores",
     Boolean(hooks.restoreCommandLoopState(JSON.stringify(hooks.commandLoopStateSnapshot(nonJavaIdentityState)))),
-    "non-Java formal state with empty Java-only trees did not restore",
+    "non-Java formal state did not restore",
   )
   const incompleteProjectFullState = newFormalState()
   const incompleteProjectFullPass = formalPass()
@@ -4150,7 +4087,6 @@ if command == "resolve-command":
         "task": "Continue the current smell refactoring task.",
         "verification_mode": verification_mode,
         "refactoring_backend": "direct",
-        "allow_test_changes": False,
         "checkpoint_required": bool(case.get("checkpoint_required")),
         "identity": {
             "project_root": case["project_root"],
@@ -4286,8 +4222,6 @@ elif command == "verify":
                 "baseline_revision": "controller-seal",
                 "baseline_tree": "",
                 "production_diff": "candidate-diff",
-                "test_tree": "test-tree",
-                "verification_config_tree": "verification-config-tree",
             },
             "outcome": "pass",
             "diagnostic_signature": "PASS",
@@ -5672,7 +5606,6 @@ if command == "resolve-command":
         "task": "Continue the current smell refactoring task.",
         "verification_mode": "project_full",
         "refactoring_backend": "direct",
-        "allow_test_changes": False,
         "checkpoint_required": True,
         "identity": identity,
         "loop": {
@@ -5727,8 +5660,6 @@ elif command == "verify":
                 "baseline_revision": "manual-seal",
                 "baseline_tree": "",
                 "production_diff": "manual-production-diff",
-                "test_tree": "manual-test-tree",
-                "verification_config_tree": "manual-verification-config-tree",
             },
             "outcome": "pass",
             "diagnostic_signature": "PASS",
@@ -5900,8 +5831,6 @@ print(json.dumps(payload))
         baselineRevision: "manual-seal",
         baselineTree: "",
         productionDiff: "manual-production-diff",
-        testTree: "manual-test-tree",
-        verificationConfigTree: "manual-verification-config-tree",
       },
       outcome: "pass",
       diagnosticSignature: "PASS",

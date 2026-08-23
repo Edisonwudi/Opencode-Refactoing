@@ -60,6 +60,11 @@ from .guard_scope import (
     MAX_GUARD_ANALYSIS_FILES,
     validate_guard_analysis_scope,
 )
+from .lineage import (
+    GUMTREE_LINEAGE_CONTRACT,
+    DeclarationIdentity,
+    resolve_project_declaration_lineage,
+)
 from .god_class import (
     nonjava_god_class_metrics,
     nonjava_god_class_product_profile,
@@ -71,11 +76,11 @@ from .java.target_guard import capture_java_target_guard, evaluate_java_target_g
 from .loop_policy import CHECKPOINT_SMELLS
 
 
-NONJAVA_TARGET_GUARD_PROFILE_VERSION = 5
+NONJAVA_TARGET_GUARD_PROFILE_VERSION = 6
 DATA_CLUMPS_TARGET_GUARD_PROFILE_VERSION = 7
 CODE_CLONE_TARGET_GUARD_PROFILE_VERSION = 8
-MYSTERIOUS_NAME_TARGET_GUARD_PROFILE_VERSION = 9
-FEATURE_ENVY_TARGET_GUARD_PROFILE_VERSION = 8
+MYSTERIOUS_NAME_TARGET_GUARD_PROFILE_VERSION = 10
+FEATURE_ENVY_TARGET_GUARD_PROFILE_VERSION = 9
 GOD_CLASS_TARGET_GUARD_PROFILE_VERSION = 7
 DEAD_CODE_TARGET_GUARD_PROFILE_VERSION = 5
 PRODUCT_THRESHOLDS = {
@@ -378,10 +383,7 @@ def detector_profile_for(config: Any) -> dict[str, Any]:
             "switch_statements",
         }:
             detector_specific["selection_contract"] = (
-                "frozen-declaration-identity-or-new-exact-body-v5"
-            )
-            detector_specific["baseline_peer_contract"] = (
-                BASELINE_EXACT_BODY_PEER_CONTRACT
+                GUMTREE_LINEAGE_CONTRACT
             )
         if smell == "feature_envy":
             # The non-Java detector is target-local and receiver-root based;
@@ -406,10 +408,7 @@ def detector_profile_for(config: Any) -> dict[str, Any]:
                     "complete-target-boundary-with-frozen-recovery-no-additions-v2"
                 ),
                 "elimination_contract": FEATURE_ENVY_TARGET_CONTRACT,
-                "relocation_check": (
-                    "new-exact-normalized-body-excluding-baseline-peers-v2"
-                ),
-                "baseline_peer_contract": BASELINE_EXACT_BODY_PEER_CONTRACT,
+                "relocation_check": GUMTREE_LINEAGE_CONTRACT,
             }
         elif smell == "data_clumps":
             detector_specific = {
@@ -460,10 +459,7 @@ def detector_profile_for(config: Any) -> dict[str, Any]:
                 "definition": "frozen_suspicious_symbol_declaration_present",
                 "selection_contract": "frozen-container-and-symbol-identity-v3",
                 "elimination_contract": "old-symbol-declaration-absent-v1",
-                "relocation_check": (
-                    "new-exact-container-body-excluding-baseline-peers-v2"
-                ),
-                "baseline_peer_contract": BASELINE_EXACT_BODY_PEER_CONTRACT,
+                "relocation_check": GUMTREE_LINEAGE_CONTRACT,
             }
         elif smell == "god_class":
             detector_specific = {
@@ -775,6 +771,112 @@ def _syntactic_exact_body_candidates(
     return candidates
 
 
+def _gumtree_syntactic_snippet(
+    config: Any,
+    target: Any,
+    identity: Mapping[str, Any],
+) -> tuple[Any | None, bool, str, dict[str, Any]]:
+    """Follow one non-Java declaration through the shared GumTree adapter."""
+
+    baseline_commit = str(getattr(config, "baseline_commit", "") or "")
+    frozen_file = str(identity.get("file") or "").replace("\\", "/")
+    begin_line = identity.get("begin_line")
+    end_line = identity.get("end_line")
+    if (
+        not baseline_commit
+        or not frozen_file
+        or not isinstance(begin_line, int)
+        or not isinstance(end_line, int)
+        or begin_line <= 0
+        or end_line < begin_line
+    ):
+        return None, False, "GUMTREE_LINEAGE_BASELINE_UNAVAILABLE", {}
+    language = str(config.language).lower()
+    allowed_suffixes = {
+        "python": {".py"},
+        "c": {".c", ".h"},
+        "cpp": {".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx"},
+    }.get(language, set())
+    raw_candidates = {
+        frozen_file,
+        *(
+            str(value).replace("\\", "/")
+            for value in tuple(
+                getattr(config, "lineage_candidate_files", ()) or ()
+            )
+        ),
+    }
+    candidate_paths = tuple(
+        sorted(
+            path
+            for path in raw_candidates
+            if Path(path).suffix.casefold() in allowed_suffixes
+        )
+    )
+    current_declarations: list[DeclarationIdentity] = []
+    try:
+        for relative in candidate_paths:
+            path = Path(config.project_root) / relative
+            if not path.is_file():
+                continue
+            for signature in function_signatures_in_file(path, language):
+                current_declarations.append(
+                    DeclarationIdentity(
+                        language=language,
+                        path=relative,
+                        name=str(signature.name or ""),
+                        owner=str(signature.owner_qualified_name or ""),
+                        parameter_fingerprints=tuple(
+                            str(value)
+                            for value in signature.parameter_fingerprints
+                        ),
+                        begin_line=int(signature.start_line),
+                        end_line=int(signature.end_line),
+                    )
+                )
+    except (OSError, ValueError):
+        return None, False, "TARGET_SOURCE_NOT_PARSEABLE", {}
+
+    frozen = DeclarationIdentity(
+        language=language,
+        path=frozen_file,
+        name=(method_basename(str(identity.get("declared_name") or "")) or ""),
+        owner=str(identity.get("declared_owner") or ""),
+        parameter_fingerprints=tuple(
+            str(value)
+            for value in list(identity.get("parameter_fingerprints") or ())
+        ),
+        begin_line=begin_line,
+        end_line=end_line,
+    )
+    lineage = resolve_project_declaration_lineage(
+        config.project_root,
+        baseline_commit,
+        frozen,
+        candidate_paths=candidate_paths,
+        current_declarations=tuple(current_declarations),
+    )
+    if lineage.status == "unresolved":
+        reason = re.sub(r"[^A-Za-z0-9]+", "_", lineage.reason).strip("_").upper()
+        return None, False, f"GUMTREE_LINEAGE_{reason or 'UNRESOLVED'}", {}
+    if lineage.status == "deleted":
+        return None, False, "", {}
+    declaration = lineage.declaration
+    if declaration is None:
+        return None, False, "GUMTREE_LINEAGE_MAPPED_DECLARATION_MISSING", {}
+    candidate = replace(
+        target,
+        project_path=Path(declaration.path),
+        file_path=Path(config.project_root) / declaration.path,
+        method=declaration.name,
+        line=declaration.begin_line,
+    )
+    snippet = extract_snippet(candidate, language)
+    if snippet is None:
+        return None, False, "GUMTREE_LINEAGE_MAPPED_DECLARATION_MISSING", {}
+    return snippet, lineage.reason == "gumtree_mapping", "", {}
+
+
 
 def _frozen_syntactic_snippet(
     config: Any,
@@ -850,11 +952,15 @@ def _frozen_syntactic_snippet(
                 "parameter_fingerprints": list(
                     selected_record["parameter_fingerprints"]
                 ),
+                "end_line": int(snippet.end_line),
+                "lineage_contract": GUMTREE_LINEAGE_CONTRACT,
                 "baseline_same_name_sibling_identities": same_name_siblings,
                 "baseline_exact_body_peers": peers,
             }
         except Exception:
             return None, False, "TARGET_SOURCE_NOT_PARSEABLE", {}
+    if identity.get("lineage_contract") == GUMTREE_LINEAGE_CONTRACT:
+        return _gumtree_syntactic_snippet(config, target, identity)
     current_witnesses = source_syntax_issue_witnesses(
         target.file_path,
         str(config.language),
@@ -942,7 +1048,7 @@ def _matching_syntactic(
 ) -> dict[str, Any]:
     target = _target(config)
     contract_identity = _contract_identity(config)
-    if not target.file_path.is_file():
+    if not target.file_path.is_file() and not contract_identity:
         return {
             "ok": True,
             "detector": "tree_sitter_generic",
@@ -1001,6 +1107,7 @@ def _matching_syntactic(
         declared_name=str(snippet.declared_name or ""),
         declared_owner=str(snippet.owner_qualified_name or ""),
         begin_line=int(snippet.start_line),
+        end_line=int(snippet.end_line),
         baseline_body_tokens=list(clone_normalized_tokens(
             snippet.body_text,
             str(config.language),
@@ -1049,7 +1156,7 @@ def _switch_statements(config: Any, evidence: str) -> dict[str, Any]:
     del evidence
     target = _target(config)
     contract_identity = _contract_identity(config)
-    if not target.file_path.is_file():
+    if not target.file_path.is_file() and not contract_identity:
         return {
             "ok": True,
             "detector": "tree_sitter_generic",
@@ -1106,6 +1213,7 @@ def _switch_statements(config: Any, evidence: str) -> dict[str, Any]:
         declared_name=str(snippet.declared_name or ""),
         declared_owner=str(snippet.owner_qualified_name or ""),
         begin_line=int(snippet.start_line),
+        end_line=int(snippet.end_line),
         baseline_body_tokens=list(clone_normalized_tokens(
             snippet.body_text,
             str(config.language),
@@ -1175,6 +1283,11 @@ def _mysterious_name(
         selector=frozen_selector,
         frozen_identity=contract_identity,
         changed_patch=changed_patch,
+        project_root=config.project_root,
+        baseline_commit=str(getattr(config, "baseline_commit", "") or ""),
+        lineage_candidate_files=tuple(
+            getattr(config, "lineage_candidate_files", ()) or ()
+        ),
     )
 
 

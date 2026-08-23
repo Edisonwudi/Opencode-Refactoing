@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
@@ -20,6 +20,11 @@ from .exact_body_peers import (
     classify_exact_body_lineage,
     classify_frozen_function_lineage,
     function_peer_identity,
+)
+from .lineage import (
+    GUMTREE_LINEAGE_CONTRACT,
+    DeclarationIdentity,
+    resolve_project_declaration_lineage,
 )
 
 
@@ -160,6 +165,9 @@ def evaluate_mysterious_name_target(
     selector: Mapping[str, Any],
     frozen_identity: Mapping[str, Any] | None = None,
     changed_patch: str | None = None,
+    project_root: str | Path | None = None,
+    baseline_commit: str = "",
+    lineage_candidate_files: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Return FAIL only while the frozen suspicious declaration remains.
 
@@ -179,6 +187,17 @@ def evaluate_mysterious_name_target(
         )
     source_path = Path(target.file_path).expanduser().resolve()
     identity = dict(frozen_identity or {})
+    if identity.get("lineage_contract") == GUMTREE_LINEAGE_CONTRACT:
+        return _evaluate_gumtree_container(
+            target,
+            language=language,
+            kind=kind,
+            name=name,
+            identity=identity,
+            project_root=project_root,
+            baseline_commit=baseline_commit,
+            lineage_candidate_files=lineage_candidate_files,
+        )
     if not source_path.is_file():
         if identity:
             return _absent_snapshot(
@@ -264,6 +283,8 @@ def evaluate_mysterious_name_target(
             "container_name": selected.name,
             "container_owner": selected.owner,
             "container_begin_line": selected.start_line,
+            "container_end_line": selected.end_line,
+            "lineage_contract": GUMTREE_LINEAGE_CONTRACT,
             "container_parameter_fingerprints": list(
                 selected.parameter_fingerprints
             ),
@@ -458,6 +479,164 @@ def evaluate_mysterious_name_target(
         identity=identity,
         file_exists=True,
         source_witnesses=current_witnesses,
+    )
+
+
+def _evaluate_gumtree_container(
+    target: Any,
+    *,
+    language: str,
+    kind: str,
+    name: str,
+    identity: dict[str, Any],
+    project_root: str | Path | None,
+    baseline_commit: str,
+    lineage_candidate_files: tuple[str, ...],
+) -> dict[str, Any]:
+    root = Path(project_root).expanduser().resolve() if project_root else None
+    begin = identity.get("container_begin_line")
+    end = identity.get("container_end_line")
+    frozen_file = str(identity.get("file") or "").replace("\\", "/")
+    if (
+        root is None
+        or not baseline_commit
+        or not frozen_file
+        or not isinstance(begin, int)
+        or not isinstance(end, int)
+    ):
+        return _snapshot_error(
+            "GUMTREE_LINEAGE_BASELINE_UNAVAILABLE",
+            target=target,
+            kind=kind,
+            name=name,
+            identity=identity,
+        )
+    candidate_paths = tuple(
+        sorted(
+            {
+                frozen_file,
+                *(str(value).replace("\\", "/") for value in lineage_candidate_files),
+            }
+        )
+    )
+    functions: list[tuple[str, _Function]] = []
+    for path in candidate_paths:
+        source = root / path
+        if not source.is_file():
+            continue
+        current, error = _functions_in_file(source, language)
+        if error:
+            return _snapshot_error(
+                error,
+                target=target,
+                kind=kind,
+                name=name,
+                identity=identity,
+            )
+        functions.extend((path, function) for function in current)
+    frozen = DeclarationIdentity(
+        language=language,
+        path=frozen_file,
+        name=str(identity.get("container_name") or ""),
+        owner=str(identity.get("container_owner") or ""),
+        parameter_fingerprints=tuple(
+            str(value)
+            for value in list(
+                identity.get("container_parameter_fingerprints") or ()
+            )
+        ),
+        begin_line=begin,
+        end_line=end,
+    )
+    declarations = tuple(
+        DeclarationIdentity(
+            language=language,
+            path=path,
+            name=function.name,
+            owner=function.owner,
+            parameter_fingerprints=function.parameter_fingerprints,
+            begin_line=function.start_line,
+            end_line=function.end_line,
+        )
+        for path, function in functions
+    )
+    lineage = resolve_project_declaration_lineage(
+        root,
+        baseline_commit,
+        frozen,
+        candidate_paths=candidate_paths,
+        current_declarations=declarations,
+    )
+    if lineage.status == "unresolved":
+        reason = re.sub(r"[^A-Za-z0-9]+", "_", lineage.reason).strip("_").upper()
+        return _snapshot_error(
+            f"GUMTREE_LINEAGE_{reason or 'UNRESOLVED'}",
+            target=target,
+            kind=kind,
+            name=name,
+            identity=identity,
+        )
+    if lineage.status == "deleted":
+        return _absent_snapshot(
+            target,
+            kind=kind,
+            name=name,
+            identity=identity,
+            file_exists=(root / frozen_file).is_file(),
+        )
+    declaration = lineage.declaration
+    matches = [
+        (path, function)
+        for path, function in functions
+        if declaration is not None
+        and path == declaration.path
+        and function.start_line == declaration.begin_line
+        and function.end_line == declaration.end_line
+    ]
+    if len(matches) != 1:
+        return _snapshot_error(
+            "GUMTREE_LINEAGE_MAPPED_DECLARATION_MISSING",
+            target=target,
+            kind=kind,
+            name=name,
+            identity=identity,
+        )
+    path, container = matches[0]
+    declaration_count = len(_matching_declarations(container, kind, name))
+    current_target = replace(
+        target,
+        project_path=Path(path),
+        file_path=root / path,
+        method=container.name,
+        line=container.start_line,
+    )
+    relocated = any(
+        (
+            declaration.path != frozen.path,
+            declaration.name != frozen.name,
+            declaration.owner != frozen.owner,
+            declaration.parameter_fingerprints != frozen.parameter_fingerprints,
+            declaration.begin_line != frozen.begin_line,
+            declaration.end_line != frozen.end_line,
+        )
+    )
+    if declaration_count:
+        return _present_snapshot(
+            current_target,
+            kind=kind,
+            name=name,
+            identity=identity,
+            declaration_count=declaration_count,
+            source_witnesses=source_syntax_issue_witnesses(root / path, language),
+            exact_relocation=relocated,
+        )
+    return _absent_snapshot(
+        current_target,
+        kind=kind,
+        name=name,
+        identity=identity,
+        file_exists=True,
+        source_witnesses=source_syntax_issue_witnesses(root / path, language),
     )
 
 

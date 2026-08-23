@@ -123,17 +123,7 @@ def _fixture(root: Path) -> tuple[R.Sample, Path, dict[str, object], dict[str, o
     _write_json(paths["snapshot"], snapshot)
     paths["diff"].write_text(snapshot["diff"]["stdout"], encoding="utf-8")
     paths["diff_stat"].write_text(snapshot["diff_stat"]["stdout"], encoding="utf-8")
-    test_changes = {
-        "contract_version": "worktree-change-audit/v1",
-        "success": True,
-        "status": "TEST_SOURCE_UNCHANGED",
-        "added_count": 0,
-        "changed_count": 0,
-        "deleted_count": 0,
-        "verification_config_added_count": 0,
-        "verification_config_changed_count": 0,
-        "verification_config_deleted_count": 0,
-    }
+    test_changes = None
     _write_json(
         paths["guard_evidence"],
         {
@@ -212,10 +202,6 @@ def _fixture(root: Path) -> tuple[R.Sample, Path, dict[str, object], dict[str, o
             "baseline_project_commit": base_commit,
             "baseline_tree_hash": "",
             "production_diff_hash": "fixture-production-diff",
-            "test_changes": {
-                "current_tree_sha256": "",
-                "current_verification_config_tree_sha256": "",
-            },
         },
         "artifacts": artifacts,
         "artifact_index": artifact_index,
@@ -232,8 +218,6 @@ def _fixture(root: Path) -> tuple[R.Sample, Path, dict[str, object], dict[str, o
             "baseline_revision": base_commit,
             "baseline_tree": "",
             "production_diff": "fixture-production-diff",
-            "test_tree": "",
-            "verification_config_tree": "",
         },
         "outcome": "pass",
         "diagnostic_signature": "PASS",
@@ -330,7 +314,6 @@ def _state(
             "task": "Continue the current smell refactoring task.",
             "verification_mode": "project_full",
             "refactoring_backend": "direct",
-            "allow_test_changes": False,
             "checkpoint_required": True,
             "identity": {
                 "project_root": "/tmp/project",
@@ -450,8 +433,6 @@ def _pass_payload(*, language: str = "python") -> dict[str, object]:
             "baseline_revision": "base-revision",
             "baseline_tree": "base-tree" if java else "",
             "production_diff": "production-diff",
-            "test_tree": "test-tree" if java else "",
-            "verification_config_tree": "verification-config-tree" if java else "",
         },
         "outcome": "pass",
         "diagnostic_signature": "PASS",
@@ -505,7 +486,7 @@ def _pass_payload(*, language: str = "python") -> dict[str, object]:
             "verification_mode": "project_full",
             "project_full_executed": True,
         },
-        "test_changes": {"success": True, "status": "TEST_SOURCE_UNCHANGED"},
+        "test_changes": None,
         "checkpoint": {
             "accepted": True,
             "resolution": "resolved",
@@ -547,17 +528,6 @@ def _authorized_receipt_fixture(
         _write_json(full_guard_path, full_guard)
         payload["artifact_index"]["build_test_guard"]["bytes"] = (
             full_guard_path.stat().st_size
-        )
-        candidate = payload["formal_verification_receipt"]["candidate_identity"]
-        candidate["test_tree"] = "java-test-tree"
-        candidate["verification_config_tree"] = "java-verification-config-tree"
-        payload["checkpoint"]["test_changes"].update(
-            {
-                "current_tree_sha256": "java-test-tree",
-                "current_verification_config_tree_sha256": (
-                    "java-verification-config-tree"
-                ),
-            }
         )
     loop = {
         "generation": 1,
@@ -678,7 +648,7 @@ def _check_receipt_v2_tampering() -> None:
 
 def _check_receipt_reuse(root: Path) -> None:
     sample, sample_dir, payload, trace, history = _authorized_receipt_fixture(root)
-    args = argparse.Namespace(projects="", sample_deadline=60, allow_test_changes=True)
+    args = argparse.Namespace(projects="", sample_deadline=60)
     original_run_verify = R._run_verify
     calls: list[str] = []
 
@@ -912,15 +882,6 @@ def _check_receipt_reuse(root: Path) -> None:
     }
     assert_fresh("MUTATION_AFTER_LAST_VERIFY", changed_trace=mutating_after)
 
-    changed_tests = copy.deepcopy(payload)
-    changed_tests["test_changes"]["status"] = "TEST_SOURCE_CHANGE_ALLOWED"
-    changed_tests["test_changes"]["changed_count"] = 1
-    assert_fresh(
-        "TEST_SOURCE_CHANGED",
-        changed_trace=trace_for_payload(changed_tests),
-        changed_history=[R._compact_verify_attempt(changed_tests, verify_source="agent", verify_returncode=0)],
-    )
-
     missing_artifact = copy.deepcopy(payload)
     del missing_artifact["artifacts"]["test_result"]
     del missing_artifact["artifact_index"]["test_result"]
@@ -1032,7 +993,7 @@ def main() -> int:
             evidence="",
             raw={},
         )
-        args = argparse.Namespace(projects="", sample_deadline=60, allow_test_changes=False)
+        args = argparse.Namespace(projects="", sample_deadline=60)
 
         original_run_verify = R._run_verify
         builtin_calls: list[str] = []

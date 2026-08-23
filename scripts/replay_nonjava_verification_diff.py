@@ -88,7 +88,6 @@ def _bridge_command(
     projects: Path,
     artifact_root: Path,
     verification_mode: str,
-    allow_test_changes: bool,
     baseline_seal: str = "",
 ) -> list[str]:
     frozen_location = str(sample["location"])
@@ -150,8 +149,6 @@ def _bridge_command(
                 "dataset",
             ]
         )
-    if allow_test_changes:
-        command.append("--allow-test-changes")
     if action == "verify":
         command.extend(["--artifact-root", str(artifact_root)])
         if baseline_seal:
@@ -188,7 +185,6 @@ def main() -> int:
         choices=("sample_optimized", "project_full"),
         default="project_full",
     )
-    parser.add_argument("--allow-test-changes", action="store_true")
     parser.add_argument("--timeout", type=int, default=1800)
     args = parser.parse_args()
 
@@ -235,9 +231,6 @@ def main() -> int:
         environment.update(
             {
                 "PYTHONDONTWRITEBYTECODE": "1",
-                "SMELL_ALLOW_TEST_CHANGES": (
-                    "1" if args.allow_test_changes else "0"
-                ),
                 "SMELL_REQUIRE_BUILD_TEST": "1",
                 "SMELL_CHECKPOINT_ROOT": str(output_root / "checkpoints"),
             }
@@ -251,7 +244,6 @@ def main() -> int:
             projects=projects,
             artifact_root=output_root / "artifacts",
             verification_mode=args.verification_mode,
-            allow_test_changes=args.allow_test_changes,
         )
         baseline_process = _run(
             baseline_command,
@@ -314,7 +306,6 @@ def main() -> int:
             projects=projects,
             artifact_root=output_root / "artifacts",
             verification_mode=args.verification_mode,
-            allow_test_changes=args.allow_test_changes,
             baseline_seal=baseline_seal,
         )
         verify_process = _run(
@@ -341,7 +332,6 @@ def main() -> int:
                 "applied_patch_sha256": _sha256(output_root / "applied.patch"),
                 "baseline_seal": baseline_seal,
                 "verification_mode": args.verification_mode,
-                "allow_test_changes": args.allow_test_changes,
                 "sample": {
                     "sample_id": str(sample.get("sample_id") or ""),
                     "language": str(sample.get("language") or ""),

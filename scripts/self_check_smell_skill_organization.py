@@ -116,8 +116,8 @@ for smell in JAVA_SMELLS:
 require('"smell-repair-refused-bequest": allow' not in generic_agent, "generic agent exposes Java-only refused_bequest")
 require("load exactly the\n   matching `smell-repair-<smell>` skill" in generic_agent, "generic agent lacks exact-smell loading")
 require(
-    "Only migrate test references when the controller explicitly allows test changes" in generic_agent_flat,
-    "generic agent ignores the controller-owned test-change policy",
+    "Test-source changes are not a separate Guard decision" in generic_agent_flat,
+    "generic agent reintroduces a test-change acceptance policy",
 )
 require(
     "Guard output is a bounded target anchor, not a complete dependency closure" in generic_agent_flat,

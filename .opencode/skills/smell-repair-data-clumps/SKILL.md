@@ -29,4 +29,4 @@ Read exactly one language route. The Java IDEA backend adds one mechanics refere
 
 - Do not rename parameters, create a generic bag, or inline duplicated business bodies to reduce the count.
 - Preserve public compatibility only when it does not retain the frozen smell; otherwise report the immutable API blocker.
-- Let `smell_verify` own build/test execution and the test-change policy.
+- Let `smell_verify` own build/test execution; test-source changes are not a separate Guard decision.

@@ -360,7 +360,10 @@ def _changed_noise_is_not_an_eager_parse_scope() -> None:
             _selector: object,
             *,
             analysis_files: object = (),
+            lineage_candidate_files: object = (),
+            baseline_commit: str = "",
         ) -> dict[str, object]:
+            del lineage_candidate_files, baseline_commit
             relational_scopes.append(
                 tuple(sorted(str(item) for item in analysis_files))
             )

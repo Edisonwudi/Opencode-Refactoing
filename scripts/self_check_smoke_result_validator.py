@@ -59,7 +59,6 @@ def _base_result(evidence_path: Path) -> dict[str, object]:
         "smell": "long_method",
         "sample_id": "1",
         "verification_mode": "project_full",
-        "allow_test_changes": True,
         "status": "SMELL_GUARD_FAILED",
         "accepted": False,
         "progress": False,
@@ -99,7 +98,6 @@ def _validate(result: dict[str, object], result_path: Path, results_root: Path) 
         expected_smell="long_method",
         expected_sample_id="1",
         expected_mode="project_full",
-        expected_test_changes=True,
         results_root=results_root,
     )
 

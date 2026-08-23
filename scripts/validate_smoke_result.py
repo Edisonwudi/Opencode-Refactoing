@@ -150,7 +150,6 @@ def validate_result(
     expected_smell: str,
     expected_sample_id: str,
     expected_mode: str,
-    expected_test_changes: bool,
     results_root: Path,
 ) -> None:
     require(result.get("smell") == expected_smell, "result smell mismatch")
@@ -161,10 +160,6 @@ def validate_result(
     require(
         result.get("verification_mode") == expected_mode,
         "verification mode mismatch",
-    )
-    require(
-        result.get("allow_test_changes") is expected_test_changes,
-        "test policy mismatch",
     )
     status = result.get("status")
     require(isinstance(status, str) and bool(status), "missing final status")
@@ -358,10 +353,10 @@ def validate_result(
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    if len(args) != 6:
+    if len(args) != 5:
         raise SystemExit(
             "usage: validate_smoke_result.py RESULT SMELL SAMPLE_ID "
-            "VERIFICATION_MODE ALLOW_TEST_CHANGES RESULTS_ROOT"
+            "VERIFICATION_MODE RESULTS_ROOT"
         )
     result_path = Path(args[0])
     result = json.loads(result_path.read_text(encoding="utf-8"))
@@ -374,8 +369,7 @@ def main(argv: list[str] | None = None) -> int:
             expected_smell=args[1],
             expected_sample_id=args[2],
             expected_mode=args[3],
-            expected_test_changes=args[4].lower() == "true",
-            results_root=Path(args[5]),
+            results_root=Path(args[4]),
         )
     except ResultValidationError as exc:
         raise SystemExit(str(exc)) from exc

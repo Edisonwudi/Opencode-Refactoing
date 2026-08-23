@@ -231,17 +231,15 @@ def _check_other_local_guards(language: str) -> None:
         assert snapshot["finding_present"] is True, snapshot
         assert snapshot["guard_scope"]["files"] == [f"target{extension}"], snapshot
         assert snapshot["detector_profile"]["version"] == (
-            f"nonjava-target-guard/{language}/mysterious_name/v9"
+            f"nonjava-target-guard/{language}/mysterious_name/v10"
         ), snapshot
         assert snapshot["detector_profile"]["elimination_contract"] == (
             "old-symbol-declaration-absent-v1"
         ), snapshot
         assert snapshot["detector_profile"]["relocation_check"] == (
-            "new-exact-container-body-excluding-baseline-peers-v2"
+            "gumtree-declaration-lineage/v1"
         ), snapshot
-        assert snapshot["detector_profile"]["baseline_peer_contract"] == (
-            "stable-identity-then-explicit-ambiguous-lineage-v2"
-        ), snapshot
+        assert "baseline_peer_contract" not in snapshot["detector_profile"], snapshot
         for retired_contract in (
             "source_parseability_contract",
             "same_hunk_witness_contract",

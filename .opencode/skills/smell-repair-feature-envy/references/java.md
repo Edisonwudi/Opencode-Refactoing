@@ -19,10 +19,9 @@ entrypoint stable when that is the safer no-IDE route.
   receiver is an external or stable port that should not own the orchestration, choose the
   independent workflow/adapter route. These architecture signals guide the edit; they never
   replace the frozen target finding or the Guard verdict.
-- Do not infer permission to edit tests from their contents or failures. Follow only the
-  controller-frozen `allow_test_changes` policy: when enabled, test migration is accepted only
-  when the frozen `project_full` verification contract passes; otherwise test sources remain
-  immutable.
+- Test-source edits are not a separate Guard decision. Keep the production refactoring primary;
+  acceptance still requires a production-source diff, elimination of the frozen finding, and
+  successful execution of the configured tests.
 
 ## Receiver-operation closure protocol
 
