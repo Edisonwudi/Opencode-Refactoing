@@ -5193,6 +5193,7 @@ if guard_progress_only and case.get("guard_progress_exit_code"):
         language: "java",
         smell: "long_method",
         location: "Sample.java:1",
+        max_smell_verify_cycles: 15,
         budget: { metric: "ast_ncss", current: 91, passing_max: 80, required_reduction: 11, unit: "ast_ncss" },
       },
     ]
@@ -5227,7 +5228,7 @@ if guard_progress_only and case.get("guard_progress_exit_code"):
         {
           command: "smell-refactor-run",
           sessionID,
-          arguments: `--verification-mode=project_full --max-smell-verify-cycles=2 -- Project root: ${replayRoot}; Language: ${replay.language}; Smell type: ${replay.smell}; Target location: ${replay.location}`,
+          arguments: `--verification-mode=project_full --max-smell-verify-cycles=${replay.max_smell_verify_cycles || 2} -- Project root: ${replayRoot}; Language: ${replay.language}; Smell type: ${replay.smell}; Target location: ${replay.location}`,
         },
         { parts: [] },
       )

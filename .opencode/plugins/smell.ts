@@ -72,6 +72,7 @@ type LoopPolicy = {
 
 type VerificationMode = "local" | "auto" | "sample_optimized" | "project_full"
 type RefactoringBackend = "direct" | "idea"
+const MAX_SMELL_VERIFY_CYCLES = 15
 
 // snake_case policy key, camelCase controller key, environment variable, CLI flag, CLI order.
 const COMMAND_IDENTITY_FIELDS = [
@@ -2812,7 +2813,11 @@ function parseCommandPolicyPayload(value: unknown): CommandPolicy {
   if (!loop || !["off", "verify-failure"].includes(String(loop.mode || ""))) {
     throw new Error("INVALID_LOOP_POLICY: resolver returned an invalid loop mode")
   }
-  if (!Number.isInteger(loop.max_smell_verify_cycles) || Number(loop.max_smell_verify_cycles) < 0 || Number(loop.max_smell_verify_cycles) > 10) {
+  if (
+    !Number.isInteger(loop.max_smell_verify_cycles)
+    || Number(loop.max_smell_verify_cycles) < 0
+    || Number(loop.max_smell_verify_cycles) > MAX_SMELL_VERIFY_CYCLES
+  ) {
     throw new Error("INVALID_LOOP_POLICY: resolver returned an invalid smell-verify cycle limit")
   }
   if (!Number.isInteger(loop.no_progress_limit) || Number(loop.no_progress_limit) < 1 || Number(loop.no_progress_limit) > 5) {
