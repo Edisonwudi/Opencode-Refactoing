@@ -334,9 +334,13 @@ def _god_class_with_shared_context(name: str) -> str:
     )
 
 
-def _god_class_with_coordinator_hub(name: str) -> str:
+def _god_class_with_coordinator_hub(
+    name: str,
+    *,
+    called_indexes: tuple[int, ...] = tuple(range(10)),
+    control_count: int = 5,
+) -> str:
     methods: list[str] = []
-    calls: list[str] = []
     for index in range(10):
         responsibility = "renderState" if index < 5 else "physicsState"
         methods.append(
@@ -346,18 +350,21 @@ def _god_class_with_coordinator_hub(name: str) -> str:
             f"    value += this.{responsibility};\n"
             "  }"
         )
-        calls.append(f"    coordinated{index}(value);")
+    controls = [
+        f"    if (value > {index}) value--;"
+        for index in range(control_count)
+    ]
+    calls = [
+        f"    coordinated{index}(value);" for index in called_indexes
+    ]
     padding = "\n".join("  // coordinator calibration" for _ in range(80))
     return (
         f"class {name} {{\n"
         "  int renderState;\n"
         "  int physicsState;\n"
         "  public void coordinate(int value) {\n"
-        "    if (value > 0) value--;\n"
-        "    if (value > 1) value--;\n"
-        "    if (value > 2) value--;\n"
-        "    if (value > 3) value--;\n"
-        "    if (value > 4) value--;\n"
+        + "\n".join(controls)
+        + "\n"
         + "\n".join(calls)
         + "\n  }\n"
         + "\n".join(methods)
@@ -890,6 +897,39 @@ def main() -> int:
             "reason": "public_api",
         }], coordinator_baseline
         assert coordinator_cluster["wmc_reduction"] == 4, coordinator_baseline
+
+        complex_coordinator_source = (
+            project / "src/main/java/ComplexCoordinatorGodClass.java"
+        )
+        _write(
+            complex_coordinator_source,
+            _god_class_with_coordinator_hub(
+                "ComplexCoordinatorGodClass",
+                called_indexes=(0, 5),
+                control_count=10,
+            ),
+        )
+        complex_coordinator_baseline = _call_scoped(
+            "god_class",
+            capture_target_semantic_guard,
+            project,
+            "src/main/java/ComplexCoordinatorGodClass.java:class=ComplexCoordinatorGodClass",
+            {"target_class": "ComplexCoordinatorGodClass"},
+            [complex_coordinator_source.relative_to(project)],
+            expected_files=[complex_coordinator_source],
+        )
+        _assert_capture(complex_coordinator_baseline)
+        complex_coordinator_clusters = complex_coordinator_baseline[
+            "responsibility_clusters"
+        ]
+        assert sorted(
+            item["method_count"] for item in complex_coordinator_clusters
+        ) == [1, 5, 5], complex_coordinator_baseline
+        assert next(
+            item
+            for item in complex_coordinator_clusters
+            if item["method_count"] == 1
+        )["wmc_reduction"] == 9, complex_coordinator_baseline
 
         refused_baseline, refused_relocated = _exercise(
             project,

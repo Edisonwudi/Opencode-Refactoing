@@ -122,7 +122,8 @@ DEFAULT_THRESHOLDS = {
 }
 
 GOD_CLASS_PROFILE_ID = "java-product/god-class/multi-metric-v1"
-GOD_CLASS_RESPONSIBILITY_CLUSTER_SCHEMA = 4
+GOD_CLASS_RESPONSIBILITY_CLUSTER_SCHEMA = 5
+GOD_CLASS_COORDINATOR_COMPLEXITY = 10
 
 
 def god_class_product_profile(
@@ -2271,7 +2272,11 @@ def god_class_responsibility_clusters(
     coordinator_method_indexes = {
         index
         for index, peers in enumerate(adjacency)
-        if len(peers) > len(methods) / 2
+        if (
+            len(peers) > len(methods) / 2
+            or _god_class_method_complexity(methods[index])
+            >= GOD_CLASS_COORDINATOR_COMPLEXITY
+        )
     }
     for index in coordinator_method_indexes:
         for peer in tuple(adjacency[index]):
