@@ -284,6 +284,31 @@ def _god_class_with_four_clusters(name: str) -> str:
     )
 
 
+def _god_class_with_api_contract(name: str) -> str:
+    methods = [
+        "  public void setHudText(int value) { if (value > 0) value--; if (value > 1) value--; value += this.uiState; }",
+        "  protected void updateVisibility(int value) { if (value > 0) value--; if (value > 1) value--; value += this.uiState; }",
+    ]
+    for index in range(3):
+        methods.append(
+            f"  private void uiHelper{index}(int value) {{ if (value > 0) value--; if (value > 1) value--; value += this.uiState; }}"
+        )
+    for index in range(5):
+        methods.append(
+            f"  private void internalHelper{index}(int value) {{ if (value > 0) value--; if (value > 1) value--; value += this.internalState; }}"
+        )
+    padding = "\n".join("  // API contract calibration" for _ in range(90))
+    return (
+        f"class {name} {{\n"
+        "  int uiState;\n"
+        "  int internalState;\n"
+        + "\n".join(methods)
+        + "\n"
+        + padding
+        + "\n}\n"
+    )
+
+
 GOD_CLASS_BEFORE = _god_class("Candidate")
 GOD_CLASS_AFTER = "class Replacement { void work() {} }\n"
 GOD_CLASS_RELOCATED = GOD_CLASS_AFTER + _god_class("Recipient")
@@ -679,6 +704,42 @@ def main() -> int:
             item["rank"]
             for item in four_cluster_baseline["responsibility_clusters"]
         ] == [1, 2, 3], four_cluster_baseline
+
+        api_contract_source = project / "src/main/java/ApiContractGodClass.java"
+        _write(
+            api_contract_source,
+            _god_class_with_api_contract("ApiContractGodClass"),
+        )
+        api_contract_baseline = _call_scoped(
+            "god_class",
+            capture_target_semantic_guard,
+            project,
+            "src/main/java/ApiContractGodClass.java:class=ApiContractGodClass",
+            {"target_class": "ApiContractGodClass"},
+            [api_contract_source.relative_to(project)],
+            expected_files=[api_contract_source],
+        )
+        _assert_capture(api_contract_baseline)
+        api_cluster = next(
+            item
+            for item in api_contract_baseline["responsibility_clusters"]
+            if item["fields"][0]["name"] == "uiState"
+        )
+        assert api_cluster["retained_declaration_count"] == 2, api_cluster
+        assert api_cluster["nom_reduction"] == 3, api_cluster
+        assert api_cluster["wmc_reduction"] == 8, api_cluster
+        assert {
+            item["signature"] for item in api_cluster["retained_declarations"]
+        } == {"setHudText(int value)", "updateVisibility(int value)"}, api_cluster
+        assert all(
+            item["retain_declaration"] is (
+                item["signature"] in {
+                    "setHudText(int value)",
+                    "updateVisibility(int value)",
+                }
+            )
+            for item in api_cluster["methods"]
+        ), api_cluster
 
         refused_baseline, refused_relocated = _exercise(
             project,

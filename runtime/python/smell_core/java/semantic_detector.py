@@ -122,7 +122,7 @@ DEFAULT_THRESHOLDS = {
 }
 
 GOD_CLASS_PROFILE_ID = "java-product/god-class/multi-metric-v1"
-GOD_CLASS_RESPONSIBILITY_CLUSTER_SCHEMA = 1
+GOD_CLASS_RESPONSIBILITY_CLUSTER_SCHEMA = 2
 
 
 def god_class_product_profile(
@@ -2300,11 +2300,27 @@ def god_class_responsibility_clusters(
         if len(component) == 1 and not member_fields:
             continue
         member_methods = [methods[index] for index in component]
-        nom_reduction = len(member_methods)
+        retained_methods = [
+            method
+            for method in member_methods
+            if _god_class_retained_declaration_reason(method)
+        ]
+        retained_method_ids = {id(method) for method in retained_methods}
+        removable_methods = [
+            method
+            for method in member_methods
+            if id(method) not in retained_method_ids
+        ]
+        nom_reduction = len(removable_methods)
         wmc_reduction = sum(
-            _god_class_method_complexity(method) for method in member_methods
+            _god_class_method_complexity(method) for method in removable_methods
+        ) + sum(
+            max(0, _god_class_method_complexity(method) - 1)
+            for method in retained_methods
         )
-        loc_reduction = sum(method.loc for method in member_methods)
+        loc_reduction = sum(method.loc for method in removable_methods) + sum(
+            max(0, method.loc - 1) for method in retained_methods
+        )
         nof_reduction = sum(
             1
             for field_name in member_fields
@@ -2330,6 +2346,8 @@ def god_class_responsibility_clusters(
             nom_reduction / nom_needed,
             wmc_reduction / wmc_needed,
         )
+        if not nom_reduction and not wmc_reduction and not nof_reduction:
+            continue
         first_line = member_methods[0].begin_line
         candidates.append({
             "cluster_id": f"lines-{first_line}-{member_methods[-1].end_line}",
@@ -2341,6 +2359,14 @@ def god_class_responsibility_clusters(
             "wmc_reduction": wmc_reduction,
             "loc_reduction": loc_reduction,
             "cohesion": cohesion,
+            "retained_declaration_count": len(retained_methods),
+            "retained_declarations": [
+                {
+                    "signature": str(method.method_signature)[:180],
+                    "reason": _god_class_retained_declaration_reason(method),
+                }
+                for method in retained_methods[:6]
+            ],
             "crosses_mandatory_route": crosses_route,
             "route_completion": round(route_completion, 3),
             "fields": [
@@ -2356,11 +2382,17 @@ def god_class_responsibility_clusters(
                     "begin_line": method.begin_line,
                     "wmc": _god_class_method_complexity(method),
                     "loc": method.loc,
+                    "retain_declaration": bool(
+                        _god_class_retained_declaration_reason(method)
+                    ),
                 }
                 for method in member_methods[:6]
             ],
             "omitted_field_count": max(0, len(member_fields) - 6),
             "omitted_method_count": max(0, len(member_methods) - 6),
+            "omitted_retained_declaration_count": max(
+                0, len(retained_methods) - 6
+            ),
         })
 
     candidates.sort(
@@ -2377,6 +2409,16 @@ def god_class_responsibility_clusters(
     for rank, item in enumerate(selected, start=1):
         item["rank"] = rank
     return selected
+
+
+def _god_class_retained_declaration_reason(method: MethodRecord) -> str:
+    if "public" in method.modifiers:
+        return "public_api"
+    if "protected" in method.modifiers:
+        return "protected_api"
+    if any(name.rsplit(".", 1)[-1] == "Override" for name in method.annotations):
+        return "override_contract"
+    return ""
 
 
 def _god_class_direct_owner_calls(

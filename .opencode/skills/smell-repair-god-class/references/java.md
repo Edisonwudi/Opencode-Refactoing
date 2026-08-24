@@ -20,6 +20,9 @@ Plan the complete resolution before making the first extraction:
 4. Migrate one cluster at a time in dependency order, including its state, maintaining
    methods, internal callers, construction, and ownership. Remove superseded source members
    and pass-through wrappers before starting the next planned cluster.
+   When a public, protected, or overriding declaration belongs to the cluster, move its
+   implementation but keep that exact declaration on the original class as a thin delegate.
+   Do not rewrite external callers merely to make the original declaration disappear.
 5. When independent clusters are clear, finish the planned set before the first expensive
    verification. If ownership or compilation becomes uncertain, verify after the completed
    cluster rather than broadening the edit.
@@ -33,7 +36,8 @@ Plan the complete resolution before making the first extraction:
   target Guard profile to stop reporting it. A smaller class that remains a finding is not
   resolved.
 - Wrapper-only delegation is not enough if it leaves the same field and method mass in
-  place.
+  place. The only retained wrappers are externally obligated declarations identified by the
+  source plan; their implementation and state still move to the extracted owner.
 - Each extracted cluster must own real state or behavior, and the full closure must migrate
   callers and construction consistently.
 

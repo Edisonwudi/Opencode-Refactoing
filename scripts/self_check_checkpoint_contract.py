@@ -609,7 +609,12 @@ def main() -> int:
                 "loc_reduction": 120,
                 "cohesion": 0.75,
                 "fields": [{"name": "orders"}, {"name": "ledger"}],
-                "methods": [{"signature": "post(Order)"}, {"signature": "settle()"}],
+                "methods": [
+                    {"signature": "post(Order)", "retain_declaration": True},
+                    {"signature": "settle()", "retain_declaration": False},
+                ],
+                "retained_declaration_count": 1,
+                "retained_declarations": [{"signature": "post(Order)"}],
             }],
             "god_class_profile": {
                 "mandatory": [
@@ -628,7 +633,14 @@ def main() -> int:
     )
     assert "god-responsibility-orders" in god_plan["next_action"], god_plan
     assert "post(Order)" in god_plan["next_action"], god_plan
+    assert "keep these original declarations as thin delegates: post(Order)" in (
+        god_plan["next_action"]
+    ), god_plan
+    assert "do not rewrite their callers" in god_plan["next_action"], god_plan
     assert god_plan["worklist"][1]["field_names"] == ["orders", "ledger"], god_plan
+    assert god_plan["worklist"][1]["retained_method_signatures"] == [
+        "post(Order)"
+    ], god_plan
     assert god_plan["metric_budget"] == [
         {
             "metric": "god_class_mandatory_nom",

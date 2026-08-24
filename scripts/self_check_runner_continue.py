@@ -3442,6 +3442,13 @@ check_true(
     and "If verification reports that the frozen finding remains" in god_class_skill
     and "next cohesive cluster" in god_class_skill,
 )
+check(
+    "god_class_skill_preserves_external_api_declarations",
+    "public, protected, or overriding declaration" in god_class_skill
+    and "thin delegate" in god_class_skill
+    and "Do not rewrite external callers" in god_class_skill,
+    True,
+)
 
 active_prompt_paths = sorted(
     (ROOT / ".opencode" / "agents").rglob("*.md")

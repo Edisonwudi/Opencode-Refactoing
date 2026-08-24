@@ -871,6 +871,16 @@ def _next_action(
         if isinstance(cluster, Mapping):
             fields = ", ".join(str(value) for value in cluster.get("field_names", [])[:6]) or "no owner fields"
             methods = ", ".join(str(value) for value in cluster.get("method_signatures", [])[:6])
+            retained = ", ".join(
+                str(value)
+                for value in cluster.get("retained_method_signatures", [])[:6]
+            )
+            retention = (
+                f"; keep these original declarations as thin delegates: {retained}; "
+                "do not rewrite their callers or remove their public/protected/override surface"
+                if retained
+                else ""
+            )
             reductions = (
                 f"NOM -{cluster.get('nom_reduction', 0)}, "
                 f"NOF -{cluster.get('nof_reduction', 0)}, "
@@ -879,7 +889,9 @@ def _next_action(
             )
             return (
                 f"extract source-derived rank-{cluster.get('rank', 1)} responsibility "
-                f"{cluster.get('cluster_id', '')} as one cohesive component "
+                f"{cluster.get('cluster_id', '')} as one cohesive component"
+                + retention
+                + " "
                 f"(fields: {fields}; methods: {methods}; projected {reductions}); "
                 "remove the superseded members from the original class until the complete product profile becomes false"
                 + suffix
@@ -944,6 +956,9 @@ def _god_class_cluster_item(value: Mapping[str, Any]) -> dict[str, Any]:
         "wmc_reduction": int(value.get("wmc_reduction") or 0),
         "loc_reduction": int(value.get("loc_reduction") or 0),
         "cohesion": value.get("cohesion"),
+        "retained_declaration_count": int(
+            value.get("retained_declaration_count") or 0
+        ),
         "field_names": [
             str(item.get("name") or "")
             for item in fields or []
@@ -954,8 +969,16 @@ def _god_class_cluster_item(value: Mapping[str, Any]) -> dict[str, Any]:
             for item in methods or []
             if isinstance(item, Mapping) and str(item.get("signature") or "")
         ],
+        "retained_method_signatures": [
+            str(item.get("signature") or "")
+            for item in value.get("retained_declarations") or []
+            if isinstance(item, Mapping) and str(item.get("signature") or "")
+        ],
         "omitted_field_count": int(value.get("omitted_field_count") or 0),
         "omitted_method_count": int(value.get("omitted_method_count") or 0),
+        "omitted_retained_declaration_count": int(
+            value.get("omitted_retained_declaration_count") or 0
+        ),
     }
 
 
