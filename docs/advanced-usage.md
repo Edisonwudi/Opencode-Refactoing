@@ -144,7 +144,7 @@ Java command 支持的 policy 参数包括：
 - `--verification-mode=sample_optimized|project_full`；
 - `--refactoring-backend=direct|idea`；
 - `--loop-mode=off|verify-failure`；
-- `--max-smell-verify-cycles=0..10`；
+- `--max-smell-verify-cycles=0..15`（默认仍为 10，可为 God Class 等复杂任务显式增加）；
 - `--loop-no-progress-limit=1..5`；
 - `--loop-on=smell,compile,test`；
 - `--sample-deadline=60..7200`。

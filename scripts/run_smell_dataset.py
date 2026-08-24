@@ -27,6 +27,7 @@ if str(RUNTIME_PYTHON) not in sys.path:
 
 from smell_core.loop_policy import (  # noqa: E402
     LoopPolicy,
+    MAX_SMELL_VERIFY_CYCLES,
     parse_command_policy,
     resolve_command_payload,
     validate_transferable_command_loop_state,
@@ -4822,7 +4823,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--limit", type=int)
     parser.add_argument("--offset", type=int, default=0)
     parser.add_argument("--loop-mode", choices=["off", "verify-failure"], default="verify-failure")
-    parser.add_argument("--max-smell-verify-cycles", type=int, choices=range(0, 11), default=10)
+    parser.add_argument(
+        "--max-smell-verify-cycles",
+        type=int,
+        choices=range(0, MAX_SMELL_VERIFY_CYCLES + 1),
+        default=10,
+    )
     parser.add_argument("--loop-no-progress-limit", type=int, choices=range(1, 6), default=3)
     parser.add_argument("--loop-on", default="smell,compile,test")
     parser.add_argument("--loop-instruction", default=LoopPolicy().instruction)

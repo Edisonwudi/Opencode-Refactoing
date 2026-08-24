@@ -386,19 +386,37 @@ check("runner_default_max_smell_verify_cycles", parsed.max_smell_verify_cycles, 
 check(
     "runner_accepts_max_smell_verify_cycles",
     parser.parse_args([
-        "--dataset", "/tmp/input.csv", "--max-smell-verify-cycles", "10"
+        "--dataset", "/tmp/input.csv", "--max-smell-verify-cycles", "15"
     ]).max_smell_verify_cycles,
-    10,
+    15,
 )
 try:
     with contextlib.redirect_stderr(io.StringIO()):
         parser.parse_args([
-            "--dataset", "/tmp/input.csv", "--max-smell-verify-cycles", "11"
+            "--dataset", "/tmp/input.csv", "--max-smell-verify-cycles", "16"
         ])
 except SystemExit:
     pass
 else:
-    raise AssertionError("runner unexpectedly accepted max_smell_verify_cycles=11")
+    raise AssertionError("runner unexpectedly accepted max_smell_verify_cycles=16")
+original_argv = sys.argv
+try:
+    sys.argv = [
+        "run_java_sample_matrix.py",
+        "--repo-root", "/tmp/repo",
+        "--run-root", "/tmp/run",
+        "--image", "fixture",
+        "--projects-manifest", "/tmp/projects.yaml",
+        "--max-smell-verify-cycles", "15",
+    ]
+    matrix_args = M.parse_args()
+finally:
+    sys.argv = original_argv
+check(
+    "matrix_accepts_max_smell_verify_cycles",
+    matrix_args.max_smell_verify_cycles,
+    15,
+)
 check(
     "model_event_inactivity_timeout_default",
     getattr(parsed, "model_event_inactivity_timeout", None),
@@ -532,14 +550,14 @@ check_true(
     "policy_default_preserves_passed_guard",
     "do not reintroduce the frozen smell" in default_policy.loop.instruction,
 )
-max_policy = parse_command_policy("--max-smell-verify-cycles=10 -- task")
-check("policy_accepts_max_smell_verify_cycles", max_policy.loop.max_smell_verify_cycles, 10)
-resolved = parse_command_policy('--verification-mode=sample_optimized --max-smell-verify-cycles=10 --loop-on=smell,test --loop-instruction="Use the pack" -- Project root: /tmp/p')
+max_policy = parse_command_policy("--max-smell-verify-cycles=15 -- task")
+check("policy_accepts_max_smell_verify_cycles", max_policy.loop.max_smell_verify_cycles, 15)
+resolved = parse_command_policy('--verification-mode=sample_optimized --max-smell-verify-cycles=15 --loop-on=smell,test --loop-instruction="Use the pack" -- Project root: /tmp/p')
 check("policy_mode", resolved.verification_mode, "sample_optimized")
-check("policy_max_smell_verify_cycles", resolved.loop.max_smell_verify_cycles, 10)
+check("policy_max_smell_verify_cycles", resolved.loop.max_smell_verify_cycles, 15)
 check("policy_groups", resolved.loop.allowed_failure_groups, ("smell", "test"))
 check("policy_instruction", resolved.loop.instruction, "Use the pack")
-quoted_argv = parse_command_policy("--max-smell-verify-cycles=10 '--loop-instruction=修复最新 failure pack 并保持行为不变' -- task")
+quoted_argv = parse_command_policy("--max-smell-verify-cycles=15 '--loop-instruction=修复最新 failure pack 并保持行为不变' -- task")
 check("policy_instruction_quoted_argv", quoted_argv.loop.instruction, "修复最新 failure pack 并保持行为不变")
 try:
     parse_command_policy("--loop-max=10 -- task")
@@ -836,7 +854,7 @@ disabled = parse_command_policy('--max-smell-verify-cycles=0 -- Project root: /t
 check("zero_disables", disabled.loop.mode, "off")
 for name, raw in [
     ("missing_delimiter", "--max-smell-verify-cycles=2 task"),
-    ("bad_max", "--max-smell-verify-cycles=11 -- task"),
+    ("bad_max", "--max-smell-verify-cycles=16 -- task"),
     ("bad_group", "--loop-on=unknown -- task"),
 ]:
     try:
@@ -1503,6 +1521,7 @@ matrix_summary = M.summarize(
         resume_concurrency=None,
         sample_deadline=60,
         final_verify_reserve=10,
+        max_smell_verify_cycles=15,
         seed="fixture",
     ),
     matrix_selected,
@@ -1511,6 +1530,7 @@ matrix_summary = M.summarize(
 )
 check("matrix_missing_summary_is_incomplete", matrix_summary["complete"], False)
 check("matrix_missing_completed_count", matrix_summary["completed_count"], 0)
+check("matrix_summary_preserves_cycle_cap", matrix_summary["max_smell_verify_cycles"], 15)
 
 empty_trace = R._verification_trace('{"type":"text","part":{"text":"done"}}')
 check("trace_empty_calls", empty_trace["smell_verify_calls"], 0)

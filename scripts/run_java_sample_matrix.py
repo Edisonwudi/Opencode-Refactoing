@@ -26,6 +26,7 @@ from smell_core.verification_slots import (  # noqa: E402
     SLOT_DIRECTORY_ENV,
     SLOT_LIMIT_ENV,
 )
+from smell_core.loop_policy import MAX_SMELL_VERIFY_CYCLES  # noqa: E402
 
 
 DEFAULT_SMELLS = (
@@ -59,6 +60,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--verification-mode", default="sample_optimized")
     parser.add_argument("--sample-deadline", type=int, default=1800)
     parser.add_argument("--final-verify-reserve", type=int, default=300)
+    parser.add_argument(
+        "--max-smell-verify-cycles",
+        type=int,
+        choices=range(0, MAX_SMELL_VERIFY_CYCLES + 1),
+        default=10,
+    )
     parser.add_argument("--smell", action="append", choices=DEFAULT_SMELLS)
     parser.add_argument(
         "--sample-id",
@@ -308,6 +315,8 @@ def run_one(
         str(args.sample_deadline),
         "--final-verify-reserve",
         str(args.final_verify_reserve),
+        "--max-smell-verify-cycles",
+        str(args.max_smell_verify_cycles),
         "--agent",
         "java-refactor-agent",
         "--runs-root",
@@ -399,6 +408,7 @@ def summarize(
         "effective_concurrency": args.resume_concurrency or args.jobs,
         "sample_deadline": args.sample_deadline,
         "final_verify_reserve": args.final_verify_reserve,
+        "max_smell_verify_cycles": args.max_smell_verify_cycles,
         "seed": args.seed,
         "results": sorted(results, key=lambda item: int(item["index"])),
     }
@@ -432,6 +442,7 @@ def main() -> int:
             "seed": args.seed,
             "sample_deadline": args.sample_deadline,
             "final_verify_reserve": args.final_verify_reserve,
+            "max_smell_verify_cycles": args.max_smell_verify_cycles,
         }
         mismatches = {
             key: {"previous": previous_config.get(key), "current": value}
@@ -501,6 +512,7 @@ def main() -> int:
         "projects_manifest": str(args.projects_manifest),
         "sample_deadline": args.sample_deadline,
         "final_verify_reserve": args.final_verify_reserve,
+        "max_smell_verify_cycles": args.max_smell_verify_cycles,
     }
     if not args.resume:
         write_json(args.run_root / "run-config.json", config)
