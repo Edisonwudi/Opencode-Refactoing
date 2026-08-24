@@ -122,7 +122,7 @@ DEFAULT_THRESHOLDS = {
 }
 
 GOD_CLASS_PROFILE_ID = "java-product/god-class/multi-metric-v1"
-GOD_CLASS_RESPONSIBILITY_CLUSTER_SCHEMA = 3
+GOD_CLASS_RESPONSIBILITY_CLUSTER_SCHEMA = 4
 
 
 def god_class_product_profile(
@@ -2208,7 +2208,9 @@ def god_class_responsibility_clusters(
     Methods are connected only by source-level owner-field use or direct calls
     to another method on the same owner.  Fields used by more than half of the
     candidate methods are shared owner context, not responsibility evidence, so
-    they do not merge otherwise separate components.  The resulting components
+    they do not merge otherwise separate components.  Likewise, a method linked
+    to more than half of its peers is a coordinator, not a bridge proving that
+    every downstream method has one responsibility.  The resulting components
     are ranked by the shortest projected route across either mandatory God Class
     boundary.  This is planning evidence; the detector predicate remains
     authoritative.
@@ -2266,6 +2268,16 @@ def god_class_responsibility_clusters(
                 adjacency[index].add(peer)
                 adjacency[peer].add(index)
 
+    coordinator_method_indexes = {
+        index
+        for index, peers in enumerate(adjacency)
+        if len(peers) > len(methods) / 2
+    }
+    for index in coordinator_method_indexes:
+        for peer in tuple(adjacency[index]):
+            adjacency[peer].discard(index)
+        adjacency[index].clear()
+
     components: List[List[int]] = []
     unseen = set(range(len(methods)))
     while unseen:
@@ -2307,11 +2319,18 @@ def god_class_responsibility_clusters(
         used_fields = set().union(
             *(fields_by_method[index] for index in component)
         )
-        member_fields = sorted(used_fields - shared_context_field_names)
-        shared_context_fields = sorted(
-            used_fields & shared_context_field_names
+        member_fields = sorted(
+            field_name
+            for field_name in used_fields - shared_context_field_names
+            if users_by_field.get(field_name)
+            and users_by_field[field_name].issubset(component)
         )
-        if len(component) == 1 and not member_fields:
+        shared_context_fields = sorted(used_fields - set(member_fields))
+        if (
+            len(component) == 1
+            and not member_fields
+            and _god_class_method_complexity(methods[component[0]]) < 5
+        ):
             continue
         member_methods = [methods[index] for index in component]
         retained_methods = [

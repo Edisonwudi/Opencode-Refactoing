@@ -334,6 +334,39 @@ def _god_class_with_shared_context(name: str) -> str:
     )
 
 
+def _god_class_with_coordinator_hub(name: str) -> str:
+    methods: list[str] = []
+    calls: list[str] = []
+    for index in range(10):
+        responsibility = "renderState" if index < 5 else "physicsState"
+        methods.append(
+            f"  void coordinated{index}(int value) {{\n"
+            "    if (value > 0) value--;\n"
+            "    if (value > 1) value--;\n"
+            f"    value += this.{responsibility};\n"
+            "  }"
+        )
+        calls.append(f"    coordinated{index}(value);")
+    padding = "\n".join("  // coordinator calibration" for _ in range(80))
+    return (
+        f"class {name} {{\n"
+        "  int renderState;\n"
+        "  int physicsState;\n"
+        "  public void coordinate(int value) {\n"
+        "    if (value > 0) value--;\n"
+        "    if (value > 1) value--;\n"
+        "    if (value > 2) value--;\n"
+        "    if (value > 3) value--;\n"
+        "    if (value > 4) value--;\n"
+        + "\n".join(calls)
+        + "\n  }\n"
+        + "\n".join(methods)
+        + "\n"
+        + padding
+        + "\n}\n"
+    )
+
+
 GOD_CLASS_BEFORE = _god_class("Candidate")
 GOD_CLASS_AFTER = "class Replacement { void work() {} }\n"
 GOD_CLASS_RELOCATED = GOD_CLASS_AFTER + _god_class("Recipient")
@@ -822,6 +855,41 @@ def main() -> int:
         assert "sharedContext" in shared_context_feedback["next_action"], (
             shared_context_feedback
         )
+
+        coordinator_source = project / "src/main/java/CoordinatorGodClass.java"
+        _write(
+            coordinator_source,
+            _god_class_with_coordinator_hub("CoordinatorGodClass"),
+        )
+        coordinator_baseline = _call_scoped(
+            "god_class",
+            capture_target_semantic_guard,
+            project,
+            "src/main/java/CoordinatorGodClass.java:class=CoordinatorGodClass",
+            {"target_class": "CoordinatorGodClass"},
+            [coordinator_source.relative_to(project)],
+            expected_files=[coordinator_source],
+        )
+        _assert_capture(coordinator_baseline)
+        coordinator_clusters = coordinator_baseline["responsibility_clusters"]
+        assert len(coordinator_clusters) == 3, coordinator_baseline
+        assert sorted(
+            item["method_count"] for item in coordinator_clusters
+        ) == [1, 5, 5], coordinator_baseline
+        assert {
+            item["fields"][0]["name"] for item in coordinator_clusters
+            if item["fields"]
+        } == {"renderState", "physicsState"}, coordinator_baseline
+        coordinator_cluster = next(
+            item
+            for item in coordinator_clusters
+            if item["method_count"] == 1
+        )
+        assert coordinator_cluster["retained_declarations"] == [{
+            "signature": "coordinate(int value)",
+            "reason": "public_api",
+        }], coordinator_baseline
+        assert coordinator_cluster["wmc_reduction"] == 4, coordinator_baseline
 
         refused_baseline, refused_relocated = _exercise(
             project,
