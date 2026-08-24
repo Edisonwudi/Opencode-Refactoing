@@ -1066,7 +1066,14 @@ def main() -> int:
     ]) == 5, clump_plan
     assert "at least 3 occurrence(s)" in clump_plan["next_action"], clump_plan
     assert "method reference" in clump_plan["next_action"], clump_plan
-    assert "src/Tile1.java:41" in clump_plan["next_action"], clump_plan
+    for index in range(1, 5):
+        assert f"src/Tile{index}.java:{40 + index}" in (
+            clump_plan["next_action"]
+        ), clump_plan
+    assert "src/Tile5.java" not in clump_plan["next_action"], clump_plan
+    assert "call smell_verify immediately after completing the next family" in (
+        clump_plan["next_action"]
+    ), clump_plan
     clump_feedback = checkpoint_feedback_highlights({
         "required": True,
         "adapter": "data_clumps",
@@ -1078,10 +1085,11 @@ def main() -> int:
             has_production_diff=True,
         ).to_dict() | {"has_production_diff": True},
     })
-    assert (
-            "migrate at least 3 occurrence(s) from the frozen scoped occurrence witness"
-        in clump_feedback[-1]
+    assert "migrate at least 3 occurrence(s) from the frozen group" in (
+        clump_feedback[-1]
     ), clump_feedback
+    assert "src/Tile4.java:44" in clump_feedback[-1], clump_feedback
+    assert "src/Tile5.java" not in clump_feedback[-1], clump_feedback
     assert any(
         "CHECKPOINT_RESIDUAL " in item
         and "remaining=5" in item

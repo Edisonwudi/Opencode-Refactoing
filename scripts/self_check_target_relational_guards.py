@@ -423,6 +423,48 @@ class TextCandidate {
     assert ordinary_plan["worklist_complete"] is True, ordinary_plan
     assert "at least 1 occurrence(s)" in ordinary_plan["next_action"], ordinary_plan
     assert "src/main/java/q/First.java" in ordinary_plan["next_action"], ordinary_plan
+    assert "src/main/java/q/Second.java" in ordinary_plan["next_action"], ordinary_plan
+    assert "src/main/java/q/Third.java" in ordinary_plan["next_action"], ordinary_plan
+    assert "call smell_verify immediately after completing the next family" in (
+        ordinary_plan["next_action"]
+    ), ordinary_plan
+
+    bounded_occurrence_plan = build_resolution_plan(
+        "data_clumps",
+        finding_contract={
+            "target_id": "data-clumps-bounded-worklist",
+            "entity_identity": ordinary["entity_identity"],
+        },
+        baseline_metrics=ordinary_with_profile,
+        current_metrics={
+            **ordinary_with_profile,
+            "objectives": {
+                "occurrence_count": 7,
+                "class_count": 7,
+                "method_name_count": 7,
+            },
+            "witness": {
+                "occurrences": [
+                    {
+                        "file": f"src/main/java/q/Family{index}.java",
+                        "begin_line": index,
+                        "method": f"migrate{index}",
+                        "signature": (
+                            f"migrate{index}(java.lang.String host, int port, "
+                            "boolean secure, java.lang.String deliberatelyLong)"
+                        ),
+                    }
+                    for index in range(1, 7)
+                ]
+            },
+        },
+    )
+    bounded_action = bounded_occurrence_plan["next_action"]
+    for index in range(1, 5):
+        assert f"Family{index}.java:{index}" in bounded_action, bounded_action
+    assert "Family5.java" not in bounded_action, bounded_action
+    assert "deliberatelyLong" not in bounded_action, bounded_action
+    assert len(bounded_action) <= 512, bounded_action
 
     target_only = evaluate_data_clumps_guard(
         project,

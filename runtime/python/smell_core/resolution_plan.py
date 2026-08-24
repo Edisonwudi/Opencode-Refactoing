@@ -836,10 +836,9 @@ def _next_action(
             if remaining is not None and remaining > 0
             else "the next complete occurrence family"
         )
-        return _with_priority_item(
-            f"migrate {budget} from the frozen scoped occurrence witness in one semantic component to one cohesive typed holder; update every affected production caller and method reference, then remove every old-group wrapper",
+        return _with_data_clumps_candidates(
+            f"migrate {budget} from the frozen group, one complete semantic family at a time, to one cohesive typed holder; update its production callers and method references, then remove old-group wrappers",
             worklist,
-            {"remaining_occurrence"},
         )
     if smell == "code_clone_type1":
         return _with_priority_item(
@@ -1028,6 +1027,41 @@ def _with_priority_item(
     if expression:
         parts.append(expression)
     return action + (f"; start with {' | '.join(parts)}" if parts else "")
+
+
+def _with_data_clumps_candidates(
+    action: str,
+    worklist: Iterable[Mapping[str, Any]],
+) -> str:
+    locations: list[str] = []
+    for item in worklist:
+        if str(item.get("kind") or "") != "remaining_occurrence":
+            continue
+        file_name = str(item.get("file") or "")
+        if not file_name:
+            continue
+        line = item.get("begin_line")
+        if not isinstance(line, int):
+            line = item.get("line")
+        locations.append(
+            f"{file_name}:{line}" if isinstance(line, int) else file_name
+        )
+        if len(locations) == 4:
+            break
+    candidates = (
+        "; candidates: "
+        + "; ".join(
+            f"[{index}] {location}"
+            for index, location in enumerate(locations, start=1)
+        )
+        if locations
+        else ""
+    )
+    return (
+        action
+        + candidates
+        + "; call smell_verify immediately after completing the next family"
+    )
 
 
 def _objective_current(
