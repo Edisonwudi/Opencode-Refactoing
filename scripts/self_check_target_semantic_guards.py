@@ -309,6 +309,31 @@ def _god_class_with_api_contract(name: str) -> str:
     )
 
 
+def _god_class_with_shared_context(name: str) -> str:
+    methods: list[str] = []
+    for index in range(10):
+        responsibility = "renderState" if index < 5 else "physicsState"
+        methods.append(
+            f"  void responsibility{index}(int value) {{\n"
+            "    if (value > 0) value--;\n"
+            "    if (value > 1) value--;\n"
+            f"    value += this.{responsibility};\n"
+            "    value += this.sharedContext;\n"
+            "  }"
+        )
+    padding = "\n".join("  // shared-context calibration" for _ in range(80))
+    return (
+        f"class {name} {{\n"
+        "  int renderState;\n"
+        "  int physicsState;\n"
+        "  int sharedContext;\n"
+        + "\n".join(methods)
+        + "\n"
+        + padding
+        + "\n}\n"
+    )
+
+
 GOD_CLASS_BEFORE = _god_class("Candidate")
 GOD_CLASS_AFTER = "class Replacement { void work() {} }\n"
 GOD_CLASS_RELOCATED = GOD_CLASS_AFTER + _god_class("Recipient")
@@ -740,6 +765,63 @@ def main() -> int:
             )
             for item in api_cluster["methods"]
         ), api_cluster
+
+        shared_context_source = project / "src/main/java/SharedContextGodClass.java"
+        _write(
+            shared_context_source,
+            _god_class_with_shared_context("SharedContextGodClass"),
+        )
+        shared_context_baseline = _call_scoped(
+            "god_class",
+            capture_target_semantic_guard,
+            project,
+            "src/main/java/SharedContextGodClass.java:class=SharedContextGodClass",
+            {"target_class": "SharedContextGodClass"},
+            [shared_context_source.relative_to(project)],
+            expected_files=[shared_context_source],
+        )
+        _assert_capture(shared_context_baseline)
+        shared_clusters = shared_context_baseline["responsibility_clusters"]
+        assert len(shared_clusters) == 2, shared_context_baseline
+        assert {
+            item["fields"][0]["name"] for item in shared_clusters
+        } == {"renderState", "physicsState"}, shared_context_baseline
+        assert all(
+            item["shared_context_fields"] == [{
+                "name": "sharedContext",
+                "type": "int",
+            }]
+            for item in shared_clusters
+        ), shared_context_baseline
+        assert all(item["nof_reduction"] == 1 for item in shared_clusters), (
+            shared_context_baseline
+        )
+        shared_context_plan = build_resolution_plan(
+            "god_class",
+            finding_contract={
+                "finding_id": "god-class-shared-context-feedback",
+                "entity_identity": shared_context_baseline["entity_identity"],
+            },
+            baseline_metrics=target_guard._normalize(
+                "god_class", shared_context_baseline
+            ),
+        )
+        shared_context_feedback = build_source_guard_feedback(
+            guard_results=[{
+                "success": False,
+                "type": "smell_guard",
+                "message": "God Class finding remains",
+                "details": {"reason": "FINDING_REMAINS"},
+            }],
+            resolution_plan=shared_context_plan,
+            source_guard_passed=False,
+        )
+        assert "keep shared owner context on the original class" in (
+            shared_context_feedback["next_action"]
+        ), shared_context_feedback
+        assert "sharedContext" in shared_context_feedback["next_action"], (
+            shared_context_feedback
+        )
 
         refused_baseline, refused_relocated = _exercise(
             project,

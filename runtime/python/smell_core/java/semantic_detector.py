@@ -122,7 +122,7 @@ DEFAULT_THRESHOLDS = {
 }
 
 GOD_CLASS_PROFILE_ID = "java-product/god-class/multi-metric-v1"
-GOD_CLASS_RESPONSIBILITY_CLUSTER_SCHEMA = 2
+GOD_CLASS_RESPONSIBILITY_CLUSTER_SCHEMA = 3
 
 
 def god_class_product_profile(
@@ -2206,9 +2206,12 @@ def god_class_responsibility_clusters(
     """Return the highest-value cohesive extraction candidates from one class.
 
     Methods are connected only by source-level owner-field use or direct calls
-    to another method on the same owner.  The resulting components are ranked
-    by the shortest projected route across either mandatory God Class boundary.
-    This is planning evidence; the detector predicate remains authoritative.
+    to another method on the same owner.  Fields used by more than half of the
+    candidate methods are shared owner context, not responsibility evidence, so
+    they do not merge otherwise separate components.  The resulting components
+    are ranked by the shortest projected route across either mandatory God Class
+    boundary.  This is planning evidence; the detector predicate remains
+    authoritative.
     """
     methods = sorted(
         (
@@ -2239,8 +2242,15 @@ def god_class_responsibility_clusters(
         for field_name in used:
             users_by_field.setdefault(field_name, set()).add(index)
 
+    shared_context_field_names = {
+        field_name
+        for field_name, users in users_by_field.items()
+        if len(users) > len(methods) / 2
+    }
     adjacency: List[Set[int]] = [set() for _ in methods]
-    for users in users_by_field.values():
+    for field_name, users in users_by_field.items():
+        if field_name in shared_context_field_names:
+            continue
         ordered = sorted(users)
         for left in ordered:
             adjacency[left].update(right for right in ordered if right != left)
@@ -2294,8 +2304,12 @@ def god_class_responsibility_clusters(
 
     candidates: List[Dict[str, Any]] = []
     for component in components:
-        member_fields = sorted(
-            set().union(*(fields_by_method[index] for index in component))
+        used_fields = set().union(
+            *(fields_by_method[index] for index in component)
+        )
+        member_fields = sorted(used_fields - shared_context_field_names)
+        shared_context_fields = sorted(
+            used_fields & shared_context_field_names
         )
         if len(component) == 1 and not member_fields:
             continue
@@ -2376,6 +2390,13 @@ def god_class_responsibility_clusters(
                 }
                 for name in member_fields[:6]
             ],
+            "shared_context_fields": [
+                {
+                    "name": str(name)[:120],
+                    "type": str(record.fields.get(name) or "")[:120],
+                }
+                for name in shared_context_fields[:6]
+            ],
             "methods": [
                 {
                     "signature": str(method.method_signature)[:180],
@@ -2389,6 +2410,9 @@ def god_class_responsibility_clusters(
                 for method in member_methods[:6]
             ],
             "omitted_field_count": max(0, len(member_fields) - 6),
+            "omitted_shared_context_field_count": max(
+                0, len(shared_context_fields) - 6
+            ),
             "omitted_method_count": max(0, len(member_methods) - 6),
             "omitted_retained_declaration_count": max(
                 0, len(retained_methods) - 6
