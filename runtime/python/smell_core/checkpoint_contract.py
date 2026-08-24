@@ -192,6 +192,9 @@ def checkpoint_gate_result(smell: str, checkpoint: Mapping[str, Any]) -> dict[st
         "CURRENT_DETECTOR_UNAVAILABLE": (
             "the target Guard could not produce a valid current snapshot"
         ),
+        "CURRENT_SOURCE_PARSE_UNRESOLVED": (
+            "the latest production edit is not parseable by the target Guard"
+        ),
         "CURRENT_DETECTOR_RESULT_INVALID": (
             "the target Guard returned an invalid current match count"
         ),
@@ -268,6 +271,8 @@ def _current_detector_failure(
     guard boundary requires the complete snapshot and fails closed.
     """
     if current.get("ok") is not True:
+        if _current_analysis_error(current) == "SCOPED_SOURCE_PARSE_UNRESOLVED":
+            return "CURRENT_SOURCE_PARSE_UNRESOLVED"
         return "CURRENT_DETECTOR_UNAVAILABLE"
     raw_count = current.get("target_match_count", current.get("candidate_count"))
     if raw_count is None:
@@ -281,6 +286,18 @@ def _current_detector_failure(
         return "CURRENT_DETECTOR_RESULT_INVALID"
     if int(raw_count) > 1:
         return "TARGET_AMBIGUOUS"
+    return ""
+
+
+def _current_analysis_error(current: Mapping[str, Any]) -> str:
+    witness = current.get("witness")
+    items = witness if isinstance(witness, list) else [witness]
+    for item in items:
+        if not isinstance(item, Mapping) or item.get("role") != "analysis_error":
+            continue
+        message = str(item.get("message") or "").strip()
+        if message:
+            return message
     return ""
 
 

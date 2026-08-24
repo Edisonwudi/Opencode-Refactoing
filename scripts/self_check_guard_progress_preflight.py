@@ -232,6 +232,24 @@ def main() -> None:
     assert unresolved["guard_failure_count"] == 0, unresolved
     assert unresolved["guard_unresolved_count"] == 1, unresolved
 
+    parse_unresolved = _run_case(
+        language="java",
+        smell="god_class",
+        budget={},
+        source_guard_passed=False,
+        guard_outcome="unresolved",
+        guard_reason="CURRENT_SOURCE_PARSE_UNRESOLVED",
+        guard_message="latest production source no longer parses",
+    )
+    assert parse_unresolved["repairable_source_error"] is True, parse_unresolved
+    assert "latest production edit" in parse_unresolved["next_action"], (
+        parse_unresolved
+    )
+    assert parse_unresolved["source_guard_feedback"]["blocker"] == {
+        "kind": "source_syntax",
+        "code": "CURRENT_SOURCE_PARSE_UNRESOLVED",
+    }, parse_unresolved
+
     revisioned = _run_case(
         language="python",
         smell="long_method",

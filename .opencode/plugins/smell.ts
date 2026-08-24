@@ -4203,6 +4203,9 @@ function applyGuardProgressDecision(
   const hasBest = state.bestMetricDeficit !== null && state.bestStructuralFailureCount !== null
   const priorMetricDeficit = state.bestMetricDeficit
   const priorStructuralFailureCount = state.bestStructuralFailureCount
+  const regressedAfterPassedGuard = priorMetricDeficit === 0
+    && priorStructuralFailureCount === 0
+    && (observation.metricDeficit > 0 || observation.structuralFailureCount > 0)
   const structuralState = observation.structuralFailureCount > 0
     ? `${observation.structuralFailureCount}:${observation.blockerCodes.join("|") || "unclassified"}`
     : ""
@@ -4273,11 +4276,17 @@ function applyGuardProgressDecision(
     state.smellVerifyCycleCount += 1
   }
   const feedback = recordValue(payload.source_guard_feedback)
-  const nextAction = typeof feedback?.next_action === "string" && feedback.next_action.trim()
+  let nextAction = typeof feedback?.next_action === "string" && feedback.next_action.trim()
     ? feedback.next_action.trim()
     : typeof payload.next_action === "string"
     ? payload.next_action.trim()
     : ""
+  if (regressedAfterPassedGuard) {
+    nextAction = "restore the last source-Guard-passing structure by undoing only the latest build/test repair that reopened it; keep the compile/test fix outside the frozen target and call smell_verify again"
+    payload.guard_regression_after_pass = true
+    payload.next_action = nextAction
+    if (feedback) feedback.next_action = nextAction
+  }
   const loop = buildLoopDecision(state, {
     decision,
     terminationReason,
@@ -4322,22 +4331,51 @@ function applyGuardUnresolvedDecision(
     || payload.ready_for_project_full !== false
   ) return null
   const elapsedSeconds = Math.max(0, Math.floor((Date.now() - state.startedAt) / 1000))
+  const repairableSourceError = payload.repairable_source_error === true
+  const groupAllowed = state.policy.loop.allowed_failure_groups.includes("compile")
+  let decision: "continue" | "stop" = "stop"
+  let terminationReason = "GUARD_PROGRESS_UNRESOLVED"
+  if (repairableSourceError) {
+    if (state.policy.loop.mode === "off" || state.policy.loop.max_smell_verify_cycles <= 0) {
+      terminationReason = "LOOP_DISABLED"
+    } else if (!groupAllowed) {
+      terminationReason = "NON_REPAIRABLE_FAILURE"
+    } else if (elapsedSeconds >= state.policy.loop.sample_deadline_seconds) {
+      terminationReason = "SAMPLE_DEADLINE_REACHED"
+    } else if (state.smellVerifyCycleCount >= state.policy.loop.max_smell_verify_cycles) {
+      terminationReason = "MAX_SMELL_VERIFY_CYCLES_REACHED"
+    } else {
+      state.smellVerifyCycleCount += 1
+      decision = "continue"
+      terminationReason = ""
+    }
+  }
+  const nextAction = typeof payload.next_action === "string"
+    ? payload.next_action.trim()
+    : ""
   const loop = buildLoopDecision(state, {
-    decision: "stop",
-    terminationReason: "GUARD_PROGRESS_UNRESOLVED",
+    decision,
+    terminationReason,
     elapsedSeconds,
-    failureCategory: "GUARD_PROGRESS_UNRESOLVED",
-    failureGroup: "controller",
-    instruction: "",
+    failureCategory: repairableSourceError
+      ? "CURRENT_SOURCE_PARSE_UNRESOLVED"
+      : "GUARD_PROGRESS_UNRESOLVED",
+    failureGroup: repairableSourceError ? "compile" : "controller",
+    instruction: decision === "continue" ? nextAction : "",
   })
   payload.accepted = false
   payload.resolution = "unresolved"
   payload.loop = loop
   advanceCommandControl(state, loop)
-  latchCommandTerminal(state, payload, loop, "cheap_guard")
+  if (decision === "stop") latchCommandTerminal(state, payload, loop, "cheap_guard")
   normalized.output = safeJsonStringify(payload)
   normalized.metadata.loop = toJsonSafe(loop)
-  return { payload, failureCategory: "GUARD_PROGRESS_UNRESOLVED" }
+  return {
+    payload,
+    failureCategory: repairableSourceError
+      ? "CURRENT_SOURCE_PARSE_UNRESOLVED"
+      : "GUARD_PROGRESS_UNRESOLVED",
+  }
 }
 
 export const SmellPlugin: Plugin = async ({ worktree, client }) => {
@@ -4825,6 +4863,11 @@ export const SmellPlugin: Plugin = async ({ worktree, client }) => {
             }
             attachAutoContinuation(normalized, preparedOutput)
             return normalized
+          }
+          if (progressPassed && commandState) {
+            commandState.bestMetricDeficit = 0
+            commandState.bestStructuralFailureCount = 0
+            commandState.lastBlockerCodes = []
           }
           if (!progressPassed) {
             const progressRequired = Boolean(
@@ -5560,6 +5603,7 @@ export const SmellPlugin: Plugin = async ({ worktree, client }) => {
   applyCommandLoopDecision,
   applyFormalVerificationConsistency,
   applyGuardProgressDecision,
+  applyGuardUnresolvedDecision,
   guardProgressObservation,
   renderCommandTerminalReceipt,
   MAX_STDOUT_STDERR_LEN,

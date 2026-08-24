@@ -890,6 +890,50 @@ def main() -> int:
     ), unavailable_gate
     assert unavailable_gate["outcome"] == "unresolved", unavailable_gate
 
+    parse_unresolved_current = {
+        **detector_unavailable_current,
+        "witness": [{
+            "role": "analysis_error",
+            "message": "SCOPED_SOURCE_PARSE_UNRESOLVED",
+        }],
+    }
+    parse_unresolved = evaluate_checkpoint_contract(
+        baseline,
+        parse_unresolved_current,
+        has_production_diff=True,
+    )
+    assert parse_unresolved.reason == "CURRENT_SOURCE_PARSE_UNRESOLVED", (
+        parse_unresolved
+    )
+    parse_plan = build_resolution_plan(
+        "long_method",
+        finding_contract={
+            "finding_id": "parse-unresolved",
+            "entity_identity": {"method": "target"},
+        },
+        baseline_metrics=baseline,
+        current_metrics=parse_unresolved_current,
+        delta=parse_unresolved.to_dict(),
+    )
+    assert parse_plan["detector_blocker"] == "CURRENT_SOURCE_PARSE_UNRESOLVED", (
+        parse_plan
+    )
+    assert "syntax error introduced by the latest production edit" in parse_plan[
+        "next_action"
+    ], parse_plan
+    parse_gate = checkpoint_gate_result(
+        "long_method",
+        {
+            "required": True,
+            "current_metrics": parse_unresolved_current,
+            "delta": parse_unresolved.to_dict(),
+        },
+    )
+    assert parse_gate is not None, parse_gate
+    assert parse_gate["details"]["reason"] == "CURRENT_SOURCE_PARSE_UNRESOLVED", (
+        parse_gate
+    )
+
     ambiguous_current = {
         "ok": True,
         "candidate_count": 2,

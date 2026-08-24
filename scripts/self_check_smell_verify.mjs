@@ -2550,6 +2550,7 @@ function runCommandPolicyDecisionSelfCheck(pluginModule) {
   const hooks = pluginModule.SmellPlugin?.__selfTest || pluginModule.default?.__selfTest
   assertCond("command_decision_hook", typeof hooks?.applyCommandLoopDecision === "function", "missing applyCommandLoopDecision")
   assertCond("guard_progress_decision_hook", typeof hooks?.applyGuardProgressDecision === "function", "missing applyGuardProgressDecision")
+  assertCond("guard_unresolved_decision_hook", typeof hooks?.applyGuardUnresolvedDecision === "function", "missing applyGuardUnresolvedDecision")
   assertCond("guard_progress_observation_hook", typeof hooks?.guardProgressObservation === "function", "missing guardProgressObservation")
   assertCond(
     "formal_candidate_consistency_hook",
@@ -3154,6 +3155,73 @@ function runCommandPolicyDecisionSelfCheck(pluginModule) {
   assertEqual("guard_progress_shared_budget_terminal", guardExhaustedPayload.loop.decision, "stop", "decision")
   assertEqual("guard_progress_shared_budget_reason", guardExhaustedPayload.loop.termination_reason, "MAX_SMELL_VERIFY_CYCLES_REACHED", "termination")
   assertEqual("guard_progress_terminal_latched", Boolean(guardState.terminalReceipt), true, "terminalReceipt")
+  const regressionState = {
+    ...guardState,
+    control: { ...state.control },
+    smellVerifyCycleCount: 0,
+    noProgressCount: 0,
+    lastFailureFingerprint: "",
+    bestMetricDeficit: 0,
+    bestStructuralFailureCount: 0,
+    lastBlockerCodes: [],
+    seenStructuralStates: [],
+    terminalReceipt: null,
+  }
+  const regressedGuard = {
+    output: JSON.stringify({
+      schema_version: "smell.guard-progress/v1",
+      success: false,
+      status: "GUARD_PROGRESS_REQUIRED",
+      source_guard_feedback: {
+        next_action: "extract the large rank-1 responsibility cluster",
+        progress_observation: {
+          metric_deficit: 1,
+          structural_failure_count: 0,
+          blocker_codes: [],
+        },
+      },
+    }),
+    metadata: {},
+  }
+  hooks.applyGuardProgressDecision(regressedGuard, regressionState)
+  const regressedPayload = JSON.parse(regressedGuard.output)
+  assertEqual("guard_regression_after_pass_is_latched", regressedPayload.guard_regression_after_pass, true, "guard_regression_after_pass")
+  assertCond(
+    "guard_regression_undoes_latest_repair",
+    regressedPayload.loop.instruction.includes("undoing only the latest build/test repair")
+      && !regressedPayload.loop.instruction.includes("rank-1 responsibility cluster"),
+    regressedPayload.loop.instruction,
+  )
+  const parseState = {
+    ...regressionState,
+    policy: {
+      ...regressionState.policy,
+      loop: {
+        ...regressionState.policy.loop,
+        allowed_failure_groups: ["smell", "compile", "test"],
+      },
+    },
+    control: { ...state.control },
+    smellVerifyCycleCount: 0,
+    terminalReceipt: null,
+  }
+  const parseUnresolved = {
+    output: JSON.stringify({
+      schema_version: "smell.guard-progress/v1",
+      success: false,
+      status: "GUARD_PROGRESS_UNRESOLVED",
+      source_guard_outcome: "unresolved",
+      ready_for_project_full: false,
+      repairable_source_error: true,
+      next_action: "repair the syntax error introduced by the latest production edit",
+    }),
+    metadata: {},
+  }
+  hooks.applyGuardUnresolvedDecision(parseUnresolved, parseState)
+  const parsePayload = JSON.parse(parseUnresolved.output)
+  assertEqual("guard_parse_error_is_repairable", parsePayload.loop.decision, "continue", "decision")
+  assertEqual("guard_parse_error_uses_compile_group", parsePayload.loop.failure_group, "compile", "failure_group")
+  assertCond("guard_parse_error_is_not_terminal", !parseState.terminalReceipt, "terminalReceipt")
   const phaseState = {
     ...state,
     policy: {

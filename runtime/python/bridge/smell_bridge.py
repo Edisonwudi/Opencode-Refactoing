@@ -71,6 +71,10 @@ BASELINE_DECISION_SCHEMA = "smell.baseline.decision/v1"
 GUARD_PROGRESS_SCHEMA = "smell.guard-progress/v1"
 FOCUSED_PREFLIGHT_DECISION_SCHEMA = "smell.focused-preflight.decision/v1"
 FORMAL_VERIFICATION_RECEIPT_SCHEMA = "smell.formal-verification-receipt/v2"
+_SOURCE_PARSE_REPAIR_ACTION = (
+    "Repair the syntax error introduced by the latest production edit, preserve "
+    "the intended extraction, and rerun smell_verify."
+)
 DECISION_MAX_BYTES = 64 * 1024
 GUARD_EVIDENCE_MAX_BYTES = 2 * 1024 * 1024
 DECISION_TEXT_LIMIT = 512
@@ -969,6 +973,27 @@ def cmd_guard_progress(args: argparse.Namespace) -> dict[str, Any]:
         resolution_plan=resolution_plan,
         source_guard_passed=source_guard_passed,
     )
+    unresolved_reason = _smell_guard_unresolved_reason({
+        "outcome": source_guard_outcome,
+        "results": guard_results,
+    })
+    repairable_source_error = (
+        unresolved_reason == "CURRENT_SOURCE_PARSE_UNRESOLVED"
+    )
+    if repairable_source_error:
+        repair_action = _SOURCE_PARSE_REPAIR_ACTION
+        source_guard_feedback.update({
+            "blocker": {
+                "kind": "source_syntax",
+                "code": "CURRENT_SOURCE_PARSE_UNRESOLVED",
+            },
+            "next_action": repair_action,
+            "progress_observation": {
+                "metric_deficit": 0,
+                "structural_failure_count": 1,
+                "blocker_codes": ["CURRENT_SOURCE_PARSE_UNRESOLVED"],
+            },
+        })
     candidate_revision = _bounded_text(
         checkpoint_payload.get("production_diff_hash"), limit=128
     )
@@ -996,6 +1021,7 @@ def cmd_guard_progress(args: argparse.Namespace) -> dict[str, Any]:
         "focused_preflight_eligible": focused_preflight_eligible,
         "guard_failure_count": remains_count,
         "guard_unresolved_count": unresolved_count,
+        "repairable_source_error": repairable_source_error,
         "metric_budget": metric_budget,
         "next_action": source_guard_feedback["next_action"],
         "source_guard_feedback": source_guard_feedback,
@@ -4253,6 +4279,8 @@ def _classify_failure_pack(
     if payload is None:
         return "UNKNOWN_VERIFY_FAILURE", ["No verify artifact or inline verify payload was available."]
     status = str(payload.get("status") or "").strip()
+    if status == "CURRENT_SOURCE_PARSE_UNRESOLVED":
+        return "BUILD_COMPILE_ERROR", [_SOURCE_PARSE_REPAIR_ACTION]
     if status in {
         "GUARD_CONTRACT_UNAVAILABLE",
         "GUARD_CONTRACT_MISMATCH",
@@ -4407,6 +4435,8 @@ def _classify_failure_pack(
     if _smell_guard_remains(smell_guard):
         return "SMELL_GUARD_FAILED", ["Smell guard did not pass; continue the refactoring rather than repairing tests."]
     unresolved_reason = _smell_guard_unresolved_reason(smell_guard)
+    if unresolved_reason == "CURRENT_SOURCE_PARSE_UNRESOLVED":
+        return "BUILD_COMPILE_ERROR", [_SOURCE_PARSE_REPAIR_ACTION]
     if unresolved_reason:
         return unresolved_reason, [
             "The frozen finding could not be evaluated; resolve the detector, controller, configuration, or evidence problem before accepting the candidate."

@@ -38,6 +38,10 @@ _SOURCE_GUARD_CONTRACT_ACTIONS: dict[str, str] = {
         "obtain one valid current snapshot before making further refactoring "
         "edits"
     ),
+    "CURRENT_SOURCE_PARSE_UNRESOLVED": (
+        "repair the syntax error introduced by the latest production edit, "
+        "preserve the intended extraction, and call smell_verify again"
+    ),
     "MN_REFERENCE_CLOSURE_MISMATCH": (
         "complete the rename across the frozen symbol's full production "
         "reference closure so no stale old-name reference remains; preserve "
@@ -777,6 +781,8 @@ def _next_action(
     worklist: list[dict[str, Any]],
 ) -> str:
     detector_blocker = _current_detector_blocker(current)
+    if detector_blocker == "CURRENT_SOURCE_PARSE_UNRESOLVED":
+        return _SOURCE_GUARD_CONTRACT_ACTIONS[detector_blocker]
     if detector_blocker == "CURRENT_DETECTOR_UNAVAILABLE":
         return "restore target Guard availability and obtain one valid current snapshot before making further source edits"
     if detector_blocker == "TARGET_AMBIGUOUS":
@@ -1115,6 +1121,16 @@ def _number(value: Any) -> float | None:
 
 def _current_detector_blocker(current: Mapping[str, Any]) -> str:
     if current.get("ok") is not True:
+        witness = current.get("witness")
+        items = witness if isinstance(witness, list) else [witness]
+        if any(
+            isinstance(item, Mapping)
+            and item.get("role") == "analysis_error"
+            and str(item.get("message") or "").strip()
+            == "SCOPED_SOURCE_PARSE_UNRESOLVED"
+            for item in items
+        ):
+            return "CURRENT_SOURCE_PARSE_UNRESOLVED"
         return "CURRENT_DETECTOR_UNAVAILABLE"
     raw_count = current.get("target_match_count", current.get("candidate_count"))
     if raw_count is None:

@@ -146,6 +146,25 @@ def main() -> int:
         for item in recommendations
     ), recommendations
 
+    parse_unresolved = {
+        "status": "CURRENT_SOURCE_PARSE_UNRESOLVED",
+        "smell_guard": {
+            "outcome": "unresolved",
+            "results": [{
+                "outcome": "unresolved",
+                "details": {"reason": "CURRENT_SOURCE_PARSE_UNRESOLVED"},
+            }],
+        },
+    }
+    category, recommendations = smell_bridge._classify_failure_pack(
+        parse_unresolved,
+        "",
+    )
+    assert category == "BUILD_COMPILE_ERROR", (category, recommendations)
+    assert any("latest production edit" in item for item in recommendations), (
+        recommendations
+    )
+
     build_and_smell_failure = {
         "status": "BUILD_FAILED",
         "smell_guard": {"success": False},
