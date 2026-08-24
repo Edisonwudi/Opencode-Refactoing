@@ -528,6 +528,10 @@ for removed_mode in ("local", "auto"):
 print("== command policy parser ==")
 default_policy = parse_command_policy("--verification-mode=project_full -- task")
 check("policy_default_max_smell_verify_cycles", default_policy.loop.max_smell_verify_cycles, 10)
+check_true(
+    "policy_default_preserves_passed_guard",
+    "do not reintroduce the frozen smell" in default_policy.loop.instruction,
+)
 max_policy = parse_command_policy("--max-smell-verify-cycles=10 -- task")
 check("policy_accepts_max_smell_verify_cycles", max_policy.loop.max_smell_verify_cycles, 10)
 resolved = parse_command_policy('--verification-mode=sample_optimized --max-smell-verify-cycles=10 --loop-on=smell,test --loop-instruction="Use the pack" -- Project root: /tmp/p')

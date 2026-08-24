@@ -82,16 +82,23 @@ def capture_target_semantic_guard(
     target_missing = len(declarations) == 0
     if len(matches) != 1:
         violation = "TARGET_FINDING_NOT_FOUND" if not matches else "TARGET_AMBIGUOUS"
+        objectives = _objectives(
+            normalized_smell,
+            model,
+            None,
+            declarations,
+        )
         return _snapshot(
+            smell=normalized_smell,
             ok=False,
             target_match_count=len(matches),
             target_smell_present=bool(matches),
             target_missing=target_missing,
-            objectives=_objectives(
+            objectives=objectives,
+            responsibility_clusters=_responsibility_clusters(
                 normalized_smell,
-                model,
-                None,
                 declarations,
+                objectives,
             ),
             entity_identity={},
             witness=[
@@ -118,12 +125,19 @@ def capture_target_semantic_guard(
     target_witness["baseline_peer_witness_truncated"] = (
         len(peers) > WITNESS_LIMIT - 1
     )
+    objectives = _objectives(normalized_smell, model, match, declarations)
     return _snapshot(
+        smell=normalized_smell,
         ok=True,
         target_match_count=1,
         target_smell_present=True,
         target_missing=False,
-        objectives=_objectives(normalized_smell, model, match, declarations),
+        objectives=objectives,
+        responsibility_clusters=_responsibility_clusters(
+            normalized_smell,
+            declarations,
+            objectives,
+        ),
         entity_identity=identity,
         witness=[target_witness]
         + [
@@ -286,16 +300,23 @@ def evaluate_target_semantic_guard(
         _finding_witness(normalized_smell, item, model, role="relocation")
         for item in relocations[: max(0, WITNESS_LIMIT - len(witness))]
     )
+    objectives = _objectives(
+        normalized_smell,
+        model,
+        target_match,
+        declarations,
+    )
     return _snapshot(
+        smell=normalized_smell,
         ok=len(matches) <= 1,
         target_match_count=len(matches),
         target_smell_present=bool(matches or relocations),
         target_missing=not declarations,
-        objectives=_objectives(
+        objectives=objectives,
+        responsibility_clusters=_responsibility_clusters(
             normalized_smell,
-            model,
-            target_match,
             declarations,
+            objectives,
         ),
         entity_identity=dict(baseline_identity),
         witness=witness,
@@ -646,6 +667,20 @@ def _objectives(
     }
 
 
+def _responsibility_clusters(
+    smell: str,
+    declarations: Sequence[Any],
+    objectives: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    if smell != "god_class" or len(declarations) != 1:
+        return []
+    return semantic.god_class_responsibility_clusters(
+        declarations[0],
+        objectives,
+        limit=3,
+    )
+
+
 def _relocations(
     smell: str,
     findings: Sequence[semantic.SemanticFinding],
@@ -933,16 +968,18 @@ def _bounded(value: Any) -> str:
 
 def _snapshot(
     *,
+    smell: str = "",
     ok: bool,
     target_match_count: int = 0,
     target_smell_present: bool = False,
     target_missing: bool = True,
     objectives: Mapping[str, Any] | None = None,
+    responsibility_clusters: Sequence[Mapping[str, Any]] = (),
     entity_identity: Mapping[str, Any] | None = None,
     witness: Sequence[Mapping[str, Any]] = (),
     guard_violations: Sequence[str] = (),
 ) -> dict[str, Any]:
-    return {
+    result = {
         "ok": bool(ok),
         "target_match_count": max(0, int(target_match_count)),
         "target_smell_present": bool(target_smell_present),
@@ -962,6 +999,14 @@ def _snapshot(
             _bounded(item) for item in list(guard_violations)[:VIOLATION_LIMIT]
         ],
     }
+    if smell == "god_class":
+        clusters = [dict(item) for item in responsibility_clusters[:3]]
+        result["responsibility_clusters"] = clusters
+        result["god_class_profile"] = semantic.god_class_product_profile(
+            result["objectives"],
+            responsibility_clusters=clusters,
+        )
+    return result
 
 
 def _analysis_failed(

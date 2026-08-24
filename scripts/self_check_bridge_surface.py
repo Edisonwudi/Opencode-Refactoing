@@ -132,6 +132,20 @@ def main() -> int:
     )
     assert category == "TEST_BEHAVIOR_REGRESSION", category
 
+    post_guard_test_failure = {
+        **structured_test_failure,
+        "smell_guard": {"outcome": "passed", "success": True},
+    }
+    category, recommendations = smell_bridge._classify_failure_pack(
+        post_guard_test_failure,
+        "assertion failed",
+    )
+    assert category == "TEST_BEHAVIOR_REGRESSION", category
+    assert any(
+        "do not reintroduce the frozen smell" in item
+        for item in recommendations
+    ), recommendations
+
     build_and_smell_failure = {
         "status": "BUILD_FAILED",
         "smell_guard": {"success": False},

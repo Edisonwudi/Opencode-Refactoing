@@ -132,6 +132,25 @@ def _smell_guard_remains(value: Any) -> bool:
     return isinstance(value, dict) and value.get("outcome") == "remains"
 
 
+def _smell_guard_passed(value: Any) -> bool:
+    return isinstance(value, dict) and (
+        value.get("outcome") == "passed" or value.get("success") is True
+    )
+
+
+def _verification_recommendations(
+    smell_guard: Any,
+    *messages: str,
+) -> list[str]:
+    result = list(messages)
+    if _smell_guard_passed(smell_guard):
+        result.append(
+            "Preserve the already-passed source Guard while repairing this "
+            "build/test failure; do not reintroduce the frozen smell."
+        )
+    return result
+
+
 def _smell_guard_unresolved_reason(value: Any) -> str:
     if not isinstance(value, dict) or value.get("outcome") != "unresolved":
         return ""
@@ -4339,9 +4358,10 @@ def _classify_failure_pack(
                 test_status == "test_not_executed"
             ):
                 return _test_not_executed_failure(test, sample_level=True)
-            return "SAMPLE_TEST_FAILED", [
+            return "SAMPLE_TEST_FAILED", _verification_recommendations(
+                smell_guard,
                 "The sample-level test command failed; fix the regression or report the blocker explicitly.",
-            ]
+            )
     smell_guard = payload.get("smell_guard") or {}
     build_test = payload.get("build_test_guard") or {}
     if isinstance(build_test, dict):
@@ -4355,7 +4375,10 @@ def _classify_failure_pack(
                     "Build stopped while resolving Maven/Gradle dependencies or generated classifier artifacts.",
                     "Treat this as a project verification configuration issue unless logs also show source compilation errors.",
                 ]
-            return "BUILD_COMPILE_ERROR", ["Inspect the build log and fix the build failure before retrying verification."]
+            return "BUILD_COMPILE_ERROR", _verification_recommendations(
+                smell_guard,
+                "Inspect the build log and fix the build failure before retrying verification.",
+            )
         if isinstance(test, dict) and test.get("success") is False:
             if str(test.get("status") or "") == "test_not_executed":
                 if _smell_guard_remains(smell_guard):
@@ -4363,9 +4386,10 @@ def _classify_failure_pack(
                         "Smell guard did not pass; continue the refactoring while the controller fixes project test evidence."
                     ]
                 return _test_not_executed_failure(test, sample_level=False)
-            return "TEST_BEHAVIOR_REGRESSION", [
+            return "TEST_BEHAVIOR_REGRESSION", _verification_recommendations(
+                smell_guard,
                 "The structured project test stage failed; inspect its assertions and repair the behavior regression.",
-            ]
+            )
         if isinstance(sample_test, dict) and sample_test.get("success") is False:
             if str(sample_test.get("status") or "") == "test_not_executed":
                 if _smell_guard_remains(smell_guard):
@@ -4373,9 +4397,10 @@ def _classify_failure_pack(
                         "Smell guard did not pass; continue the refactoring while the controller fixes sample test evidence."
                     ]
                 return _test_not_executed_failure(sample_test, sample_level=True)
-            return "SAMPLE_TEST_FAILED", [
+            return "SAMPLE_TEST_FAILED", _verification_recommendations(
+                smell_guard,
                 "The structured sample test stage failed; repair the regression without weakening the test.",
-            ]
+            )
     # A concrete build or test failure is the immediate repair target even if
     # the smell objective is also incomplete. Only route back to the smell
     # guard when verification did not report a more fundamental failure.
@@ -4406,11 +4431,20 @@ def _classify_failure_pack(
     # timeout matching below is only a diagnostic fallback when no build/test
     # stage reported an authoritative outcome.
     if status == "BUILD_FAILED":
-        return "BUILD_COMPILE_ERROR", ["Inspect the build log and fix the build failure before retrying verification."]
+        return "BUILD_COMPILE_ERROR", _verification_recommendations(
+            smell_guard,
+            "Inspect the build log and fix the build failure before retrying verification.",
+        )
     if status == "TEST_FAILED":
-        return "TEST_BEHAVIOR_REGRESSION", ["Treat the structured test failure as a behavior regression."]
+        return "TEST_BEHAVIOR_REGRESSION", _verification_recommendations(
+            smell_guard,
+            "Treat the structured test failure as a behavior regression.",
+        )
     if status == "SAMPLE_TEST_FAILED":
-        return "SAMPLE_TEST_FAILED", ["The sample-level test command failed; inspect its structured result."]
+        return "SAMPLE_TEST_FAILED", _verification_recommendations(
+            smell_guard,
+            "The sample-level test command failed; inspect its structured result.",
+        )
     if any(marker in lowered for marker in ("timeout", "modal", "dialog", "frontmost_window", "timed_out")):
         return "TIMEOUT_OR_MODAL_SUSPECTED", ["Inspect timeout diagnostics and IDEA window artifacts before retrying the same operation."]
     if status == "TEST_FAILED" or " failed" in lowered or "assertionerror" in lowered:

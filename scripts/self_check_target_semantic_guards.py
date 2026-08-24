@@ -15,6 +15,10 @@ sys.path.insert(0, str(ROOT / "runtime" / "python"))
 from smell_core.checkpoint_contract import checkpoint_gate_result  # noqa: E402
 from smell_core.java import semantic_detector as semantic  # noqa: E402
 from smell_core.java import target_guard  # noqa: E402
+from smell_core.resolution_plan import (  # noqa: E402
+    build_resolution_plan,
+    build_source_guard_feedback,
+)
 from smell_core.java.target_semantic_guards import (  # noqa: E402
     capture_target_semantic_guard,
     evaluate_target_semantic_guard,
@@ -31,6 +35,7 @@ DECISION_KEYS = {
     "witness",
     "guard_violations",
 }
+OPTIONAL_DECISION_KEYS = {"god_class_profile", "responsibility_clusters"}
 
 EVALUATORS = {
     "feature_envy": "_detect_feature_envy",
@@ -254,6 +259,31 @@ def _god_class(name: str) -> str:
     )
 
 
+def _god_class_with_four_clusters(name: str) -> str:
+    fields = ["alphaState", "betaState", "gammaState", "deltaState"]
+    methods: list[str] = []
+    for group_index, field_name in enumerate(fields):
+        for method_index in range(3):
+            suffix = group_index * 3 + method_index
+            methods.append(
+                f"  void grouped{suffix}(int value) {{\n"
+                "    if (value > 0) value--;\n"
+                "    if (value > 1) value--;\n"
+                f"    value += this.{field_name};\n"
+                "  }"
+            )
+    padding = "\n".join("  // cluster calibration" for _ in range(80))
+    return (
+        f"class {name} {{\n"
+        + "\n".join(f"  int {field_name};" for field_name in fields)
+        + "\n"
+        + "\n".join(methods)
+        + "\n"
+        + padding
+        + "\n}\n"
+    )
+
+
 GOD_CLASS_BEFORE = _god_class("Candidate")
 GOD_CLASS_AFTER = "class Replacement { void work() {} }\n"
 GOD_CLASS_RELOCATED = GOD_CLASS_AFTER + _god_class("Recipient")
@@ -272,7 +302,8 @@ def _line_number(source: str, marker: str) -> int:
 
 
 def _assert_decision(decision: dict[str, Any]) -> None:
-    assert set(decision) == DECISION_KEYS, decision
+    assert DECISION_KEYS.issubset(decision), decision
+    assert set(decision).issubset(DECISION_KEYS | OPTIONAL_DECISION_KEYS), decision
     assert isinstance(decision["ok"], bool), decision
     assert isinstance(decision["target_match_count"], int), decision
     assert isinstance(decision["target_smell_present"], bool), decision
@@ -559,7 +590,7 @@ def main() -> int:
         )
         assert peer_changed["guard_violations"] == [], peer_changed
 
-        _exercise(
+        god_baseline, _god_relocated = _exercise(
             project,
             smell="god_class",
             source=project / "src/main/java/GodFixture.java",
@@ -571,6 +602,83 @@ def main() -> int:
             relocation_code=None,
             target_missing=True,
         )
+        god_profile = god_baseline["god_class_profile"]
+        assert god_profile["id"] == semantic.GOD_CLASS_PROFILE_ID, god_baseline
+        assert god_profile["finding_present"] is True, god_baseline
+        god_clusters = god_baseline["responsibility_clusters"]
+        assert god_profile["responsibility_clusters"] == god_clusters, god_baseline
+        assert 1 <= len(god_clusters) <= 3, god_baseline
+        assert {
+            item["fields"][0]["name"] for item in god_clusters
+        } == {"cacheState", "reportState"}, god_baseline
+        assert all(item["method_count"] == 5 for item in god_clusters), god_baseline
+        assert all(item["nom_reduction"] == 5 for item in god_clusters), god_baseline
+        assert [item["rank"] for item in god_clusters] == [1, 2], god_baseline
+        for item in god_profile["mandatory"]:
+            assert item["value"] == god_baseline["objectives"][item["name"]], (
+                god_baseline
+            )
+        normalized_god = target_guard._normalize("god_class", god_baseline)
+        god_plan = build_resolution_plan(
+            "god_class",
+            finding_contract={
+                "finding_id": "god-class-profile-feedback",
+                "entity_identity": god_baseline["entity_identity"],
+            },
+            baseline_metrics=normalized_god,
+        )
+        assert [item["unit"] for item in god_plan["metric_budget"]] == [
+            "nom",
+            "wmc",
+        ], god_plan
+        god_feedback = build_source_guard_feedback(
+            guard_results=[{
+                "success": False,
+                "type": "smell_guard",
+                "message": "God Class finding remains",
+                "details": {"reason": "FINDING_REMAINS"},
+            }],
+            resolution_plan=god_plan,
+            source_guard_passed=False,
+        )
+        assert god_feedback["blocker"]["code"] == (
+            "SCALAR_GUARD_THRESHOLD_NOT_MET"
+        ), god_feedback
+        assert "extract source-derived rank-1 responsibility" in (
+            god_feedback["next_action"]
+        ), god_feedback
+        assert god_clusters[0]["cluster_id"] in god_feedback["next_action"], (
+            god_feedback
+        )
+        assert god_clusters[0]["methods"][0]["signature"] in (
+            god_feedback["next_action"]
+        ), god_feedback
+        assert "restore frozen source Guard" not in god_feedback["next_action"], (
+            god_feedback
+        )
+
+        four_cluster_source = project / "src/main/java/FourCluster.java"
+        _write(
+            four_cluster_source,
+            _god_class_with_four_clusters("FourCluster"),
+        )
+        four_cluster_baseline = _call_scoped(
+            "god_class",
+            capture_target_semantic_guard,
+            project,
+            "src/main/java/FourCluster.java:class=FourCluster",
+            {"target_class": "FourCluster"},
+            [four_cluster_source.relative_to(project)],
+            expected_files=[four_cluster_source],
+        )
+        _assert_capture(four_cluster_baseline)
+        assert len(four_cluster_baseline["responsibility_clusters"]) == 3, (
+            four_cluster_baseline
+        )
+        assert [
+            item["rank"]
+            for item in four_cluster_baseline["responsibility_clusters"]
+        ] == [1, 2, 3], four_cluster_baseline
 
         refused_baseline, refused_relocated = _exercise(
             project,

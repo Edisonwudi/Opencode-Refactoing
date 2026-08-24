@@ -2197,6 +2197,220 @@ def _god_class_method_complexity(method: MethodRecord) -> int:
     return max(controls, 1)
 
 
+def god_class_responsibility_clusters(
+    record: ClassRecord,
+    metrics: Optional[Mapping[str, Any]] = None,
+    *,
+    limit: int = 3,
+) -> List[Dict[str, Any]]:
+    """Return the highest-value cohesive extraction candidates from one class.
+
+    Methods are connected only by source-level owner-field use or direct calls
+    to another method on the same owner.  The resulting components are ranked
+    by the shortest projected route across either mandatory God Class boundary.
+    This is planning evidence; the detector predicate remains authoritative.
+    """
+    methods = sorted(
+        (
+            method
+            for method in record.methods
+            if not method.is_constructor and method.body is not None
+        ),
+        key=lambda item: (item.begin_line, item.method_signature),
+    )
+    if not methods or limit <= 0:
+        return []
+
+    fields_by_method: List[Set[str]] = []
+    users_by_field: Dict[str, Set[int]] = {
+        name: set() for name in sorted(record.fields)
+    }
+    for index, method in enumerate(methods):
+        used = _feature_envy_direct_owner_fields(
+            method,
+            record,
+            shadowed_names={
+                *method.parameters,
+                *method.local_variables,
+                *method.enhanced_for_variables,
+            },
+        )
+        fields_by_method.append(used)
+        for field_name in used:
+            users_by_field.setdefault(field_name, set()).add(index)
+
+    adjacency: List[Set[int]] = [set() for _ in methods]
+    for users in users_by_field.values():
+        ordered = sorted(users)
+        for left in ordered:
+            adjacency[left].update(right for right in ordered if right != left)
+
+    methods_by_name: Dict[str, List[int]] = {}
+    for index, method in enumerate(methods):
+        methods_by_name.setdefault(method.method_name, []).append(index)
+    for index, method in enumerate(methods):
+        for called_name in _god_class_direct_owner_calls(method, record):
+            for peer in methods_by_name.get(called_name, ()):
+                if peer == index:
+                    continue
+                adjacency[index].add(peer)
+                adjacency[peer].add(index)
+
+    components: List[List[int]] = []
+    unseen = set(range(len(methods)))
+    while unseen:
+        seed = min(unseen)
+        stack = [seed]
+        component: Set[int] = set()
+        while stack:
+            current = stack.pop()
+            if current not in unseen:
+                continue
+            unseen.remove(current)
+            component.add(current)
+            stack.extend(sorted(adjacency[current] & unseen, reverse=True))
+        components.append(sorted(component))
+
+    values = {
+        name: int((metrics or {}).get(name) or 0)
+        for name in ("nom", "nof", "wmc", "loc")
+    }
+    if not any(values.values()):
+        values = {
+            "nom": len(record.methods) + len(record.bodyless_method_declarations),
+            "nof": len(record.fields),
+            "wmc": sum(_god_class_method_complexity(item) for item in record.methods)
+            + len(record.bodyless_method_declarations),
+            "loc": max(0, record.end_line - record.begin_line + 1),
+        }
+    nom_needed = max(
+        1,
+        values["nom"] - int(DEFAULT_THRESHOLDS["god_class_min_nom"]) + 1,
+    )
+    wmc_needed = max(
+        1,
+        values["wmc"] - int(DEFAULT_THRESHOLDS["god_class_min_wmc"]) + 1,
+    )
+
+    candidates: List[Dict[str, Any]] = []
+    for component in components:
+        member_fields = sorted(
+            set().union(*(fields_by_method[index] for index in component))
+        )
+        if len(component) == 1 and not member_fields:
+            continue
+        member_methods = [methods[index] for index in component]
+        nom_reduction = len(member_methods)
+        wmc_reduction = sum(
+            _god_class_method_complexity(method) for method in member_methods
+        )
+        loc_reduction = sum(method.loc for method in member_methods)
+        nof_reduction = sum(
+            1
+            for field_name in member_fields
+            if users_by_field.get(field_name)
+            and users_by_field[field_name].issubset(component)
+        )
+        incidence_count = sum(
+            len(fields_by_method[index] & set(member_fields))
+            for index in component
+        )
+        cohesion = (
+            round(incidence_count / (len(component) * len(member_fields)), 3)
+            if member_fields
+            else 1.0
+        )
+        crosses_route = bool(
+            values["nom"] - nom_reduction
+            < int(DEFAULT_THRESHOLDS["god_class_min_nom"])
+            or values["wmc"] - wmc_reduction
+            < int(DEFAULT_THRESHOLDS["god_class_min_wmc"])
+        )
+        route_completion = max(
+            nom_reduction / nom_needed,
+            wmc_reduction / wmc_needed,
+        )
+        first_line = member_methods[0].begin_line
+        candidates.append({
+            "cluster_id": f"lines-{first_line}-{member_methods[-1].end_line}",
+            "kind": "owner-field-and-call-component",
+            "method_count": len(member_methods),
+            "field_count": len(member_fields),
+            "nom_reduction": nom_reduction,
+            "nof_reduction": nof_reduction,
+            "wmc_reduction": wmc_reduction,
+            "loc_reduction": loc_reduction,
+            "cohesion": cohesion,
+            "crosses_mandatory_route": crosses_route,
+            "route_completion": round(route_completion, 3),
+            "fields": [
+                {
+                    "name": str(name)[:120],
+                    "type": str(record.fields.get(name) or "")[:120],
+                }
+                for name in member_fields[:6]
+            ],
+            "methods": [
+                {
+                    "signature": str(method.method_signature)[:180],
+                    "begin_line": method.begin_line,
+                    "wmc": _god_class_method_complexity(method),
+                    "loc": method.loc,
+                }
+                for method in member_methods[:6]
+            ],
+            "omitted_field_count": max(0, len(member_fields) - 6),
+            "omitted_method_count": max(0, len(member_methods) - 6),
+        })
+
+    candidates.sort(
+        key=lambda item: (
+            0 if item["crosses_mandatory_route"] else 1,
+            item["method_count"] if item["crosses_mandatory_route"] else 0,
+            -float(item["route_completion"]),
+            -float(item["cohesion"]),
+            -int(item["wmc_reduction"]),
+            str(item["cluster_id"]),
+        )
+    )
+    selected = candidates[:limit]
+    for rank, item in enumerate(selected, start=1):
+        item["rank"] = rank
+    return selected
+
+
+def _god_class_direct_owner_calls(
+    method: MethodRecord,
+    owner: ClassRecord,
+) -> Set[str]:
+    if method.body is None:
+        return set()
+    calls: Set[str] = set()
+    for node in _iter_nodes(method.body):
+        if node.type != "method_invocation":
+            continue
+        name_node = node.child_by_field_name("name")
+        if name_node is None:
+            continue
+        name = _node_text_from_node(name_node).strip()
+        if name not in owner.declared_method_names:
+            continue
+        receiver = node.child_by_field_name("object")
+        receiver_text = (
+            _node_text_from_node(receiver).strip() if receiver is not None else ""
+        )
+        if receiver_text in {
+            "",
+            "this",
+            owner.class_name,
+            owner.qualified_name,
+            f"{owner.class_name}.this",
+            f"{owner.qualified_name}.this",
+        }:
+            calls.add(name)
+    return calls
+
+
 def _god_class_atfd(
     methods: Sequence[MethodRecord],
     bodyless_declarations: Sequence[str] = (),

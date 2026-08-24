@@ -292,7 +292,7 @@ def build_source_guard_feedback(
             "metric_budget": metric_budget,
             "next_action": (
                 planned_action
-                if str(plan.get("smell") or "") == "data_clumps"
+                if str(plan.get("smell") or "") in {"data_clumps", "god_class"}
                 and planned_action
                 else _source_guard_scalar_next_action(metric_budget)
             ),

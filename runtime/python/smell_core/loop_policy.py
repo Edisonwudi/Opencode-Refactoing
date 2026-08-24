@@ -48,7 +48,9 @@ class LoopPolicy:
     instruction: str = (
         "Read the latest failure_pack, make one narrow corrective edit, and call "
         "smell_verify again. Keep the production refactoring primary and use the "
-        "configured tests as behavioral feedback."
+        "configured tests as behavioral feedback. Preserve any already-passed "
+        "source Guard while repairing build or test failures; do not reintroduce "
+        "the frozen smell."
     )
     sample_deadline_seconds: int = 1800
 
