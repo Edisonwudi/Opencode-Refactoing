@@ -21,9 +21,6 @@ from smell_core.lineage import (  # noqa: E402
     resolve_declaration_lineage,
     resolve_declaration_lineage_from_sources,
 )
-from smell_core.java.target_relational_guards import (  # noqa: E402
-    evaluate_long_parameter_list_guard,
-)
 from smell_core.guard_scope import GuardVerificationScope  # noqa: E402
 from smell_core.java.target_guard import (  # noqa: E402
     capture_java_target_guard,
@@ -51,6 +48,7 @@ def _mapped(
     name: str,
     begin_line: int,
     end_line: int,
+    parameter_fingerprints: tuple[str, ...] = ("Request",),
     descendant_declarations: tuple[str, ...] = (),
     identical_inserted_declarations: tuple[str, ...] = (),
 ) -> MappedDeclaration:
@@ -58,7 +56,7 @@ def _mapped(
         path=path,
         name=name,
         owner="Calculator",
-        parameter_fingerprints=("Request",),
+        parameter_fingerprints=parameter_fingerprints,
         begin_line=begin_line,
         end_line=end_line,
         descendant_declarations=descendant_declarations,
@@ -85,6 +83,56 @@ def check_language(language: str) -> None:
     )
     assert result.status == "mapped" and result.declaration == exact, result
     assert result.reason == "exact_frozen_declaration", result
+
+    # Same-owner declarations may legally share a signature (for example
+    # enum-constant overrides). Stable identity alone is then insufficient;
+    # the unique GumTree mapping must disambiguate the frozen source span.
+    same_signature_peer = DeclarationIdentity(
+        **{**exact.__dict__, "begin_line": 30, "end_line": 34}
+    )
+    disambiguated = _mapped(
+        path=frozen.path,
+        name=frozen.name,
+        begin_line=exact.begin_line,
+        end_line=exact.end_line,
+        parameter_fingerprints=exact.parameter_fingerprints,
+    )
+    result = resolve_declaration_lineage(
+        frozen,
+        current_declarations=(exact, same_signature_peer),
+        report=GumTreeReport(valid=True, mappings=(disambiguated,)),
+    )
+    assert result.status == "mapped" and result.declaration == exact, result
+    assert result.reason == "gumtree_mapping", result
+    result = resolve_declaration_lineage(
+        frozen,
+        current_declarations=(exact, same_signature_peer),
+        report=GumTreeReport(valid=True, mappings=()),
+    )
+    assert result.status == "unresolved", result
+    assert result.reason == "duplicate_frozen_declaration", result
+
+    anchored = DeclarationIdentity(
+        **{**frozen.__dict__, "end_line": frozen.end_line + 20}
+    )
+    extracted = _mapped(
+        path=frozen.path,
+        name=frozen.name,
+        begin_line=anchored.begin_line,
+        end_line=anchored.end_line,
+        parameter_fingerprints=anchored.parameter_fingerprints,
+        descendant_declarations=(
+            f"{frozen.path}:{anchored.begin_line}:{anchored.end_line}",
+            f"{frozen.path}:40:44",
+        ),
+    )
+    result = resolve_declaration_lineage(
+        frozen,
+        current_declarations=(anchored, same_signature_peer),
+        report=GumTreeReport(valid=True, mappings=(extracted,)),
+    )
+    assert result.status == "unresolved", result
+    assert result.reason == "split_successor", result
 
     renamed = _mapped(
         path=f"src/Moved.{frozen.path.rsplit('.', 1)[-1]}",
@@ -303,21 +351,37 @@ class Placement {
             ),
         ):
             subprocess.run(command, cwd=project, check=True)
-        captured = evaluate_long_parameter_list_guard(
-            project,
+        location = parse_location_descriptor(
             "src/main/java/p/Placement.java:method=validPlace|line=7",
-            {"target_class": "p.Placement", "target_parameter_count": 6},
+            project,
         )
+        config = type("GuardConfig", (), {})()
+        config.project_root = project
+        config.smell = "long_parameter_list"
+        config.locations = [location]
+        config.target_context = {
+            "target_class": "p.Placement",
+            "target_parameter_count": 6,
+        }
+        config.guard_contract = {}
+        config.guard_scope = GuardVerificationScope(
+            changed_files=(),
+            changed_production_files=(),
+            target_files=("src/main/java/p/Placement.java",),
+            analysis_files=("src/main/java/p/Placement.java",),
+        )
+        captured = capture_java_target_guard(config)
         assert captured["ok"] is True, captured
         source.write_text(current, encoding="utf-8")
-        result = evaluate_long_parameter_list_guard(
-            project,
-            "src/main/java/p/Placement.java:method=validPlace|line=7",
-            {"entity_identity": captured["entity_identity"]},
+        config.guard_contract = {"entity_identity": captured["entity_identity"]}
+        config.guard_scope = GuardVerificationScope(
+            changed_files=("src/main/java/p/Placement.java",),
+            changed_production_files=("src/main/java/p/Placement.java",),
+            target_files=("src/main/java/p/Placement.java",),
             analysis_files=("src/main/java/p/Placement.java",),
-            lineage_candidate_files=("src/main/java/p/Placement.java",),
             baseline_commit="HEAD",
         )
+        result = evaluate_java_target_guard(config)
         assert result["ok"] is True, result
         assert result["target_missing"] is True, result
         assert result["target_smell_present"] is False, result
@@ -325,6 +389,58 @@ class Placement {
         assert result["witness"]["declaration_lineage"]["reason"] == (
             "gumtree_unmapped"
         ), result
+
+
+def check_java_lpl_parameter_object_migration() -> None:
+    baseline = """\
+class Weather {
+  void draw(int a, int b, int c, int d, int e, int f) {
+    sink(a, b, c, d, e, f);
+  }
+  void sink(int a, int b, int c, int d, int e, int f) {}
+}
+"""
+    current = """\
+class Weather {
+  static final class Config {
+    final int a, b, c, d, e, f;
+    Config(int a, int b, int c, int d, int e, int f) {
+      this.a = a; this.b = b; this.c = c; this.d = d; this.e = e; this.f = f;
+    }
+  }
+  void draw(Config config) {
+    sink(config.a, config.b, config.c, config.d, config.e, config.f);
+  }
+  void sink(int a, int b, int c, int d, int e, int f) {}
+}
+"""
+    frozen = DeclarationIdentity(
+        language="java",
+        path="Weather.java",
+        name="draw",
+        owner="Weather",
+        parameter_fingerprints=("int", "int", "int", "int", "int", "int"),
+        begin_line=2,
+        end_line=4,
+    )
+    successor = DeclarationIdentity(
+        language="java",
+        path="Weather.java",
+        name="draw",
+        owner="Weather",
+        parameter_fingerprints=("Config",),
+        begin_line=8,
+        end_line=10,
+    )
+    result = resolve_declaration_lineage_from_sources(
+        frozen,
+        baseline_source=baseline,
+        current_sources={"Weather.java": current},
+        current_declarations=(successor,),
+        jar_path=ROOT / "runtime/gumtree-lineage/target/gumtree-lineage.jar",
+    )
+    assert result.status == "mapped" and result.declaration == successor, result
+    assert result.reason == "gumtree_mapping", result
 
 
 def check_java_local_method_rename() -> None:
@@ -413,11 +529,13 @@ def main() -> None:
         check_wrapper(language)
     check_missing_token_rejected()
     check_java_lpl_overload_deletion()
+    check_java_lpl_parameter_object_migration()
     check_java_local_method_rename()
     check_image_contracts()
     print(
         "gumtree-lineage self-check PASS "
-        "languages=4 contracts=34 lpl_overload=1 java_local_rename=1 images=4"
+        "languages=4 contracts=34 lpl_overload=1 lpl_parameter_object=1 "
+        "java_local_rename=1 images=4"
     )
 
 

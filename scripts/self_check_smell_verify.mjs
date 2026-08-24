@@ -128,6 +128,7 @@ function cleanSmellIdentityEnv(env) {
     "SMELL_BASELINE_SEAL",
     "SMELL_SESSION_STATE_ROOT",
     "SMELL_MODEL_STREAM_HEARTBEAT_FILE",
+    "SMELL_TOOL_ACTIVITY_FILE",
   ]) {
     delete cleaned[key]
   }
@@ -2637,8 +2638,8 @@ function runCommandPolicyDecisionSelfCheck(pluginModule) {
     startedAt: Date.now(),
     control: {
       generation: 0,
-      decision: "verify_required",
-      instruction: "Call smell_verify now using the frozen command identity.",
+      decision: "continue",
+      instruction: "Make one coherent production edit, then call smell_verify.",
       terminationReason: "",
     },
     smellVerifyCycleCount: 0,
@@ -3251,10 +3252,9 @@ function runCommandPolicyDecisionSelfCheck(pluginModule) {
     return JSON.parse(result.output)
   }
   assertEqual("guard_revision_first_continues", observeRevision("revision-1").loop.decision, "continue", "decision")
-  assertEqual("guard_revision_change_resets_stall", observeRevision("revision-2").loop.decision, "continue", "decision")
-  const unchangedRevision = observeRevision("revision-2")
-  assertEqual("guard_revision_unchanged_stops", unchangedRevision.loop.decision, "stop", "decision")
-  assertEqual("guard_revision_unchanged_reason", unchangedRevision.loop.termination_reason, "NO_PROGRESS_LIMIT_REACHED", "termination")
+  const changedRevision = observeRevision("revision-2")
+  assertEqual("guard_revision_change_does_not_reset_stall", changedRevision.loop.decision, "stop", "decision")
+  assertEqual("guard_revision_change_stall_reason", changedRevision.loop.termination_reason, "NO_PROGRESS_LIMIT_REACHED", "termination")
   const fallbackObservation = hooks.guardProgressObservation({
     guard_failure_count: 2,
     source_guard_feedback: {
@@ -3323,19 +3323,20 @@ function runCommandPolicyDecisionSelfCheck(pluginModule) {
   })
   assertCond(
     "command_prompt_protects_project_full_nonjava_candidate_tree",
-    protectedCandidatePrompt.includes("Bash is disabled for this controller-managed project_full Python/C/C++ session")
+    protectedCandidatePrompt.includes("Read-only shell investigation is allowed")
+      && protectedCandidatePrompt.includes("Do not run build/test commands or rewrite source through bash")
       && protectedCandidatePrompt.includes("Call smell_verify for every compile or test"),
     "controller prompt omitted the protected candidate source-tree contract",
   )
   const javaCandidatePrompt = hooks.commandControllerSystemContext(state.policy)
   assertCond(
     "command_prompt_keeps_java_shell_policy",
-    !javaCandidatePrompt.includes("Bash is disabled for this controller-managed project_full Python/C/C++ session"),
+    !javaCandidatePrompt.includes("Read-only shell investigation is allowed"),
     "controller prompt applied the non-Java candidate-shell policy to Java",
   )
   assertCond(
     "command_prompt_keeps_non_project_full_shell_policy",
-    !sampleOptimizedPrompt.includes("Bash is disabled for this controller-managed project_full Python/C/C++ session"),
+    !sampleOptimizedPrompt.includes("Read-only shell investigation is allowed"),
     "controller prompt applied the candidate-shell policy outside project_full",
   )
   assertCond(
@@ -3390,11 +3391,11 @@ function runCommandPolicyDecisionSelfCheck(pluginModule) {
       && featureTargetIdentityPrompt.includes("required_reduction=5")
       && featureTargetIdentityPrompt.includes("unit=foreign accesses")
       && featureTargetIdentityPrompt.includes("planning and diagnostic information only")
-      && featureTargetIdentityPrompt.includes("only when the project manifest declares one")
-      && featureTargetIdentityPrompt.includes("isolated focused preflight")
-      && featureTargetIdentityPrompt.includes("cannot accept the sample or execute project_full")
+      && featureTargetIdentityPrompt.includes("returns source_guard_feedback only")
+      && featureTargetIdentityPrompt.includes("does not execute build or test commands")
       && featureTargetIdentityPrompt.includes("Do not manually run a heavy project build in the candidate source tree")
       && featureTargetIdentityPrompt.includes("same smell_verify call advances to final acceptance")
+      && !featureTargetIdentityPrompt.includes("focused preflight")
       && !featureTargetIdentityPrompt.includes("every budget boundary")
       && !featureTargetIdentityPrompt.includes("sole smell_verify"),
     "feature-envy identity prompt did not render the bounded planning budget",
@@ -3632,6 +3633,13 @@ async function runPluginSelfCheck(fixtureRoot, artifactRoot) {
           smellVerifyKeys: smellVerify && typeof smellVerify === "object" ? Object.keys(smellVerify) : [],
         })
       }
+      for (const field of ["projectRoot", "language", "smell", "location", "verificationMode"]) {
+        assertCond(
+          `controller_owned_${field}_tool_arg_optional`,
+          smellVerify.args?.[field]?.safeParse(undefined)?.success === true,
+          `${field} still requires the model to repeat controller-owned identity`,
+        )
+      }
       const commandHook = plugin?.["command.execute.before"]
       if (typeof commandHook !== "function") {
         throw new SelfCheckError("command_policy_hook", "command.execute.before hook was not registered.", {})
@@ -3675,6 +3683,31 @@ async function runPluginSelfCheck(fixtureRoot, artifactRoot) {
         !streamHeartbeatText.includes(privateDelta),
         "model stream heartbeat persisted private delta content",
       )
+      const toolActivityFile = path.join(tempRoot, "tool-activity.json")
+      process.env.SMELL_TOOL_ACTIVITY_FILE = toolActivityFile
+      const toolBefore = plugin?.["tool.execute.before"]
+      const toolAfter = plugin?.["tool.execute.after"]
+      assertCond("tool_activity_before_hook", typeof toolBefore === "function", "missing before hook")
+      assertCond("tool_activity_after_hook", typeof toolAfter === "function", "missing after hook")
+      await toolBefore(
+        { tool: "read", sessionID: "tool-activity-session", callID: "tool-activity-call" },
+        { args: { filePath: "fixture.java" } },
+      )
+      const activeToolState = JSON.parse(await readFile(toolActivityFile, "utf8"))
+      assertEqual("tool_activity_started", activeToolState.tool_active, true, "tool active")
+      assertEqual("tool_activity_count_started", activeToolState.active_call_count, 1, "active call count")
+      await toolAfter(
+        {
+          tool: "read",
+          sessionID: "tool-activity-session",
+          callID: "tool-activity-call",
+          args: { filePath: "fixture.java" },
+        },
+        { title: "read", output: "", metadata: {} },
+      )
+      const inactiveToolState = JSON.parse(await readFile(toolActivityFile, "utf8"))
+      assertEqual("tool_activity_completed", inactiveToolState.tool_active, false, "tool active")
+      assertEqual("tool_activity_count_completed", inactiveToolState.active_call_count, 0, "active call count")
       try {
         await smellVerify.execute(
           {
@@ -3736,9 +3769,9 @@ async function runPluginSelfCheck(fixtureRoot, artifactRoot) {
           && controllerContexts[0].includes("Metric, target-continuity, successor, and semantic-closure signals are diagnostics")
           && controllerContexts[0].includes("Only after the source Guard returns passed (neither remains nor unresolved)")
           && controllerContexts[0].includes("an absent production-source diff is then EDIT_REQUIRED, never a smell failure")
-          && controllerContexts[0].includes("only when the project manifest declares one")
-          && controllerContexts[0].includes("isolated focused preflight")
-          && controllerContexts[0].includes("cannot accept the sample or execute project_full")
+          && controllerContexts[0].includes("returns source_guard_feedback only")
+          && controllerContexts[0].includes("does not execute build or test commands")
+          && !controllerContexts[0].includes("focused preflight")
           && controllerContexts[0].includes("Do not manually run a heavy project build in the candidate source tree")
           && controllerContexts[0].includes("same smell_verify call advances to final acceptance")
           && controllerContexts[0].includes("controller-owned staged gate under verification_mode=project_full")
@@ -3824,7 +3857,7 @@ async function runPluginSelfCheck(fixtureRoot, artifactRoot) {
         agent: "java-refactor-agent",
         directory: fixtureRoot,
       }
-      const unchangedResult = await smellVerify.execute(verifyArgs, verifyContext)
+      const unchangedResult = await smellVerify.execute({ noSnapshot: true }, verifyContext)
       const unchangedPayload = parseJson("checkpoint_unchanged_tool_result", unchangedResult.output)
       assertEqual("checkpoint_unchanged_status", unchangedPayload.status, "GUARD_PROGRESS_REQUIRED", "status")
       assertEqual(
@@ -4148,7 +4181,7 @@ elif guard_progress_only:
         "checkpoint_required": True,
         "source_guard_passed": None if unresolved else ready,
         "source_guard_outcome": "unresolved" if unresolved else "passed" if ready else "remains",
-        "ready_for_project_full": unresolved or ready,
+        "ready_for_project_full": ready,
         "project_full_executed": False,
         "focused_preflight_declared": bool(case.get("focused_preflight_declared")),
         "focused_preflight_eligible": (
@@ -4266,6 +4299,81 @@ if guard_progress_only and case.get("guard_progress_exit_code"):
       cheapGateHook({ language: "", location: "Foo.java:1" }, checkpointState),
       "Java location did not enter the source-only Guard progress gate",
     )
+
+    const batchBaselineRoot = path.join(tempRoot, "batch-baseline-reuse")
+    const batchBaselineContextFile = path.join(tempRoot, "batch-baseline-context.json")
+    await mkdir(batchBaselineRoot, { recursive: true })
+    await writeFile(
+      batchBaselineContextFile,
+      JSON.stringify({
+        payload: {
+          success: true,
+          baseline_seal: "runner-baseline-seal",
+          metrics: { entity_identity: { method: "target()" } },
+          resolution_plan: {
+            route_family: "close-frozen-finding",
+            metric_budget: [{
+              metric: "meaningful_line_count",
+              current: 90,
+              passing_max: 80,
+              required_reduction: 10,
+              unit: "lines",
+            }],
+          },
+        },
+      }),
+      "utf8",
+    )
+    await writeFile(logFile, "", "utf8")
+    Object.assign(process.env, {
+      SMELL_BATCH_RUN: "1",
+      SMELL_BASELINE_SEAL: "runner-baseline-seal",
+      SMELL_BASELINE_CONTEXT_FILE: batchBaselineContextFile,
+      SMELL_PREFLIGHT_CASE: JSON.stringify({
+        name: "batch-baseline-reuse",
+        project_root: batchBaselineRoot,
+        language: "python",
+        smell: "long_method",
+        location: "sample.py:method=target|line=1",
+        checkpoint_required: true,
+        budget: {},
+      }),
+    })
+    const batchBaselinePlugin = await pluginModule.SmellPlugin({ worktree: batchBaselineRoot })
+    await batchBaselinePlugin["command.execute.before"](
+      {
+        command: "smell-refactor-run",
+        sessionID: "batch-baseline-reuse",
+        arguments: `--verification-mode=project_full -- Project root: ${batchBaselineRoot}; Language: python; Smell type: long_method; Target location: sample.py:method=target|line=1`,
+      },
+      { parts: [] },
+    )
+    const batchBaselineSystem = { system: [] }
+    await batchBaselinePlugin["experimental.chat.system.transform"](
+      { sessionID: "batch-baseline-reuse", model: {} },
+      batchBaselineSystem,
+    )
+    const batchBaselineCommands = (await readFile(logFile, "utf8"))
+      .trim().split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line))
+    assertEqual(
+      "batch_controller_baseline_capture_not_repeated",
+      batchBaselineCommands.filter((item) => item.command === "capture-baseline").length,
+      0,
+      "capture-baseline count",
+    )
+    assertCond(
+      "batch_controller_baseline_context_reused",
+      batchBaselineSystem.system[0]?.includes("method=target()")
+        && batchBaselineSystem.system[0]?.includes("required_reduction=10"),
+      "runner baseline context was not reused",
+    )
+    await batchBaselinePlugin.dispose?.()
+    for (const key of ["SMELL_BATCH_RUN", "SMELL_BASELINE_SEAL", "SMELL_BASELINE_CONTEXT_FILE"]) {
+      delete process.env[key]
+    }
+    await writeFile(stateFile, "0", "utf8")
+    await writeFile(logFile, "", "utf8")
+
     process.env.SMELL_BUILD_JOBS = "1"
     const candidateShellGateResults = []
     for (const language of ["python", "c", "cpp"]) {
@@ -4290,10 +4398,15 @@ if guard_progress_only and case.get("guard_progress_exit_code"):
         },
         { parts: [] },
       )
+      for (const command of ["git status --short", "git diff -- sample.cc", "rg target ."]) {
+        await plugin["tool.execute.before"](
+          { tool: "bash", sessionID },
+          { args: { command } },
+        )
+      }
       for (const command of [
-        "git status --short",
         "python -m pytest -q",
-        "touch arbitrary-output",
+        `sed -i.bak 's/old/new/' sample.${language === "python" ? "py" : "cc"}`,
       ]) {
         let message = ""
         try {
@@ -4305,7 +4418,7 @@ if guard_progress_only and case.get("guard_progress_exit_code"):
           message = String(error?.message || error)
         }
         assertCond(
-          `candidate_shell_${language}_blocks_${command}`,
+          `candidate_shell_${language}_blocks_restricted_${command}`,
           message.includes("SMELL_CANDIDATE_SHELL_FORBIDDEN"),
           `controller-owned project_full bash was not rejected: ${command}`,
         )
@@ -4443,7 +4556,7 @@ if guard_progress_only and case.get("guard_progress_exit_code"):
         "a live child lost inherited shell protection when its parent was deleted",
       )
       await plugin.dispose?.()
-      candidateShellGateResults.push({ language, blocked: 8 })
+      candidateShellGateResults.push({ language, blocked: 7, readOnlyAllowed: 3 })
     }
     const buildGateResults = []
     const buildGateCases = [
@@ -4579,7 +4692,14 @@ if guard_progress_only and case.get("guard_progress_exit_code"):
         },
         { parts: [] },
       )
-      for (const command of buildCase.blocked) {
+      const readOnlyShell = buildCase.allowed.filter((command) =>
+        /^(?:printf\b|echo\b|#|cat\s+<<|bash\s+-lc\s+'printf\b)/.test(command)
+      )
+      const restrictedBuilds = [
+        ...buildCase.blocked,
+        ...buildCase.allowed.filter((command) => !readOnlyShell.includes(command)),
+      ]
+      for (const command of restrictedBuilds) {
         let message = ""
         try {
           await plugin["tool.execute.before"](
@@ -4595,7 +4715,7 @@ if guard_progress_only and case.get("guard_progress_exit_code"):
           `command was not rejected: ${command}`,
         )
       }
-      for (const command of buildCase.allowed) {
+      for (const command of readOnlyShell) {
         let message = ""
         try {
           await plugin["tool.execute.before"](
@@ -4606,15 +4726,16 @@ if guard_progress_only and case.get("guard_progress_exit_code"):
           message = String(error?.message || error)
         }
         assertCond(
-          `candidate_shell_${buildCase.name}_blocks_formerly_allowed_${command}`,
-          message.includes("SMELL_CANDIDATE_SHELL_FORBIDDEN"),
-          `controller-owned project_full bash was not rejected: ${command}`,
+          `candidate_shell_${buildCase.name}_allows_read_only_${command}`,
+          !message,
+          `read-only shell investigation was rejected: ${command}: ${message}`,
         )
       }
       await plugin.dispose?.()
       buildGateResults.push({
         language: buildCase.language,
-        blocked: buildCase.blocked.length + buildCase.allowed.length,
+        blocked: restrictedBuilds.length,
+        readOnlyAllowed: readOnlyShell.length,
       })
     }
 
@@ -4932,9 +5053,8 @@ if guard_progress_only and case.get("guard_progress_exit_code"):
     }
     await unownedPlugin.dispose?.()
 
-    // An unavailable detector/controller result is not a smell failure. The
-    // cheap gate must let formal build/test run so the independent failure is
-    // reported by the formal bridge instead of consuming a smell-edit cycle.
+    // An unavailable detector/controller result cannot be repaired by build or
+    // tests. Return the unresolved Guard result without entering formal verify.
     const unresolvedRoot = path.join(tempRoot, "guard-unresolved")
     await mkdir(unresolvedRoot, { recursive: true })
     await writeFile(stateFile, "0", "utf8")
@@ -4968,12 +5088,13 @@ if guard_progress_only and case.get("guard_progress_exit_code"):
       },
       { sessionID: unresolvedSession, agent: "smell-refactor-agent", directory: unresolvedRoot },
     )
-    const unresolvedPayload = parseJson("guard_progress_unresolved_formal", unresolvedResult.output)
-    assertEqual("guard_progress_unresolved_reaches_formal", unresolvedPayload.status, "PASS", "status")
+    const unresolvedPayload = parseJson("guard_progress_unresolved_terminal", unresolvedResult.output)
+    assertEqual("guard_progress_unresolved_returned", unresolvedPayload.status, "GUARD_PROGRESS_UNRESOLVED", "status")
+    assertEqual("guard_progress_unresolved_not_ready", unresolvedPayload.ready_for_project_full, false, "ready_for_project_full")
     const unresolvedCommands = (await readFile(logFile, "utf8"))
       .trim().split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line))
     assertEqual("guard_progress_unresolved_cheap_count", unresolvedCommands.filter((item) => item.command === "guard-progress").length, 1, "guard-progress count")
-    assertEqual("guard_progress_unresolved_formal_count", unresolvedCommands.filter((item) => item.command === "verify").length, 1, "verify count")
+    assertEqual("guard_progress_unresolved_formal_count", unresolvedCommands.filter((item) => item.command === "verify").length, 0, "verify count")
     await unresolvedPlugin.dispose?.()
 
     const replayCases = [
@@ -5254,6 +5375,7 @@ if guard_progress_only and case.get("guard_progress_exit_code"):
       early_calls: 99,
       focused_status: "READY",
       focused_progress_each_call: true,
+      candidate_revision_each_call: true,
       max_smell_verify_cycles: 5,
       no_progress_limit: 1,
       budget: { metric: "max_nesting_depth", current: 6, passing_max: 4, required_reduction: 2, unit: "max_nesting_depth" },
@@ -5293,6 +5415,12 @@ if guard_progress_only and case.get("guard_progress_exit_code"):
     const resumedNoProgressPlugin = await pluginModule.SmellPlugin({ worktree: noProgressRoot })
     const secondNoProgress = await resumedNoProgressPlugin.tool.smell_verify.execute(noProgressToolArgs, noProgressContext)
     const secondNoProgressPayload = parseJson("guard_progress_no_progress_second", secondNoProgress.output)
+    assertCond(
+      "guard_progress_no_progress_revision_changed",
+      firstNoProgressPayload.progress_observation?.candidate_revision
+        !== secondNoProgressPayload.progress_observation?.candidate_revision,
+      "fixture did not vary candidate revision",
+    )
     assertEqual("guard_progress_no_progress_second_status", secondNoProgressPayload.status, "GUARD_PROGRESS_REQUIRED", "status")
     assertEqual("guard_progress_no_progress_second_decision", secondNoProgressPayload.loop?.decision, "stop", "loop.decision")
     assertEqual("guard_progress_no_progress_second_reason", secondNoProgressPayload.loop?.termination_reason, "NO_PROGRESS_LIMIT_REACHED", "loop.termination_reason")
@@ -5723,7 +5851,13 @@ print(json.dumps(payload))
     assertEqual("manual_state_session_binding", envelope.session_id, sessionID, "session_id")
     assertEqual("manual_state_worktree_binding", envelope.worktree, path.resolve(projectRoot), "worktree")
     assertEqual("manual_state_schema_v7", envelope.command_loop_state.schema_version, 7, "schema_version")
-    assertEqual("manual_state_initial_control", envelope.command_loop_state.control.decision, "verify_required", "control.decision")
+    assertEqual("manual_state_initial_control", envelope.command_loop_state.control.decision, "continue", "control.decision")
+    assertEqual(
+      "manual_state_initial_edit_instruction",
+      envelope.command_loop_state.control.instruction,
+      "Make one coherent production edit, then call smell_verify.",
+      "control.instruction",
+    )
     assertEqual("manual_state_command_persisted", envelope.command, "smell-refactor-run", "command")
     assertEqual("manual_state_agent_persisted", envelope.agent, "smell-refactor-agent", "agent")
     assertEqual("manual_state_initialization_ready", envelope.initialization, "ready", "initialization")
@@ -5753,22 +5887,12 @@ print(json.dumps(payload))
     assertCond("manual_state_cross_process_context", systemOutput.system[0]?.includes("Frozen target:"), "state did not restore")
     await reloaded.event({ event: { type: "session.idle", properties: { sessionID } } })
     await flush()
-    assertEqual("manual_verify_required_rehydrated_after_restart", promptCalls.length, 1, "prompt calls")
-    assertCond(
-      "manual_verify_required_rehydrate_instruction",
-      promptCalls[0]?.body?.parts?.[0]?.text?.includes("verify-required/initial"),
-      "restart did not dispatch the persisted verify-required control",
-    )
+    assertEqual("manual_initial_edit_does_not_force_verify_after_restart", promptCalls.length, 0, "prompt calls")
     await reloaded.event({ event: { type: "session.idle", properties: { sessionID } } })
     await flush()
-    assertEqual("manual_verify_required_rehydrate_once", promptCalls.length, 1, "prompt calls")
+    assertEqual("manual_initial_edit_stays_quiet_after_restart", promptCalls.length, 0, "prompt calls")
     const verifyResult = await reloaded.tool.smell_verify.execute(
-      {
-        projectRoot,
-        smell: "long_method",
-        location: "sample.py:method=target|line=1",
-        verificationMode: "project_full",
-      },
+      {},
       { sessionID, agent: "smell-refactor-agent", directory: projectRoot },
     )
     const verifyPayload = parseJson("manual_state_verify", verifyResult.output)

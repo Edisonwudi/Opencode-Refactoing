@@ -16,7 +16,7 @@ import time
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -971,7 +971,7 @@ def cmd_guard_progress(args: argparse.Namespace) -> dict[str, Any]:
         "checkpoint_required": True,
         "source_guard_passed": source_guard_passed,
         "source_guard_outcome": source_guard_outcome,
-        "ready_for_project_full": source_guard_outcome != "remains",
+        "ready_for_project_full": source_guard_outcome == "passed",
         "project_full_executed": False,
         "focused_preflight_declared": focused_preflight_declared,
         "focused_preflight_eligible": focused_preflight_eligible,
@@ -1249,7 +1249,7 @@ def cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
         and delta.get("metric_progress") is True
     )
     validation_allowed = bool(
-        (not remains_smell or improvement_candidate)
+        smell_outcome == "passed"
         and args.run_build_test
         and resolved.verification_mode != "local"
     )
@@ -1855,11 +1855,14 @@ def _run_project_full_in_candidate_with_cleanup(
     require_test_execution: bool = False,
 ) -> dict[str, Any]:
     """Run Java project_full with the established direct-cleanup receipt."""
-    return _run_build_test_in_candidate_with_cleanup(
+    return _run_project_full_with_slot(
         resolved,
-        require_test_execution=require_test_execution,
-        contract_version="project-full-direct-output-cleanup/v1",
-        project_full_executed=True,
+        lambda: _run_build_test_in_candidate_with_cleanup(
+            resolved,
+            require_test_execution=require_test_execution,
+            contract_version="project-full-direct-output-cleanup/v1",
+            project_full_executed=True,
+        ),
     )
 
 
@@ -1871,14 +1874,25 @@ def _run_project_full_in_fresh_worktree(
     focused_only: bool = False,
 ) -> dict[str, Any]:
     """Admit one isolated verification through the controller-owned slots."""
+    return _run_project_full_with_slot(
+        resolved,
+        lambda: _run_project_full_in_fresh_worktree_impl(
+            resolved,
+            snapshot,
+            require_test_execution=require_test_execution,
+            focused_only=focused_only,
+        ),
+    )
+
+
+def _run_project_full_with_slot(
+    resolved: Any,
+    run: Callable[[], dict[str, Any]],
+) -> dict[str, Any]:
+    """Run every project-full route through the same admission contract."""
     try:
         with acquire_verification_slot() as lease:
-            result = _run_project_full_in_fresh_worktree_impl(
-                resolved,
-                snapshot,
-                require_test_execution=require_test_execution,
-                focused_only=focused_only,
-            )
+            result = run()
     except VerificationSlotError as exc:
         return _final_verify_infra_failure_result(
             resolved,
@@ -2202,8 +2216,9 @@ def _verify_status(
 ) -> str:
     if success:
         return "PASS"
-    # Build/test is an independent formal gate and its concrete failures take
-    # precedence over an unresolved smell measurement.
+    unresolved_reason = _smell_guard_unresolved_reason(smell_guard)
+    if unresolved_reason:
+        return unresolved_reason
     if build_test_result and build_test_result.get("success") is False:
         explicit_reason = str(build_test_result.get("reason") or "")
         if explicit_reason in {
@@ -2241,9 +2256,6 @@ def _verify_status(
         return "IMPROVED"
     if _smell_guard_remains(smell_guard):
         return "SMELL_GUARD_FAILED"
-    unresolved_reason = _smell_guard_unresolved_reason(smell_guard)
-    if unresolved_reason:
-        return unresolved_reason
     if candidate_edit_guard.get("success") is not True:
         return str(candidate_edit_guard.get("status") or "EDIT_REQUIRED")
     return "VERIFY_FAILED"

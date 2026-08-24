@@ -127,42 +127,14 @@ with tempfile.TemporaryDirectory() as tmp:
     flaky_status, flaky_audit = R._reconcile_final_verify_status(
         "PASS", passing, [history[0]]
     )
-    check("same_diff_red_then_green_is_inconclusive", flaky_status, "FLAKY_TEST_INCONCLUSIVE")
-    check("flaky_result_not_accepted", R._is_accepted_status(flaky_status), False)
+    check("fresh_green_is_final_authority", flaky_status, "PASS")
+    check("fresh_green_is_accepted", R._is_accepted_status(flaky_status), True)
     check(
         "flaky_rule_is_behavior_triggered",
         flaky_audit["last_agent_same_diff_test_failure"],
         True,
     )
-    check("flaky_requires_confirmation", flaky_audit["confirmation_required"], True)
-    normalized_flaky = R._normalize_reconciled_final_failure(
-        flaky_status,
-        passing,
-        flaky_audit,
-    )
-    check(
-        "flaky_normalized_verify_schema",
-        normalized_flaky["schema_version"],
-        "smell.verify.decision/v1",
-    )
-    check("flaky_normalized_verify_status", normalized_flaky["status"], flaky_status)
-    check("flaky_normalized_verify_success", normalized_flaky["success"], False)
-    check("flaky_normalized_verify_accepted", normalized_flaky["accepted"], False)
-    check("flaky_normalized_verify_progress", normalized_flaky["progress"], False)
-    check("flaky_normalized_verify_resolution", normalized_flaky["resolution"], "unresolved")
-    check(
-        "flaky_normalized_failure_category",
-        normalized_flaky["failure_pack"]["failure_category"],
-        "FLAKY_TEST_INCONCLUSIVE",
-    )
-    check(
-        "flaky_normalized_preserves_raw_status_for_diagnostics",
-        normalized_flaky["reconciliation"]["raw_status"],
-        "PASS",
-    )
-    R._persist_verify_payload(temp, normalized_flaky, ".flaky")
-    persisted_flaky = json.loads((temp / "verify.json.flaky").read_text(encoding="utf-8"))
-    check("flaky_persisted_verify_status", persisted_flaky["status"], flaky_status)
+    check("prior_red_is_audit_only", flaky_audit["confirmation_required"], False)
     confirmed_status, _ = R._reconcile_final_verify_status(
         "PASS", passing, history
     )

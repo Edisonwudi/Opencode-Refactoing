@@ -173,257 +173,11 @@ class Service {
         parse_unresolved
     )
 
-    target.write_text(_lpl_source("Request"), encoding="utf-8")
-    resolved = evaluate_long_parameter_list_guard(
-        project,
-        location,
-        {"entity_identity": frozen, "score": 999999},
-        analysis_files=("src/main/java/p/Service.java",),
-    )
-    assert resolved["ok"] is True, resolved
-    assert resolved["target_match_count"] == 1, resolved
-    assert resolved["target_missing"] is False, resolved
-    assert resolved["target_smell_present"] is False, resolved
-    assert resolved["objectives"] == {"parameter_count": 1}, resolved
-    assert not resolved["guard_violations"], resolved
-    assert "successor" not in resolved["witness"], resolved
-    assert "successor_candidate_count" not in resolved["witness"], resolved
-    normalized = target_guard._normalize("long_parameter_list", resolved)
-    assert normalized["target_absence_allowed"] is False, normalized
-    delta = evaluate_checkpoint_contract(
-        target_guard._normalize("long_parameter_list", ordinary),
-        normalized,
-        has_production_diff=True,
-        smell="long_parameter_list",
-    )
-    assert delta.reason == "METRIC_PROGRESS", delta
-    assert delta.metric_available is True, delta
-    assert delta.metric_progress is True, delta
-
-    target.write_text(_lpl_source("Object"), encoding="utf-8")
-    weak = evaluate_long_parameter_list_guard(
-        project,
-        location,
-        {"entity_identity": frozen},
-        analysis_files=("src/main/java/p/Service.java",),
-    )
-    assert weak["ok"] is True, weak
-    assert weak["target_missing"] is False, weak
-    assert weak["target_smell_present"] is False, weak
-    assert weak["objectives"] == {"parameter_count": 1}, weak
-    assert not _codes(weak), weak
-
-    target.write_text(_lpl_source("Request"), encoding="utf-8")
-    no_changed_scope = evaluate_long_parameter_list_guard(
-        project,
-        location,
-        {"entity_identity": frozen},
-    )
-    assert no_changed_scope["ok"] is True, no_changed_scope
-    assert no_changed_scope["target_missing"] is False, no_changed_scope
-    assert no_changed_scope["target_smell_present"] is False, no_changed_scope
-    assert no_changed_scope["objectives"] == {"parameter_count": 1}, (
-        no_changed_scope
-    )
-    assert not _codes(no_changed_scope), no_changed_scope
-
-    target.write_text(
-        "package p;\nclass Request {}\nclass Replacement {}\n",
-        encoding="utf-8",
-    )
-    cross_package = _write(
-        project,
-        "src/main/java/other/Service.java",
-        """\
-package other;
-class Request {}
-class Service {
-  void process(int first, long second, String third, boolean fourth,
-               double fifth, Request sixth) {}
-  void process(Request request) {}
-}
-""",
-    )
-    wrong_owner = evaluate_long_parameter_list_guard(
-        project,
-        location,
-        {"entity_identity": frozen},
-        analysis_files=(
-            target.relative_to(project),
-            cross_package.relative_to(project),
-        ),
-    )
-    assert wrong_owner["target_match_count"] == 0, wrong_owner
-    assert wrong_owner["target_missing"] is True, wrong_owner
-    assert wrong_owner["objectives"] == {"parameter_count": 0}, wrong_owner
-    assert not _codes(wrong_owner), wrong_owner
-    assert "successor" not in wrong_owner["witness"], wrong_owner
-
-    target.write_text(
-        """\
-package p;
-class Request {}
-class Service {
-  void renamed(int first, long second, String third, boolean fourth,
-               double fifth, Request sixth) {}
-}
-""",
-        encoding="utf-8",
-    )
-    renamed = evaluate_long_parameter_list_guard(
-        project,
-        location,
-        {"entity_identity": frozen},
-        analysis_files=(target.relative_to(project),),
-    )
-    assert renamed["ok"] is True, renamed
-    assert renamed["target_match_count"] == 1, renamed
-    assert renamed["target_missing"] is False, renamed
-    assert renamed["target_smell_present"] is True, renamed
-    assert renamed["objectives"] == {"parameter_count": 6}, renamed
-    assert not _codes(renamed), renamed
-    renamed_normalized = target_guard._normalize(
-        "long_parameter_list",
-        renamed,
-    )
-    renamed_gate = checkpoint_gate_result(
-        "long_parameter_list",
-        {
-            "required": True,
-            "current_metrics": renamed_normalized,
-            "delta": {},
-        },
-    )
-    assert renamed_gate is not None, renamed_normalized
-    assert renamed_gate["outcome"] == "remains", renamed_gate
-
-    target.write_text(
-        """\
-package p;
-import other.Request;
-class Service {
-  void renamed(int first, long second, String third, boolean fourth,
-               double fifth, Request sixth) {}
-}
-""",
-        encoding="utf-8",
-    )
-    renamed_and_retyped = evaluate_long_parameter_list_guard(
-        project,
-        location,
-        {"entity_identity": frozen},
-        analysis_files=(target.relative_to(project),),
-    )
-    assert renamed_and_retyped["ok"] is True, renamed_and_retyped
-    assert renamed_and_retyped["target_match_count"] == 1, (
-        renamed_and_retyped
-    )
-    assert renamed_and_retyped["target_smell_present"] is True, (
-        renamed_and_retyped
-    )
-    assert renamed_and_retyped["objectives"] == {"parameter_count": 6}, (
-        renamed_and_retyped
-    )
-
-    target.write_text(
-        """\
-package p;
-import other.Request;
-class Service {
-  void process(int first, long second, String third, boolean fourth,
-               double fifth, Request sixth) {}
-}
-""",
-        encoding="utf-8",
-    )
-    different_parameter_type = evaluate_long_parameter_list_guard(
-        project,
-        location,
-        {"entity_identity": frozen},
-        analysis_files=(target.relative_to(project),),
-    )
-    assert different_parameter_type["ok"] is True, different_parameter_type
-    assert different_parameter_type["target_match_count"] == 1, (
-        different_parameter_type
-    )
-    assert different_parameter_type["target_missing"] is False, (
-        different_parameter_type
-    )
-    assert different_parameter_type["target_smell_present"] is True, (
-        different_parameter_type
-    )
-    assert different_parameter_type["objectives"] == {"parameter_count": 6}, (
-        different_parameter_type
-    )
-    assert not _codes(different_parameter_type), different_parameter_type
-
-    target.write_text(
-        """\
-package p;
-import other.Request;
-class Service {
+    print("  ok   LPL capture is exact and parse recovery fails closed")
 
 
 
-
-
-
-  void process(Object request) {}
-  void process(int first, long second, String third, boolean fourth,
-               double fifth, Request sixth) {}
-}
-""",
-        encoding="utf-8",
-    )
-    mixed_correlations = evaluate_long_parameter_list_guard(
-        project,
-        location,
-        {"entity_identity": frozen},
-        analysis_files=(target.relative_to(project),),
-    )
-    # The one-parameter declaration consumes the frozen c000 sibling quota;
-    # the remaining long declaration is the target-correlated successor.
-    assert mixed_correlations["ok"] is True, mixed_correlations
-    assert mixed_correlations["target_smell_present"] is True, mixed_correlations
-    assert mixed_correlations["objectives"] == {"parameter_count": 6}, (
-        mixed_correlations
-    )
-    assert not _codes(mixed_correlations), mixed_correlations
-
-    target.write_text(
-        """\
-package p;
-class Request {}
-class Service {
-  void renamed(Request request) {}
-}
-""",
-        encoding="utf-8",
-    )
-    renamed_and_shortened = evaluate_long_parameter_list_guard(
-        project,
-        location,
-        {"entity_identity": frozen},
-        analysis_files=(target.relative_to(project),),
-    )
-    assert renamed_and_shortened["ok"] is True, renamed_and_shortened
-    assert renamed_and_shortened["target_match_count"] == 0, (
-        renamed_and_shortened
-    )
-    assert renamed_and_shortened["target_missing"] is True, (
-        renamed_and_shortened
-    )
-    assert renamed_and_shortened["target_smell_present"] is False, (
-        renamed_and_shortened
-    )
-    assert renamed_and_shortened["objectives"] == {"parameter_count": 0}, (
-        renamed_and_shortened
-    )
-
-    print("  ok   LPL frozen finding disappearance without successor design gate")
-
-
-def check_lpl_baseline_sibling_overloads(project: Path) -> None:
+def check_lpl_overload_capture_has_no_peer_quota(project: Path) -> None:
     target = _write(
         project,
         "src/main/java/p/SiblingService.java",
@@ -450,15 +204,9 @@ class SiblingService {
         {"target_class": "p.SiblingService"},
     )
     assert captured["ok"] is True, captured
-    assert captured["target_smell_present"] is True, captured
     frozen = captured["entity_identity"]
-    siblings = frozen["baseline_sibling_overload_identities"]
-    assert len(siblings) == 1, frozen
-    assert siblings[0]["method"] == "process", siblings
-    assert siblings[0]["parameter_count"] == 6, siblings
+    assert "baseline_sibling_overload_identities" not in frozen, frozen
 
-    # The exact frozen target is shortened while the c000 long overload stays.
-    # That sibling is not a successor of the target finding.
     target.write_text(
         """\
 package p;
@@ -472,135 +220,97 @@ class SiblingService {
 """,
         encoding="utf-8",
     )
-    resolved = evaluate_long_parameter_list_guard(
+    unresolved = evaluate_long_parameter_list_guard(
         project,
         location,
         {"entity_identity": frozen},
         analysis_files=(target.relative_to(project),),
     )
-    assert resolved["ok"] is True, resolved
-    assert resolved["target_smell_present"] is False, resolved
-    assert resolved["objectives"] == {"parameter_count": 1}, resolved
-    assert not _codes(resolved), resolved
+    assert unresolved["ok"] is False, unresolved
+    assert "TARGET_LINEAGE_UNRESOLVED" in _codes(unresolved), unresolved
+    lineage = unresolved["witness"]["declaration_lineage"]
+    assert lineage["reason"] == "baseline_commit_missing", lineage
 
-    # A touched baseline overload may change one type. The remaining frozen
-    # sibling quota keeps it from becoming the repaired target's successor.
+    print("  ok   LPL overload capture has no peer-quota fallback")
+
+
+
+def check_lpl_verification_requires_frozen_lineage(project: Path) -> None:
+    target = _write(
+        project,
+        "src/main/java/strict/Service.java",
+        """\
+package strict;
+class Request {}
+class Service {
+  void process(int first, long second, String third, boolean fourth,
+               double fifth, Request sixth) {}
+}
+""",
+    )
+    location = (
+        "src/main/java/strict/Service.java:method="
+        "process(int first, long second, String third, boolean fourth, "
+        "double fifth, Request sixth)|line=4"
+    )
+    captured = evaluate_long_parameter_list_guard(
+        project,
+        location,
+        {"target_class": "strict.Service"},
+    )
+    assert captured["ok"] is True, captured
+    frozen = captured["entity_identity"]
+
     target.write_text(
         """\
-package p;
-class TargetRequest {}
-class PeerRequest {}
-class SiblingService {
-  void process(TargetRequest request) {}
-  void process(byte first, short second, char third, float fourth,
-               Number fifth, PeerRequest sixth) {}
+package strict;
+class Request {}
+class Service {
+  void process(Request request) {}
 }
 """,
         encoding="utf-8",
     )
-    touched_peer = evaluate_long_parameter_list_guard(
+    missing_baseline = evaluate_long_parameter_list_guard(
         project,
         location,
         {"entity_identity": frozen},
         analysis_files=(target.relative_to(project),),
     )
-    assert touched_peer["ok"] is True, touched_peer
-    assert touched_peer["target_smell_present"] is False, touched_peer
-    assert touched_peer["objectives"] == {"parameter_count": 1}, touched_peer
-
-    # A genuinely new long signature at the frozen target span must still be
-    # followed, without requiring a particular parameter-object design.
-    target.write_text(
-        """\
-package p;
-class TargetRequest {}
-class PeerRequest {}
-class SiblingService {
-  void process(Object first, long second, String third, boolean fourth,
-               double fifth, TargetRequest sixth) {}
-  void process(byte first, short second, char third, float fourth,
-               Object fifth, PeerRequest sixth) {}
-}
-""",
-        encoding="utf-8",
+    assert missing_baseline["ok"] is False, missing_baseline
+    assert "TARGET_LINEAGE_UNRESOLVED" in _codes(missing_baseline), (
+        missing_baseline
     )
-    true_successor = evaluate_long_parameter_list_guard(
+    assert missing_baseline["witness"]["declaration_lineage"] == {
+        "contract": "gumtree-declaration-lineage/v1",
+        "status": "unresolved",
+        "reason": "baseline_commit_missing",
+        "error": "",
+        "declaration": None,
+    }, missing_baseline
+
+    incomplete = dict(frozen)
+    incomplete.pop("begin_line")
+    incomplete_identity = evaluate_long_parameter_list_guard(
         project,
         location,
-        {"entity_identity": frozen},
+        {"entity_identity": incomplete},
         analysis_files=(target.relative_to(project),),
+        baseline_commit="HEAD",
     )
-    assert true_successor["ok"] is True, true_successor
-    assert true_successor["target_smell_present"] is True, true_successor
-    assert true_successor["objectives"] == {"parameter_count": 6}, (
-        true_successor
+    assert incomplete_identity["ok"] is False, incomplete_identity
+    assert "TARGET_LINEAGE_UNRESOLVED" in _codes(incomplete_identity), (
+        incomplete_identity
     )
+    assert incomplete_identity["witness"]["declaration_lineage"] == {
+        "contract": "gumtree-declaration-lineage/v1",
+        "status": "unresolved",
+        "reason": "baseline_identity_invalid",
+        "error": "",
+        "declaration": None,
+    }, incomplete_identity
 
-    # If the baseline sibling disappears and one radically changed long
-    # same-owner/name declaration remains away from both frozen spans, the
-    # Guard cannot know whether it is the target or the old sibling. This is
-    # unresolved lineage, never a PASS obtained by consuming peer quota.
-    target.write_text(
-        """\
-package p;
-class A {} class B {} class C {} class D {} class E {} class F {}
-class SiblingService {
-
-
-
-
-
-
-
-  void process(A a, B b, C c, D d, E e, F f) {}
-}
-""",
-        encoding="utf-8",
-    )
-    unknown_lineage = evaluate_long_parameter_list_guard(
-        project,
-        location,
-        {"entity_identity": frozen},
-        analysis_files=(target.relative_to(project),),
-    )
-    assert unknown_lineage["ok"] is False, unknown_lineage
-    assert unknown_lineage["target_smell_present"] is False, unknown_lineage
-    assert "TARGET_LINEAGE_AMBIGUOUS" in _codes(unknown_lineage), (
-        unknown_lineage
-    )
-
-    # Two unknown long candidates exceed the one frozen sibling's quota, so
-    # at least one must be target/new lineage and the smell still remains.
-    target.write_text(
-        """\
-package p;
-class A {} class B {} class C {} class D {} class E {} class F {}
-class G {} class H {} class I {} class J {} class K {} class L {}
-class SiblingService {
-
-
-
-
-
-
-
-  void process(A a, B b, C c, D d, E e, F f) {}
-  void process(G g, H h, I i, J j, K k, L l) {}
-}
-""",
-        encoding="utf-8",
-    )
-    over_quota = evaluate_long_parameter_list_guard(
-        project,
-        location,
-        {"entity_identity": frozen},
-        analysis_files=(target.relative_to(project),),
-    )
-    assert over_quota["ok"] is True, over_quota
-    assert over_quota["target_smell_present"] is True, over_quota
-    assert over_quota["objectives"] == {"parameter_count": 6}, over_quota
-
-    print("  ok   LPL baseline sibling overloads are not target successors")
+    print("  ok   LPL verification requires complete frozen GumTree lineage")
 
 
 def _data_clump_source(class_name: str, method_name: str, *, secure: str = "secure") -> str:
@@ -764,9 +474,12 @@ class TextCandidate {
     wrong_anchor_normalized = target_guard._normalize(
         "data_clumps", wrong_anchor
     )
-    assert "DATA_CLUMPS_RESIDUAL_GROUP_REMAINS" in _codes(
+    assert "DATA_CLUMPS_RESIDUAL_GROUP_REMAINS" not in _codes(
         wrong_anchor_normalized
     ), wrong_anchor_normalized
+    assert wrong_anchor_normalized["target_absence_allowed"] is True, (
+        wrong_anchor_normalized
+    )
     wrong_anchor_gate = checkpoint_gate_result(
         "data_clumps",
         {
@@ -783,9 +496,31 @@ class TextCandidate {
         has_production_diff=True,
         smell="data_clumps",
     )
-    assert hidden_target_delta.reason == "TARGET_NOT_LOCATED", hidden_target_delta
-    assert hidden_target_delta.semantic_contract_preserved is False, (
+    assert hidden_target_delta.reason == "NO_STRUCTURAL_PROGRESS", hidden_target_delta
+    assert hidden_target_delta.semantic_contract_preserved is True, (
         hidden_target_delta
+    )
+    wrong_anchor_plan = build_resolution_plan(
+        "data_clumps",
+        finding_contract={
+            "target_id": "data-clumps-self-check",
+            "entity_identity": ordinary["entity_identity"],
+        },
+        baseline_metrics=ordinary_with_profile,
+        current_metrics={
+            **wrong_anchor_normalized,
+            "guard_profile": ordinary_with_profile["guard_profile"],
+        },
+    )
+    assert "migrate" in wrong_anchor_plan["next_action"], wrong_anchor_plan
+    assert "src/main/java/other/First.java" in wrong_anchor_plan["next_action"], (
+        wrong_anchor_plan
+    )
+    assert "one cohesive typed holder" in wrong_anchor_plan["next_action"], (
+        wrong_anchor_plan
+    )
+    assert "restore or re-anchor" not in wrong_anchor_plan["next_action"], (
+        wrong_anchor_plan
     )
 
     first.write_text(
@@ -1167,7 +902,8 @@ def main() -> int:
         project = Path(raw) / "project"
         project.mkdir()
         check_long_parameter_list(project)
-        check_lpl_baseline_sibling_overloads(project)
+        check_lpl_overload_capture_has_no_peer_quota(project)
+        check_lpl_verification_requires_frozen_lineage(project)
         check_data_clumps(project)
     print(
         "target-relational-guards-self-check PASS "

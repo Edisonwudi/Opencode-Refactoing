@@ -57,19 +57,17 @@ Workflow:
    are planning input, not a caller or dependency closure.
 4. Execute the smallest set of coherent production slices projected to cross a
    source-derived passing route. In a controller-managed, checkpoint-required
-   `project_full` Python/C/C++ command, use read/grep/glob/list for inspection and
-   edit/write/patch for source changes; do not use bash. Avoid unrelated cleanup
-   and keep the production refactoring primary. Test-source changes are not a
-   separate Guard decision; the configured tests remain behavioral feedback.
+   `project_full` Python/C/C++ command, read-only bash investigation is allowed;
+   do not run builds/tests or rewrite source through bash. Use edit/write/patch
+   for source changes. Avoid unrelated cleanup and keep the production
+   refactoring primary. Test-source changes are not a separate Guard decision;
+   the configured tests remain behavioral feedback.
 5. In a controller-managed, checkpoint-required `project_full` Python/C/C++
-   command, call `smell_verify` after each coherent slice. It owns the isolated
-   focused compile/test while the source Guard is outside a passing route, and
-   advances to final verification only after the Guard passes. Do not invoke
-   compilers, build systems, or test runners manually in that protected
-   session. If the source projection is still outside the numeric budget, the
-   call at that stage is only its isolated focused preflight. Once the source
-   projection reaches a passing route, the next call may advance to final
-   verification under the frozen controller policy. Outside a
+   command, call `smell_verify` after each coherent slice. While the source Guard
+   remains, that call returns source-only feedback and does not run builds or
+   tests. Once the source Guard passes, the same call advances to final
+   verification under the frozen controller policy. Do not invoke compilers,
+   build systems, or test runners manually in that protected session. Outside a
    controller-managed `project_full` Python/C/C++ command, follow the selected
    language route's focused-check policy and the frozen verification mode.
 6. If `smell_verify` returns `success: false`, read `failure_pack` before

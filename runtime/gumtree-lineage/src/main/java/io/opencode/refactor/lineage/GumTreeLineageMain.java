@@ -104,7 +104,16 @@ public final class GumTreeLineageMain {
 
             List<Tree> currentDeclarations = declarations(destination.context.getRoot(), language);
             Set<String> descendants = new LinkedHashSet<>();
-            for (Tree sourceNode : sourceTarget.preOrder()) {
+            // Split/extract evidence is about implementation lineage. Signature
+            // nodes commonly move into a newly introduced parameter-object
+            // constructor; treating that as a second method successor rejects
+            // an ordinary signature migration even when the original body has
+            // one clear mapped declaration.
+            Tree sourceBody = directChild(sourceTarget, Set.of("block", "compound_statement"));
+            Iterable<Tree> implementationNodes = sourceBody == null
+                    ? sourceTarget.preOrder()
+                    : sourceBody.preOrder();
+            for (Tree sourceNode : implementationNodes) {
                 Tree destinationNode = store.getDstForSrc(sourceNode);
                 Tree declaration = declarationAncestor(destinationNode, language);
                 if (declaration != null) {

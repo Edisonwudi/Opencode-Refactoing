@@ -120,6 +120,35 @@ def _canonical_hash(payload: Any) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+def _checkpoint_profile_mismatch(
+    finding_contract: Mapping[str, Any],
+    current: Mapping[str, Any],
+) -> bool:
+    """Compare profiles only after the current Guard produced a valid snapshot."""
+    if not finding_contract:
+        return True
+    if current.get("ok") is not True:
+        return False
+    expected_detector = str(
+        finding_contract.get("guard_rule_id")
+        or finding_contract.get("detector_id")
+        or ""
+    )
+    current_detector = str(current.get("guard_rule_id") or current.get("detector") or "")
+    expected_profile_hash = str(
+        finding_contract.get("guard_profile_hash")
+        or finding_contract.get("detector_profile_hash")
+        or ""
+    )
+    current_profile_hash = _canonical_hash(
+        current.get("guard_profile") or current.get("detector_profile") or {}
+    )
+    return (
+        current_detector != expected_detector
+        or current_profile_hash != expected_profile_hash
+    )
+
+
 def _resolved_path(value: Any) -> str:
     """Canonicalize one resolved execution path without consulting live config files."""
     if value is None or str(value).strip() == "":
@@ -918,25 +947,7 @@ def prepare_checkpoint(
             production_patch="",
             changed_production_source_files=production_sources,
         )
-    expected_detector = str(
-        finding_contract.get("guard_rule_id")
-        or finding_contract.get("detector_id")
-        or ""
-    )
-    current_detector = str(current.get("guard_rule_id") or current.get("detector") or "")
-    expected_profile_hash = str(
-        finding_contract.get("guard_profile_hash")
-        or finding_contract.get("detector_profile_hash")
-        or ""
-    )
-    current_profile_hash = _canonical_hash(
-        current.get("guard_profile") or current.get("detector_profile") or {}
-    )
-    if (
-        not finding_contract
-        or current_detector != expected_detector
-        or current_profile_hash != expected_profile_hash
-    ):
+    if _checkpoint_profile_mismatch(finding_contract, current):
         return {
             "required": False,
             "reason": "guard_profile_mismatch" if is_java else "detector_profile_mismatch",

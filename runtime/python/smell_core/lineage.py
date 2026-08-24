@@ -96,11 +96,10 @@ def resolve_declaration_lineage(
             reason="exact_frozen_declaration",
             declaration=exact[0],
         )
-    if len(exact) > 1:
-        return DeclarationLineage(
-            status="unresolved",
-            reason="duplicate_frozen_declaration",
-        )
+    # A shared owner can legally contain multiple declarations with the same
+    # stable signature (notably enum-constant overrides). In that case the
+    # frozen source span must be disambiguated by GumTree instead of rejecting
+    # before the mapper runs.
     if not report.valid:
         return DeclarationLineage(
             status="unresolved",
@@ -118,6 +117,11 @@ def resolve_declaration_lineage(
             reason="multiple_gumtree_mappings",
         )
     if not report.mappings:
+        if len(exact) > 1:
+            return DeclarationLineage(
+                status="unresolved",
+                reason="duplicate_frozen_declaration",
+            )
         return DeclarationLineage(
             status="deleted",
             reason="gumtree_unmapped",
@@ -163,12 +167,6 @@ def resolve_declaration_lineage_from_sources(
             reason="exact_frozen_declaration",
             declaration=exact[0],
         )
-    if len(exact) > 1:
-        return DeclarationLineage(
-            status="unresolved",
-            reason="duplicate_frozen_declaration",
-        )
-
     report = _invoke_gumtree(
         frozen,
         baseline_source=baseline_source,

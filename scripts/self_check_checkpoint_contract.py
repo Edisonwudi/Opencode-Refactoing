@@ -22,7 +22,11 @@ from smell_core.checkpoint_contract import (  # noqa: E402
     checkpoint_gate_result,
     evaluate_checkpoint_contract,
 )
-from smell_core.checkpoints import checkpoint_task_root, finalize_checkpoint  # noqa: E402
+from smell_core.checkpoints import (  # noqa: E402
+    _checkpoint_profile_mismatch,
+    checkpoint_task_root,
+    finalize_checkpoint,
+)
 from smell_core.resolution_plan import build_resolution_plan  # noqa: E402
 from smell_bridge import (  # noqa: E402
     VERIFY_DECISION_SCHEMA,
@@ -52,6 +56,21 @@ _LARGE_PAYLOAD_SENTINEL = "HEAVY_CLONE_EVIDENCE_MUST_STAY_IN_FULL_ARTIFACT"
 _MAX_DECISION_BYTES = 64 * 1024
 _MAX_FAILURE_HIGHLIGHTS = 3
 _MAX_FAILURE_HIGHLIGHT_CHARS = 512
+
+
+def _check_unavailable_current_guard_precedes_profile_comparison() -> None:
+    frozen = {
+        "guard_rule_id": "java-target/long-method/ast-ncss-v1",
+        "guard_profile_hash": "frozen-profile",
+    }
+    unavailable = {
+        "ok": False,
+        "guard_rule_id": "java-target-guard/long_method/v5",
+        "guard_profile": {"rule_id": "java-target-guard/long_method/v5"},
+        "error": "TARGET_LINEAGE_UNRESOLVED",
+    }
+    assert _checkpoint_profile_mismatch(frozen, unavailable) is False
+    assert _checkpoint_profile_mismatch({}, unavailable) is True
 
 
 def _large_clone_failure_payload() -> dict[str, object]:
@@ -283,6 +302,7 @@ def _check_large_clone_failure_pack_is_bounded() -> None:
 
 
 def main() -> int:
+    _check_unavailable_current_guard_precedes_profile_comparison()
     assert CHECKPOINT_SMELLS == EXPECTED, CHECKPOINT_SMELLS
     clone_implementation = {
         item["path"]

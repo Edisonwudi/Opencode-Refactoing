@@ -98,6 +98,9 @@ def main() -> int:
         bridge = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(bridge)
         original_impl = bridge._run_project_full_in_fresh_worktree_impl
+        original_candidate_impl = (
+            bridge._run_build_test_in_candidate_with_cleanup
+        )
         original_failure = bridge._final_verify_infra_failure_result
         saved_env = {
             name: os.environ.get(name)
@@ -117,6 +120,14 @@ def main() -> int:
             assert admitted["verification_admission"]["success"] is True
             assert admitted["verification_admission"]["slot_index"] == 0
 
+            bridge._run_build_test_in_candidate_with_cleanup = (
+                lambda *_args, **_kwargs: {"success": True}
+            )
+            direct = bridge._run_project_full_in_candidate_with_cleanup(object())
+            assert direct["success"] is True
+            assert direct["verification_admission"]["success"] is True
+            assert direct["verification_admission"]["slot_index"] == 0
+
             os.environ[SLOT_DIRECTORY_ENV] = str(directory / "missing")
             bridge._final_verify_infra_failure_result = (
                 lambda _resolved, *, stage, message, **_kwargs: {
@@ -129,14 +140,38 @@ def main() -> int:
             rejected = bridge._run_project_full_in_fresh_worktree(object(), None)
             assert rejected["success"] is False
             assert rejected["stage"] == "acquire_project_full_slot"
+            rejected_direct = bridge._run_project_full_in_candidate_with_cleanup(
+                object()
+            )
+            assert rejected_direct["success"] is False
+            assert rejected_direct["stage"] == "acquire_project_full_slot"
         finally:
             bridge._run_project_full_in_fresh_worktree_impl = original_impl
+            bridge._run_build_test_in_candidate_with_cleanup = (
+                original_candidate_impl
+            )
             bridge._final_verify_infra_failure_result = original_failure
             for name, value in saved_env.items():
                 if value is None:
                     os.environ.pop(name, None)
                 else:
                     os.environ[name] = value
+
+        matrix_path = ROOT / "scripts" / "run_java_sample_matrix.py"
+        matrix_spec = importlib.util.spec_from_file_location(
+            "slot_matrix_selfcheck",
+            matrix_path,
+        )
+        assert matrix_spec is not None and matrix_spec.loader is not None
+        matrix = importlib.util.module_from_spec(matrix_spec)
+        matrix_spec.loader.exec_module(matrix)
+        matrix_root = directory / "matrix-run"
+        slot_directory = matrix.prepare_verification_slots(matrix_root, 2)
+        assert slot_directory == matrix_root / ".project-full-slots"
+        assert sorted(path.name for path in slot_directory.iterdir()) == [
+            "slot-0.lock",
+            "slot-1.lock",
+        ]
 
     print("verification slot self-check passed")
     return 0

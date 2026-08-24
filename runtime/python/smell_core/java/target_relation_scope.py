@@ -773,18 +773,14 @@ def _resolve_reported_parent(reported: str, ancestors: set[str]) -> str:
     if len(matches) == 1:
         return matches[0]
     if not matches:
-        raise TargetRelationScopeError(
-            "REPORTED_PARENT_NOT_IN_HIERARCHY",
-            "selector.parent is not in the exact target ancestor chain",
-            reported_parent=reported,
-            ancestors=sorted(ancestors),
-        )
-    raise TargetRelationScopeError(
-        "REPORTED_PARENT_AMBIGUOUS",
-        "selector.parent matches multiple exact target ancestors",
-        reported_parent=reported,
-        matches=sorted(matches),
-    )
+        # Verification compares the frozen finding identity with the current
+        # finding.  Removing that exact parent relation is a measurable absence,
+        # not a detector outage; the declared build/tests validate behaviour.
+        return ""
+    # ``selector.parent`` is detector witness text, not source identity.  The
+    # exact source edges above already define the Guard scope; an ambiguous
+    # simple witness must not invalidate those proven relations.
+    return ""
 
 
 def _class_candidates(

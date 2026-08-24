@@ -138,8 +138,8 @@ require(
     "generic agent does not treat the baseline metric budget as bounded scalar planning input",
 )
 require(
-    "If the source projection is still outside the numeric budget, the call at that stage is only its isolated focused preflight" in generic_agent_flat
-    and "Once the source projection reaches a passing route" in generic_agent_flat,
+    "While the source Guard remains, that call returns source-only feedback and does not run builds or tests" in generic_agent_flat
+    and "Once the source Guard passes, the same call advances to final verification" in generic_agent_flat,
     "generic agent does not defer project_full verification until the projected edit reaches a passing route",
 )
 require(

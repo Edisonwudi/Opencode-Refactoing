@@ -134,7 +134,7 @@ def _run_case(
     expected_passed = True if outcome == "passed" else False if outcome == "remains" else None
     assert payload["source_guard_passed"] is expected_passed, payload
     assert payload["source_guard_outcome"] == outcome, payload
-    assert payload["ready_for_project_full"] is (outcome != "remains"), payload
+    assert payload["ready_for_project_full"] is (outcome == "passed"), payload
     assert payload["status"] == (
         "GUARD_PROGRESS_PASSED"
         if outcome == "passed"
@@ -171,6 +171,37 @@ def _run_case(
 
 
 def main() -> None:
+    data_clumps_plan_action = (
+        "migrate the remaining old parameter-group occurrences to one typed "
+        "holder; start with src/q/Second.java:3 | receive(String,int,boolean); "
+        "do not restore the deleted anchor signature"
+    )
+    data_clumps_payload = _run_case(
+        language="java",
+        smell="data_clumps",
+        budget={
+            "metric": "occurrence_count",
+            "current": 5,
+            "passing_max": 2,
+            "required_reduction": 3,
+            "unit": "occurrence_count",
+        },
+        source_guard_passed=False,
+        plan_next_action=data_clumps_plan_action,
+        plan_overrides={
+            "smell": "data_clumps",
+            "finding_present": True,
+            "target_unlocated": False,
+            "detector_blocker": "",
+        },
+    )
+    assert data_clumps_payload["next_action"] == data_clumps_plan_action, (
+        data_clumps_payload
+    )
+    assert "restore or re-anchor" not in data_clumps_payload["next_action"], (
+        data_clumps_payload
+    )
+
     sample_mode = _run_case(
         language="c",
         smell="long_method",
@@ -197,7 +228,7 @@ def main() -> None:
         guard_reason="CURRENT_DETECTOR_UNAVAILABLE",
         guard_message="current detector unavailable",
     )
-    assert unresolved["ready_for_project_full"] is True, unresolved
+    assert unresolved["ready_for_project_full"] is False, unresolved
     assert unresolved["guard_failure_count"] == 0, unresolved
     assert unresolved["guard_unresolved_count"] == 1, unresolved
 

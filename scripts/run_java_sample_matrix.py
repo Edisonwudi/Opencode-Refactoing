@@ -19,6 +19,15 @@ from pathlib import Path
 from typing import Any
 
 
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "runtime" / "python"))
+
+from smell_core.verification_slots import (  # noqa: E402
+    SLOT_DIRECTORY_ENV,
+    SLOT_LIMIT_ENV,
+)
+
+
 DEFAULT_SMELLS = (
     "code_clone_type1",
     "data_clumps",
@@ -41,6 +50,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--image", required=True)
     parser.add_argument("--projects-manifest", type=Path, required=True)
     parser.add_argument("--jobs", type=int, default=10)
+    parser.add_argument("--project-full-jobs", type=int, default=2)
     parser.add_argument("--samples-per-smell", type=int, default=10)
     parser.add_argument("--seed", default="20260822")
     parser.add_argument("--model", default="minimax/MiniMax-M2.7")
@@ -66,6 +76,8 @@ def parse_args() -> argparse.Namespace:
     args = parser.parse_args()
     if not 1 <= args.jobs <= 10:
         parser.error("--jobs must be between 1 and 10")
+    if not 1 <= args.project_full_jobs <= args.jobs:
+        parser.error("--project-full-jobs must be between 1 and --jobs")
     if args.samples_per_smell < 1:
         parser.error("--samples-per-smell must be positive")
     if args.sample_deadline < 1:
@@ -102,6 +114,17 @@ def write_json(path: Path, value: Any) -> None:
         encoding="utf-8",
     )
     temporary.replace(path)
+
+
+def prepare_verification_slots(run_root: Path, limit: int) -> Path:
+    """Create the shared lock files mounted into every sample container."""
+    directory = run_root / ".project-full-slots"
+    directory.mkdir(parents=True, exist_ok=True)
+    for index in range(limit):
+        slot = directory / f"slot-{index}.lock"
+        slot.touch(exist_ok=True)
+        slot.chmod(0o666)
+    return directory
 
 
 def numeric_sample_id(value: str) -> tuple[int, str]:
@@ -202,6 +225,19 @@ def read_single_result(result_path: Path) -> dict[str, str] | None:
     return rows[0] if len(rows) == 1 else None
 
 
+def _result_is_complete(result: dict[str, Any]) -> bool:
+    """A missing result is an interrupted attempt, not a completed sample."""
+    return bool(str(result.get("status") or "").strip() not in {"", "RESULT_MISSING"})
+
+
+def _completed_result_indices(results: list[dict[str, Any]]) -> set[str]:
+    return {
+        str(result.get("index"))
+        for result in results
+        if _result_is_complete(result)
+    }
+
+
 def run_one(
     args: argparse.Namespace, selected: dict[str, str], experiment_name: str
 ) -> dict[str, Any]:
@@ -251,6 +287,10 @@ def run_one(
         args.api_key_env,
         "-e",
         "RUN_AS_USER=smell",
+        "-e",
+        f"{SLOT_DIRECTORY_ENV}=/runs/.project-full-slots",
+        "-e",
+        f"{SLOT_LIMIT_ENV}={args.project_full_jobs}",
         args.image,
         "--dataset",
         f"/agent-src/dataset/java/delivery_schema/{smell}.csv",
@@ -321,20 +361,24 @@ def summarize(
     image_id: str,
 ) -> dict[str, Any]:
     status_counts = collections.Counter(result["status"] for result in results)
+    completed_indices = _completed_result_indices(results)
     per_smell: dict[str, Any] = {}
     for smell in args.smell or DEFAULT_SMELLS:
         rows = [result for result in results if result["smell"] == smell]
         per_smell[smell] = {
-            "completed": len(rows),
+            "completed": sum(_result_is_complete(row) for row in rows),
             "accepted": sum(str(row["accepted"]).lower() == "true" for row in rows),
             "status_counts": dict(
                 sorted(collections.Counter(row["status"] for row in rows).items())
             ),
         }
     return {
-        "complete": len(results) == len(selected),
+        "complete": all(
+            str(sample.get("index")) in completed_indices for sample in selected
+        ),
         "selected_count": len(selected),
         "result_count": len(results),
+        "completed_count": len(completed_indices),
         "accepted_count": sum(
             str(result["accepted"]).lower() == "true" for result in results
         ),
@@ -351,6 +395,7 @@ def summarize(
             )
         ),
         "jobs": args.jobs,
+        "project_full_jobs": args.project_full_jobs,
         "effective_concurrency": args.resume_concurrency or args.jobs,
         "sample_deadline": args.sample_deadline,
         "final_verify_reserve": args.final_verify_reserve,
@@ -383,6 +428,7 @@ def main() -> int:
             "image_id": image_id,
             "model": args.model,
             "jobs": args.jobs,
+            "project_full_jobs": args.project_full_jobs,
             "seed": args.seed,
             "sample_deadline": args.sample_deadline,
             "final_verify_reserve": args.final_verify_reserve,
@@ -397,8 +443,12 @@ def main() -> int:
         progress_path = args.run_root / "progress.json"
         if progress_path.is_file():
             progress = json.loads(progress_path.read_text(encoding="utf-8"))
-            prior_results = list(progress.get("results") or [])
-        completed = {str(item.get("index")) for item in prior_results}
+            prior_results = [
+                item
+                for item in list(progress.get("results") or [])
+                if isinstance(item, dict) and _result_is_complete(item)
+            ]
+        completed = _completed_result_indices(prior_results)
         pending = [item for item in selected if str(item.get("index")) not in completed]
         if args.resume_verification_mode:
             pending = [
@@ -443,6 +493,7 @@ def main() -> int:
             )
         ),
         "jobs": args.jobs,
+        "project_full_jobs": args.project_full_jobs,
         "samples_per_smell": args.samples_per_smell,
         "seed": args.seed,
         "selected_count": len(selected),
@@ -462,6 +513,8 @@ def main() -> int:
             return 0
     if not os.environ.get(args.api_key_env):
         raise SystemExit(f"required environment variable is unset: {args.api_key_env}")
+
+    prepare_verification_slots(args.run_root, args.project_full_jobs)
 
     experiment_name = safe_name(args.run_root.name)
     results: list[dict[str, Any]] = list(prior_results)
@@ -499,7 +552,7 @@ def main() -> int:
         ),
         flush=True,
     )
-    completed_indexes = {str(item.get("index")) for item in results}
+    completed_indexes = _completed_result_indices(results)
     phase_complete = all(
         str(item.get("index")) in completed_indexes for item in pending
     )

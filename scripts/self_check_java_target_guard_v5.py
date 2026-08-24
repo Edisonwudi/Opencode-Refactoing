@@ -507,6 +507,24 @@ class Subject extends AbstractCapability {
         assert evaluated["target_smell_present"] is False, evaluated
         assert not evaluated["guard_violations"], evaluated
 
+        (project / "ReplacementCapability.java").write_text(
+            "abstract class ReplacementCapability { abstract Object target(); }\n",
+            encoding="utf-8",
+        )
+        subject.write_text(
+            "class Subject extends ReplacementCapability {\n"
+            "  public Object target() { throw new UnsupportedOperationException(); }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        parent_replaced = checkpoint_adapters.capture_metric_snapshot(config, "")
+        assert parent_replaced["ok"] is True, parent_replaced
+        assert parent_replaced["target_smell_present"] is False, parent_replaced
+        assert not parent_replaced["guard_violations"], parent_replaced
+        relation_scope = parent_replaced["witness"][0]["relation_scope"]
+        assert relation_scope["reported_parent"] == "Capability", relation_scope
+        assert relation_scope["resolved_reported_parent"] == "", relation_scope
+
         subject.write_text(
             "class Subject { public Object target() { return new Object(); } }\n",
             encoding="utf-8",

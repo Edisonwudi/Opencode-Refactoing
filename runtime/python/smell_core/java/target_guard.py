@@ -49,7 +49,12 @@ def _run_java_target_guard(config: Any, *, capture: bool) -> dict[str, Any]:
     if not capture and isinstance(frozen_identity, Mapping):
         # Frozen identity is authoritative; live target_context remains only a
         # selector and cannot replace it.
-        selector = {**selector, **dict(frozen_identity)}
+        frozen_selector = dict(frozen_identity)
+        selector = {
+            **selector,
+            **frozen_selector,
+            "entity_identity": frozen_selector,
+        }
 
     if smell in _LOCAL_PREDICATE_SMELLS:
         from .target_guard_predicates import (

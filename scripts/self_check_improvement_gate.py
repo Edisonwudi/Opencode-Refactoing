@@ -210,7 +210,8 @@ def main() -> int:
         assert first.get("resolution") == "unresolved", first.get("resolution")
 
         # 2) Metrics improve, but the frozen finding remains. Record progress
-        # without accepting the candidate; build/test must still validate it.
+        # without accepting the candidate or spending a project-wide build/test
+        # on a candidate that cannot yet pass the source Guard.
         (root / "Smelly.java").write_text(_class_source(10, 3, 50), encoding="utf-8")
         second = _bridge(root, "verify")
         guard = second.get("smell_guard") or {}
@@ -222,7 +223,8 @@ def main() -> int:
         assert second.get("resolution") == "improved", second.get("resolution")
         checkpoint = second.get("checkpoint") or {}
         assert checkpoint.get("accepted") is False, checkpoint
-        assert checkpoint.get("build_test_success") is True, checkpoint
+        assert checkpoint.get("build_test_success") is None, checkpoint
+        assert second.get("build_test_guard") is None, second
 
         # 3) Cosmetic-only edit on the ORIGINAL baseline class (comment change
         # only): production diff exists but every metric is back at baseline,

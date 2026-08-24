@@ -146,6 +146,16 @@ class AmbiguousChild implements Capability {
             "src/main/java/rightcap/Capability.java",
             "package rightcap; public interface Capability { void execute(); }\n",
         )
+        witness_child = _write(
+            project,
+            "src/main/java/witness/WitnessChild.java",
+            """\
+package witness;
+class WitnessChild implements left.Capability, rightcap.Capability {
+  @Override public void execute() { throw new UnsupportedOperationException(); }
+}
+""",
+        )
         external_child = _write(
             project,
             "src/main/java/external/ExternalChild.java",
@@ -256,6 +266,27 @@ class ExternalChild extends ExternalBase {
             ), external.witness()
             assert external.ancestors == (), external.witness()
             assert external.edges == (), external.witness()
+
+            # The detector's simple parent label is witness text, not relation
+            # identity.  Exact source edges remain usable even when that label
+            # matches more than one proven ancestor.
+            ambiguous_witness = (
+                relation_scope.resolve_refused_bequest_relation_scope(
+                    project,
+                    [witness_child],
+                    "src/main/java/witness/WitnessChild.java:method=execute()|line=3",
+                    {
+                        "target_class": "witness.WitnessChild",
+                        "parent": "Capability",
+                    },
+                )
+            )
+            assert ambiguous_witness.ancestors == (
+                "left.Capability",
+                "rightcap.Capability",
+            ), ambiguous_witness.witness()
+            assert ambiguous_witness.reported_parent == "Capability"
+            assert ambiguous_witness.resolved_reported_parent == ""
 
             _expect_error(
                 "ANCESTOR_TYPE_AMBIGUOUS",

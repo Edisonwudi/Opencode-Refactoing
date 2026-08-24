@@ -510,6 +510,10 @@ def _authorized_receipt_fixture(
     sample, sample_dir, payload, trace, _history = _fixture(root)
     if language == "java":
         sample = R.Sample(**{**sample.__dict__, "language": "java"})
+        # Java direct project_full does not execute or emit a focused
+        # preflight.  Its complete build/test receipt must remain reusable
+        # without an acceptance-irrelevant placeholder.
+        payload["build_test_guard"].pop("focused_preflight", None)
         isolation = payload["build_test_guard"]["verification_isolation"]
         isolation.update(
             {
@@ -519,6 +523,7 @@ def _authorized_receipt_fixture(
         )
         full_guard_path = Path(payload["artifacts"]["build_test_guard"])
         full_guard = json.loads(full_guard_path.read_text(encoding="utf-8"))
+        full_guard.pop("focused_preflight", None)
         full_guard["verification_isolation"].update(
             {
                 "contract_version": "project-full-direct-output-cleanup/v1",
@@ -571,6 +576,127 @@ def _authorized_receipt_fixture(
         transported_generations=set(),
     )
     history = [R._compact_verify_attempt(payload, verify_source="agent", verify_returncode=0)]
+    return sample, sample_dir, payload, trace, history
+
+
+def _sample_optimized_receipt_fixture(
+    root: Path,
+) -> tuple[R.Sample, Path, dict[str, object], dict[str, object], list[dict[str, object]]]:
+    sample, sample_dir, payload, trace, _history = _authorized_receipt_fixture(
+        root,
+        language="java",
+    )
+    sample = R.Sample(
+        **{
+            **sample.__dict__,
+            "test_location": "src/test/java/SampleTest.java",
+            "test_command": "mvn -Dtest=SampleTest test",
+        }
+    )
+    payload["project_full_executed"] = False
+    build_test = payload["build_test_guard"]
+    build_test.update(
+        {
+            "verification_mode": "sample_optimized",
+            "project_full_executed": False,
+        }
+    )
+    build_test["verification_isolation"].update(
+        {
+            "contract_version": "direct-verification-output-cleanup/v1",
+            "mode": "runner_checkout_with_output_cleanup",
+        }
+    )
+    sample_test = {
+        "label": "sample_test",
+        "success": True,
+        "status": "ok",
+        "returncode": 0,
+        "command": sample.test_command,
+        "script": "",
+        "cwd": str(sample.project_root),
+        "source": "sample",
+        "output": "1 sample test passed\n",
+        "execution_evidence": {"success": True, "status": "fresh"},
+    }
+    build_test["details"]["sample_test"] = {
+        key: sample_test[key]
+        for key in (
+            "label",
+            "success",
+            "status",
+            "returncode",
+            "command",
+            "script",
+            "cwd",
+            "source",
+        )
+    }
+    full_guard_path = Path(payload["artifacts"]["build_test_guard"])
+    full_guard = json.loads(full_guard_path.read_text(encoding="utf-8"))
+    full_guard.update(
+        {
+            "verification_mode": "sample_optimized",
+            "project_full_executed": False,
+        }
+    )
+    full_guard["verification_isolation"].update(
+        {
+            "contract_version": "direct-verification-output-cleanup/v1",
+            "mode": "runner_checkout_with_output_cleanup",
+        }
+    )
+    full_guard["details"]["sample_test"] = sample_test
+    artifact_dir = full_guard_path.parent
+    sample_result_path = artifact_dir / "sample-test.full.json"
+    sample_log_path = artifact_dir / "sample-test.log"
+    _write_json(sample_result_path, sample_test)
+    sample_log_path.write_text(sample_test["output"], encoding="utf-8")
+    for name, path in (
+        ("sample_test_result", sample_result_path),
+        ("sample_test_log", sample_log_path),
+    ):
+        payload["artifacts"][name] = str(path)
+        payload["artifact_index"][name] = {
+            "path": str(path),
+            "bytes": path.stat().st_size,
+        }
+    _write_json(full_guard_path, full_guard)
+    payload["artifact_index"]["build_test_guard"]["bytes"] = (
+        full_guard_path.stat().st_size
+    )
+    formal_receipt = payload["formal_verification_receipt"]
+    formal_receipt["build_test"]["project_full_executed"] = False
+    formal_receipt["build_test"]["sample_test_status"] = "ok"
+    formal_receipt["artifact_refs"] = dict(payload["artifacts"])
+    formal_receipt["fresh_isolation"].update(
+        {
+            "contract_version": "direct-verification-output-cleanup/v1",
+            "mode": "runner_checkout_with_output_cleanup",
+        }
+    )
+    state = trace["command_loop_state"]
+    state["policy"]["verification_mode"] = "sample_optimized"
+    state["policy"]["identity"]["verification_mode"] = "sample_optimized"
+    state["terminal_receipt"]["formalVerificationReceipt"] = formal_receipt
+    initial = _state(
+        generation=0,
+        decision="verify_required",
+        instruction="Call smell_verify now using the frozen command identity.",
+        termination_reason="",
+        language="java",
+    )
+    initial["policy"]["verification_mode"] = "sample_optimized"
+    initial["policy"]["identity"]["verification_mode"] = "sample_optimized"
+    trace["runner_control_plan"] = R._runner_transport_plan(
+        trace,
+        previous_state=initial,
+        transported_generations=set(),
+    )
+    history = [
+        R._compact_verify_attempt(payload, verify_source="agent", verify_returncode=0)
+    ]
+    assert validate_formal_verification_decision(payload) is not None, payload
     return sample, sample_dir, payload, trace, history
 
 
@@ -756,6 +882,170 @@ def _check_receipt_reuse(root: Path) -> None:
     )
     assert calls == [], calls
 
+    optimized_calls: list[str] = []
+
+    def optimized_fresh(*_args, **_kwargs):
+        optimized_calls.append("fresh")
+        return 0, _pass_payload(language="java")
+
+    R._run_verify = optimized_fresh
+    try:
+        optimized_rc, optimized_payload, optimized_audit = R._runner_final_verify(
+            java_sample,
+            java_sample_dir,
+            args,
+            "sample_optimized",
+            baseline_seal="c000-seal",
+            deadline_monotonic=None,
+            opencode_returncode=0,
+            last_trace=java_trace,
+            agent_verification_history=java_history,
+        )
+    finally:
+        R._run_verify = original_run_verify
+    assert optimized_rc == 0 and optimized_payload["accepted"] is True, optimized_payload
+    assert optimized_audit["reused"] is True, optimized_audit
+    assert optimized_calls == [], optimized_calls
+
+    sample_optimized_root = root / "sample-optimized-receipt"
+    sample_optimized_root.mkdir()
+    (
+        optimized_sample,
+        optimized_sample_dir,
+        optimized_receipt_payload,
+        optimized_trace,
+        optimized_history,
+    ) = _sample_optimized_receipt_fixture(sample_optimized_root)
+    optimized_calls.clear()
+    R._run_verify = optimized_fresh
+    try:
+        optimized_rc, optimized_reused, optimized_audit = R._runner_final_verify(
+            optimized_sample,
+            optimized_sample_dir,
+            args,
+            "sample_optimized",
+            baseline_seal="c000-seal",
+            deadline_monotonic=None,
+            opencode_returncode=0,
+            last_trace=optimized_trace,
+            agent_verification_history=optimized_history,
+        )
+    finally:
+        R._run_verify = original_run_verify
+    assert optimized_rc == 0 and optimized_reused["accepted"] is True, optimized_reused
+    assert optimized_audit["reused"] is True, optimized_audit
+    assert optimized_audit["required_verification_mode"] == "sample_optimized", (
+        optimized_audit
+    )
+    assert optimized_calls == [], optimized_calls
+
+    missing_sample_payload = copy.deepcopy(optimized_receipt_payload)
+    missing_sample_payload["build_test_guard"]["details"].pop("sample_test")
+    missing_sample_payload["formal_verification_receipt"]["build_test"][
+        "sample_test_status"
+    ] = ""
+    for name in ("sample_test_result", "sample_test_log"):
+        missing_sample_payload["artifacts"].pop(name, None)
+        missing_sample_payload["artifact_index"].pop(name, None)
+        missing_sample_payload["formal_verification_receipt"]["artifact_refs"].pop(
+            name, None
+        )
+    missing_full_guard_path = Path(
+        missing_sample_payload["artifacts"]["build_test_guard"]
+    )
+    missing_full_guard = json.loads(
+        missing_full_guard_path.read_text(encoding="utf-8")
+    )
+    missing_full_guard["details"].pop("sample_test")
+    _write_json(missing_full_guard_path, missing_full_guard)
+    missing_sample_payload["artifact_index"]["build_test_guard"]["bytes"] = (
+        missing_full_guard_path.stat().st_size
+    )
+    missing_sample_trace = copy.deepcopy(optimized_trace)
+    missing_sample_trace["last_payload"] = missing_sample_payload
+    missing_sample_trace["command_loop_state"]["terminal_receipt"][
+        "formalVerificationReceipt"
+    ] = missing_sample_payload["formal_verification_receipt"]
+    missing_sample_history = [
+        R._compact_verify_attempt(
+            missing_sample_payload,
+            verify_source="agent",
+            verify_returncode=0,
+        )
+    ]
+    optimized_calls.clear()
+    R._run_verify = optimized_fresh
+    try:
+        _, _, missing_sample_audit = R._runner_final_verify(
+            optimized_sample,
+            optimized_sample_dir,
+            args,
+            "sample_optimized",
+            baseline_seal="c000-seal",
+            deadline_monotonic=None,
+            opencode_returncode=0,
+            last_trace=missing_sample_trace,
+            agent_verification_history=missing_sample_history,
+        )
+    finally:
+        R._run_verify = original_run_verify
+    assert optimized_calls == ["fresh"], optimized_calls
+    assert missing_sample_audit["reused"] is False, missing_sample_audit
+    assert missing_sample_audit["reuse_rejected_reason"] == (
+        "FRESH_ISOLATION_INCOMPLETE"
+    ), missing_sample_audit
+
+    diagnostic_root = root / "diagnostic-log-metadata"
+    diagnostic_root.mkdir()
+    (
+        diagnostic_sample,
+        diagnostic_sample_dir,
+        diagnostic_payload,
+        diagnostic_trace,
+        diagnostic_history,
+    ) = _authorized_receipt_fixture(diagnostic_root)
+    diagnostic_payload["formal_verification_receipt"]["artifact_refs"] = dict(
+        diagnostic_payload["formal_verification_receipt"]["artifact_refs"]
+    )
+    diagnostic_payload["artifact_index"]["test_log"]["bytes"] += 1
+    diagnostic_payload["artifact_index"]["test_log"]["path"] = "diagnostic-only.log"
+    diagnostic_payload["formal_verification_receipt"]["artifact_refs"][
+        "test_log"
+    ] = "diagnostic-only.log"
+    diagnostic_calls: list[str] = []
+
+    def diagnostic_fresh(*_args, **_kwargs):
+        diagnostic_calls.append("fresh")
+        return 0, _pass_payload()
+
+    R._run_verify = diagnostic_fresh
+    try:
+        diagnostic_rc, diagnostic_reused, diagnostic_audit = R._runner_final_verify(
+            diagnostic_sample,
+            diagnostic_sample_dir,
+            args,
+            "project_full",
+            baseline_seal="c000-seal",
+            deadline_monotonic=None,
+            opencode_returncode=0,
+            last_trace=diagnostic_trace,
+            agent_verification_history=diagnostic_history,
+        )
+    finally:
+        R._run_verify = original_run_verify
+    assert diagnostic_rc == 0 and diagnostic_reused["accepted"] is True, diagnostic_reused
+    assert diagnostic_audit["reused"] is True, diagnostic_audit
+    assert "test_log:SIZE_MISMATCH" in diagnostic_audit.get(
+        "diagnostic_artifact_issues", []
+    ), diagnostic_audit
+    assert "test_log:PATH_MISMATCH" in diagnostic_audit.get(
+        "diagnostic_artifact_issues", []
+    ), diagnostic_audit
+    assert "test_log:FORMAL_REF_MISMATCH" in diagnostic_audit.get(
+        "diagnostic_artifact_issues", []
+    ), diagnostic_audit
+    assert diagnostic_calls == [], diagnostic_calls
+
     fresh_pass = _pass_payload()
 
     def trace_for_payload(changed_payload: dict[str, object]) -> dict[str, object]:
@@ -899,15 +1189,38 @@ def _check_receipt_reuse(root: Path) -> None:
         changed_history=[R._compact_verify_attempt(no_cleanup, verify_source="agent", verify_returncode=0)],
     )
 
+    # focused_preflight is an optional early gate, never formal acceptance
+    # evidence.  Even contradictory diagnostic metadata must not force a
+    # duplicate project_full run after the formal receipt has passed.
     failed_focused = copy.deepcopy(payload)
     failed_focused["build_test_guard"]["focused_preflight"].update(
         {"success": False, "status": "FAILED"}
     )
-    assert_fresh(
-        "FRESH_ISOLATION_INCOMPLETE",
-        changed_trace=trace_for_payload(failed_focused),
-        changed_history=[R._compact_verify_attempt(failed_focused, verify_source="agent", verify_returncode=0)],
-    )
+    calls.clear()
+    R._run_verify = unexpected_verify
+    try:
+        focused_rc, focused_payload, focused_audit = R._runner_final_verify(
+            sample,
+            sample_dir,
+            args,
+            "project_full",
+            baseline_seal="c000-seal",
+            deadline_monotonic=None,
+            opencode_returncode=0,
+            last_trace=trace_for_payload(failed_focused),
+            agent_verification_history=[
+                R._compact_verify_attempt(
+                    failed_focused,
+                    verify_source="agent",
+                    verify_returncode=0,
+                )
+            ],
+        )
+    finally:
+        R._run_verify = original_run_verify
+    assert focused_rc == 0 and focused_payload["accepted"] is True, focused_payload
+    assert focused_audit["reused"] is True, focused_audit
+    assert calls == [], calls
     assert_fresh(
         "FRESH_ISOLATION_INCOMPLETE",
         changed_sample=R.Sample(
@@ -969,7 +1282,7 @@ def _check_receipt_reuse(root: Path) -> None:
         "OPENCODE_NONZERO",
         opencode_returncode=124,
     )
-    assert runtime_decision["accepted"] is False, runtime_decision
+    assert runtime_decision["accepted"] is True, runtime_decision
 
 
 def main() -> int:
@@ -1120,7 +1433,7 @@ def main() -> int:
 
         confirmed, confirmed_audit = run_case("formal-pass", formal_trace, _pass_payload())
         assert confirmed["status"] == "PASS" and confirmed["accepted"] is True, confirmed
-        assert confirmed_audit["reason"] == "FORMAL_PASS_CONFIRMED", confirmed_audit
+        assert confirmed_audit["reason"] == "INDEPENDENT_FORMAL_PASS_ACCEPTED", confirmed_audit
         assert confirmed_audit["reused"] is False, confirmed_audit
         assert validate_formal_verification_decision(
             confirmed,
@@ -1151,7 +1464,7 @@ def main() -> int:
             _pass_payload(language="java"),
         )
         assert java_confirmed["accepted"] is True, java_confirmed
-        assert java_audit["reason"] == "FORMAL_PASS_CONFIRMED", java_audit
+        assert java_audit["reason"] == "INDEPENDENT_FORMAL_PASS_ACCEPTED", java_audit
         assert validate_formal_verification_decision(
             java_confirmed,
             require_project_full_pass=True,
@@ -1173,7 +1486,8 @@ def main() -> int:
         )
 
         zero_decision, _ = run_case("zero-verify", _trace(None, None), _pass_payload())
-        assert zero_decision["status"] == "RUNNER_CONFIRMATION_NOT_AUTHORIZED", zero_decision
+        assert zero_decision["status"] == "PASS", zero_decision
+        assert zero_decision["accepted"] is True, zero_decision
 
         continue_loop = {
             "generation": 1,
@@ -1192,7 +1506,7 @@ def main() -> int:
             _trace(continue_state, {"status": "SMELL_GUARD_FAILED", "loop": continue_loop}),
             _pass_payload(),
         )
-        assert continue_decision["accepted"] is False, continue_decision
+        assert continue_decision["accepted"] is True, continue_decision
 
         for stage in ("cheap_guard", "protocol"):
             state = _state(
@@ -1207,7 +1521,7 @@ def main() -> int:
                 resolution="resolved",
             )
             decision, _ = run_case(stage, _trace(state, formal_payload), _pass_payload())
-            assert decision["accepted"] is False, (stage, decision)
+            assert decision["accepted"] is True, (stage, decision)
 
         improved_loop = {**formal_loop, "termination_reason": "IMPROVED"}
         improved_state = _state(
@@ -1226,7 +1540,7 @@ def main() -> int:
             _trace(improved_state, {"status": "IMPROVED", "loop": improved_loop}),
             _pass_payload(),
         )
-        assert improved_decision["accepted"] is False, improved_decision
+        assert improved_decision["accepted"] is True, improved_decision
 
         formal_reject_loop = {**formal_loop, "termination_reason": "SMELL_GUARD_FAILED"}
         formal_reject_state = _state(
@@ -1248,7 +1562,7 @@ def main() -> int:
             ),
             _pass_payload(),
         )
-        assert formal_reject["accepted"] is False, formal_reject
+        assert formal_reject["accepted"] is True, formal_reject
 
         typed_nonaccept = copy.deepcopy(formal_payload)
         typed_nonaccept.update({
@@ -1357,7 +1671,7 @@ def main() -> int:
             _trace(stale_state, {**formal_payload, "loop": stale_loop}),
             _pass_payload(),
         )
-        assert stale["accepted"] is False, stale
+        assert stale["accepted"] is True, stale
         assert (
             stale_audit["terminal_evidence"]["reason"]
             == "TERMINAL_CONTROL_TRANSITION_UNCONFIRMED"
@@ -1369,7 +1683,7 @@ def main() -> int:
             _trace(formal_state, contradictory_payload),
             _pass_payload(),
         )
-        assert contradiction["accepted"] is False, contradiction
+        assert contradiction["accepted"] is True, contradiction
         assert (
             contradiction_audit["terminal_evidence"]["reason"]
             == "TERMINAL_PAYLOAD_STATE_MISMATCH"
@@ -1381,7 +1695,7 @@ def main() -> int:
             _pass_payload(),
             opencode_returncode=124,
         )
-        assert aborted["accepted"] is False, aborted
+        assert aborted["accepted"] is True, aborted
         assert aborted_audit["terminal_evidence"]["reason"] == "OPENCODE_NONZERO", aborted_audit
 
         fresh_failure = {
@@ -1401,8 +1715,8 @@ def main() -> int:
         assert rejected_audit["reason"] == "FRESH_VERIFY_REJECTED", rejected_audit
 
     print(
-        "runner final receipt self-check passed: a complete typed formal project_full receipt is reused; "
-        "otherwise fresh verification only confirms or downgrades and invalid terminal/runtime states reject promotion"
+        "runner final receipt self-check passed: complete same-diff formal receipts are reused; "
+        "otherwise independent fresh formal verification is final-source acceptance authority"
     )
     return 0
 

@@ -147,6 +147,7 @@ def build_resolution_plan(
     target_unlocated = (
         current.get("target_missing") is True
         and current.get("target_absence_allowed") is not True
+        and not (smell == "data_clumps" and finding_present)
     )
     return {
         "version": RESOLUTION_PLAN_VERSION,
@@ -278,6 +279,7 @@ def build_source_guard_feedback(
         )
     )
     if pending_budget and not typed_structural_blocker:
+        planned_action = _source_guard_text(plan.get("next_action"))
         return {
             "schema_version": SOURCE_GUARD_FEEDBACK_SCHEMA,
             "passed": False,
@@ -288,7 +290,12 @@ def build_source_guard_feedback(
                 "message": message,
             },
             "metric_budget": metric_budget,
-            "next_action": _source_guard_scalar_next_action(metric_budget),
+            "next_action": (
+                planned_action
+                if str(plan.get("smell") or "") == "data_clumps"
+                and planned_action
+                else _source_guard_scalar_next_action(metric_budget)
+            ),
             "progress_observation": _source_guard_progress_observation(
                 metric_budget,
                 blocker_codes=["SCALAR_GUARD_THRESHOLD_NOT_MET"],
@@ -780,6 +787,7 @@ def _next_action(
     if (
         current.get("target_missing") is True
         and current.get("target_absence_allowed") is not True
+        and smell != "data_clumps"
     ):
         return "restore or re-anchor the frozen source entity; target disappearance is not a resolved finding"
     if current.get("target_smell_present", current.get("finding_present")) is not True:

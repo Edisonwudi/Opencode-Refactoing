@@ -26,6 +26,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "runtime" / "python"))
 
 import run_smell_dataset as R  # noqa: E402
+import run_java_sample_matrix as M  # noqa: E402
 from smell_core.loop_policy import (  # noqa: E402
     parse_command_policy,
     parse_command_task_identity,
@@ -1423,16 +1424,89 @@ confirmed_payload, confirmed_audit = R._apply_runner_confirmation(
 )
 check("authorized_fresh_pass_stays_pass", confirmed_payload["status"], "PASS")
 check("authorized_fresh_pass_is_accepted", confirmed_payload["accepted"], True)
-check("authorized_fresh_pass_audit", confirmed_audit["reason"], "FORMAL_PASS_CONFIRMED")
+check(
+    "authorized_fresh_pass_audit",
+    confirmed_audit["reason"],
+    "INDEPENDENT_FORMAL_PASS_ACCEPTED",
+)
 
 blocked_payload, blocked_audit = R._apply_runner_confirmation(
     0,
     fresh_pass,
     continue_not_closed_authorization,
 )
-check("fresh_pass_cannot_promote_unclosed_continue", blocked_payload["accepted"], False)
-check("fresh_pass_unclosed_status", blocked_payload["status"], "RUNNER_CONFIRMATION_NOT_AUTHORIZED")
+check("fresh_formal_pass_is_independent_authority", blocked_payload["accepted"], True)
+check("fresh_formal_pass_keeps_pass_status", blocked_payload["status"], "PASS")
+check(
+    "fresh_formal_pass_authority_reason",
+    blocked_audit["reason"],
+    "INDEPENDENT_FORMAL_PASS_ACCEPTED",
+)
 check("fresh_pass_raw_observation_is_audited", blocked_audit["raw_observation"]["status"], "PASS")
+check(
+    "fresh_formal_pass_survives_model_timeout",
+    R._compute_status(124, 0, fresh_pass),
+    "PASS",
+)
+timeout_verify_rc, timeout_verify_payload = R._normalize_sample_timeout(
+    124,
+    0,
+    fresh_pass,
+    1800,
+)
+check("fresh_formal_pass_timeout_keeps_verify_rc", timeout_verify_rc, 0)
+check("fresh_formal_pass_timeout_keeps_decision", timeout_verify_payload, fresh_pass)
+failure_verify_rc, failure_verify_payload = R._normalize_opencode_failure(
+    1,
+    0,
+    fresh_pass,
+)
+check("fresh_formal_pass_model_failure_keeps_verify_rc", failure_verify_rc, 0)
+check("fresh_formal_pass_model_failure_keeps_decision", failure_verify_payload, fresh_pass)
+
+check(
+    "matrix_result_missing_is_not_complete",
+    M._result_is_complete({"index": "1", "status": "RESULT_MISSING"}),
+    False,
+)
+check(
+    "matrix_pass_is_complete",
+    M._result_is_complete({"index": "1", "status": "PASS"}),
+    True,
+)
+matrix_selected = [
+    {
+        "index": "1",
+        "smell": "long_method",
+        "sample_id": "1",
+        "run_verification_mode": "sample_optimized",
+    }
+]
+matrix_missing = [
+    {
+        **matrix_selected[0],
+        "status": "RESULT_MISSING",
+        "accepted": "",
+    }
+]
+matrix_summary = M.summarize(
+    argparse.Namespace(
+        smell=["long_method"],
+        image="fixture",
+        model="fixture",
+        jobs=1,
+        project_full_jobs=1,
+        resume_concurrency=None,
+        sample_deadline=60,
+        final_verify_reserve=10,
+        seed="fixture",
+    ),
+    matrix_selected,
+    matrix_missing,
+    "fixture-image-id",
+)
+check("matrix_missing_summary_is_incomplete", matrix_summary["complete"], False)
+check("matrix_missing_completed_count", matrix_summary["completed_count"], 0)
 
 empty_trace = R._verification_trace('{"type":"text","part":{"text":"done"}}')
 check("trace_empty_calls", empty_trace["smell_verify_calls"], 0)
@@ -1572,7 +1646,7 @@ check(
     read_only_after_verify["completed_tools_after_last_verify"],
     ["todowrite"],
 )
-check("runner_has_guarded_agent_receipt_reuse_path", hasattr(R, "_agent_project_full_receipt"), True)
+check("runner_has_guarded_agent_receipt_reuse_path", hasattr(R, "_agent_formal_receipt"), True)
 post_verify_tool = json.dumps({
     "type": "tool_use",
     "part": {
@@ -3063,7 +3137,7 @@ for index in range(6):
     check(
         "model_stream_heartbeat_watchdog_source",
         heartbeat_command["time_budget"]["idle_watchdog_activity_sources"],
-        ["opencode_json_event", "model_stream_delta"],
+        ["opencode_json_event", "model_stream_delta", "tool_lifecycle"],
     )
 
     periodic = temp / "fake-opencode-periodic"
@@ -3101,15 +3175,58 @@ for index in range(6):
     check("periodic_model_events_keep_turn_alive", periodic_rc, 0)
     check("periodic_model_is_not_terminated", periodic_reason, "")
 
-    active_tool = temp / "fake-opencode-active-tool"
-    active_tool.write_text(
+    unrelated_child = temp / "fake-opencode-unrelated-child"
+    unrelated_child.write_text(
         """#!/usr/bin/env python3
 import json
 import subprocess
 import sys
 
 child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(2)"])
+print(json.dumps({"type": "message", "sessionID": "ses_unrelated_child"}), flush=True)
 child.wait()
+""",
+        encoding="utf-8",
+    )
+    os.chmod(unrelated_child, 0o755)
+    unrelated_artifacts = temp / "unrelated-artifacts"
+    unrelated_artifacts.mkdir()
+    unrelated_rc, _, unrelated_reason = R._run_opencode(
+        Sample(
+            sample_id="unrelated-child",
+            language="python",
+            smell="long_method",
+            project_name="p",
+            project_root=project,
+            location="a.py:method=f|line=1",
+            evidence="",
+            raw={},
+        ),
+        unrelated_artifacts,
+        argparse.Namespace(**{**vars(base_args), "opencode_bin": str(unrelated_child)}),
+        "smell-refactor-agent",
+        "project_full",
+        hard_timeout_seconds=5,
+    )
+    check("unrelated_child_does_not_suspend_inactivity_watchdog", unrelated_rc, 124)
+    check(
+        "unrelated_child_uses_inactivity_termination",
+        unrelated_reason,
+        "MODEL_EVENT_INACTIVITY_TIMEOUT",
+    )
+
+    active_tool = temp / "fake-opencode-active-tool"
+    active_tool.write_text(
+        """#!/usr/bin/env python3
+import json
+import os
+import time
+from pathlib import Path
+
+activity = Path(os.environ["SMELL_TOOL_ACTIVITY_FILE"])
+activity.write_text(json.dumps({"tool_active": True}) + "\\n", encoding="utf-8")
+time.sleep(2)
+activity.write_text(json.dumps({"tool_active": False}) + "\\n", encoding="utf-8")
 print(json.dumps({"type": "message", "sessionID": "ses_active_tool"}), flush=True)
 """,
         encoding="utf-8",
@@ -3134,8 +3251,51 @@ print(json.dumps({"type": "message", "sessionID": "ses_active_tool"}), flush=Tru
         "project_full",
         hard_timeout_seconds=5,
     )
-    check("active_tool_process_suspends_inactivity_watchdog", tool_rc, 0)
-    check("active_tool_process_is_not_terminated", tool_reason, "")
+    check("declared_active_tool_suspends_inactivity_watchdog", tool_rc, 0)
+    check("declared_active_tool_is_not_terminated", tool_reason, "")
+
+    loop_stop = temp / "fake-opencode-loop-stop"
+    loop_stop.write_text(
+        """#!/usr/bin/env python3
+import json
+import time
+
+payload = {"status": "SMELL_GUARD_FAILED", "loop": {"decision": "stop", "termination_reason": "NO_PROGRESS_LIMIT_REACHED"}}
+print(json.dumps({
+    "type": "tool_use",
+    "sessionID": "ses_loop_stop",
+    "part": {
+        "tool": "smell_verify",
+        "callID": "call_stop",
+        "state": {"status": "completed", "output": json.dumps(payload)},
+    },
+}), flush=True)
+time.sleep(3)
+""",
+        encoding="utf-8",
+    )
+    os.chmod(loop_stop, 0o755)
+    loop_stop_artifacts = temp / "loop-stop-artifacts"
+    loop_stop_artifacts.mkdir()
+    loop_stop_rc, _, loop_stop_reason = R._run_opencode(
+        Sample(
+            sample_id="loop-stop",
+            language="python",
+            smell="long_method",
+            project_name="p",
+            project_root=project,
+            location="a.py:method=f|line=1",
+            evidence="",
+            raw={},
+        ),
+        loop_stop_artifacts,
+        argparse.Namespace(**{**vars(base_args), "opencode_bin": str(loop_stop)}),
+        "smell-refactor-agent",
+        "project_full",
+        hard_timeout_seconds=5,
+    )
+    check("terminal_loop_stop_closes_model_turn", loop_stop_rc, 0)
+    check("terminal_loop_stop_reason", loop_stop_reason, "COMMAND_LOOP_STOP")
 
 refused = Sample(
     sample_id="2",

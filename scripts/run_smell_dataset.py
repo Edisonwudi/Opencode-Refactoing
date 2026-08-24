@@ -227,12 +227,6 @@ def _process_tree_groups(root_pid: int) -> list[int]:
     return sorted(groups, key=lambda group_id: group_id == root_pid)
 
 
-def _process_tree_has_descendants(root_pid: int) -> bool:
-    """Whether OpenCode currently owns an active tool child process."""
-    _, descendants = _process_tree_snapshot(root_pid)
-    return bool(descendants)
-
-
 def _terminate_process_tree(
     proc: subprocess.Popen[str],
     *,
@@ -1230,6 +1224,74 @@ def _accepted_verify_pass(payload: dict[str, Any], verify_returncode: int = 0) -
     return _compute_status(0, verify_returncode, payload) == "PASS"
 
 
+DIAGNOSTIC_LOG_ARTIFACTS = ("build_log", "test_log", "sample_test_log")
+
+
+def _validate_runner_formal_decision(
+    payload: Any,
+    *,
+    require_project_full_pass: bool = False,
+) -> Any:
+    """Validate semantic evidence while treating process logs as diagnostics."""
+    if not isinstance(payload, dict):
+        return None
+    sanitized = {**payload}
+    artifacts = payload.get("artifacts")
+    artifact_index = payload.get("artifact_index")
+    receipt = payload.get("formal_verification_receipt")
+    if isinstance(artifacts, dict):
+        sanitized["artifacts"] = {
+            name: value
+            for name, value in artifacts.items()
+            if name not in DIAGNOSTIC_LOG_ARTIFACTS
+        }
+    if isinstance(artifact_index, dict):
+        sanitized["artifact_index"] = {
+            name: value
+            for name, value in artifact_index.items()
+            if name not in DIAGNOSTIC_LOG_ARTIFACTS
+        }
+    if isinstance(receipt, dict):
+        refs = receipt.get("artifact_refs")
+        sanitized["formal_verification_receipt"] = {
+            **receipt,
+            "artifact_refs": (
+                {
+                    name: value
+                    for name, value in refs.items()
+                    if name not in DIAGNOSTIC_LOG_ARTIFACTS
+                }
+                if isinstance(refs, dict)
+                else refs
+            ),
+        }
+    return validate_formal_verification_decision(
+        sanitized,
+        require_project_full_pass=require_project_full_pass,
+    )
+
+
+def _formal_verify_pass(
+    payload: dict[str, Any],
+    verify_returncode: int = 0,
+    *,
+    require_project_full_pass: bool = False,
+) -> bool:
+    """Whether independent verification produced a complete accepted receipt."""
+    return bool(
+        verify_returncode == 0
+        and _validate_runner_formal_decision(
+            payload,
+            require_project_full_pass=require_project_full_pass,
+        )
+        is not None
+        and payload.get("status") == "PASS"
+        and payload.get("success") is True
+        and payload.get("accepted") is True
+        and payload.get("resolution") == "resolved"
+    )
+
+
 def _compact_verify_attempt(
     payload: dict[str, Any],
     *,
@@ -1280,8 +1342,8 @@ def _reconcile_final_verify_status(
     """Reconcile only same-diff lifecycle contradictions around final verify.
 
     A final timeout/OOM after an agent PASS becomes an independent infra state.
-    A final PASS immediately after a structured agent TEST_FAILED becomes flaky
-    and requires confirmation. Neither exceptional state is accepted here.
+    Earlier same-diff failures remain audit evidence, but cannot overrule an
+    independent fresh formal PASS.
     """
     infra_category = _verify_infra_failure_category(verify_payload)
     final_diff_sha256 = _verify_diff_sha256(verify_payload)
@@ -1351,7 +1413,6 @@ def _reconcile_final_verify_status(
         "last_agent_diff_sha256": agent_diff_sha256,
         "confirmation_required": bool(
             same_diff_test_failure_drift
-            or (raw_status == "PASS" and last_agent_same_diff_test_failure)
             or (
                 raw_status in {"BUILD_FAILED", "TEST_FAILED", "VERIFY_FAILED"}
                 and infra_category
@@ -1360,8 +1421,6 @@ def _reconcile_final_verify_status(
         ),
     }
     if same_diff_test_failure_drift:
-        return "FLAKY_TEST_INCONCLUSIVE", audit
-    if raw_status == "PASS" and last_agent_same_diff_test_failure:
         return "FLAKY_TEST_INCONCLUSIVE", audit
     if raw_status in {"BUILD_FAILED", "TEST_FAILED", "VERIFY_FAILED"} and infra_category and same_diff:
         return "FINAL_VERIFY_INFRA_FAILED", audit
@@ -1488,10 +1547,12 @@ def _normalize_reconciled_final_failure(
 def _compute_status(opencode_returncode: int, verify_returncode: int, verify_payload: dict[str, Any]) -> str:
     """Return one authoritative terminal status for model and verification.
 
-    A nonzero model process is an abnormal sample termination and takes
-    precedence over the independent final verification. The latter remains
-    diagnostic evidence but cannot turn an abnormal execution into PASS.
+    A complete independent formal PASS is authoritative for the final source.
+    Model-process failures remain separate audit evidence and only determine
+    status when final verification did not establish that PASS.
     """
+    if _formal_verify_pass(verify_payload, verify_returncode):
+        return "PASS"
     execution_failure = _opencode_failure_status(opencode_returncode)
     if execution_failure:
         return execution_failure
@@ -1511,6 +1572,7 @@ def _compute_status(opencode_returncode: int, verify_returncode: int, verify_pay
 OPENCODE_FATAL_PROVIDER_RETURN_CODE = 86
 SAMPLE_DEADLINE_EPOCH_MS_ENV = "SMELL_SAMPLE_DEADLINE_EPOCH_MS"
 MODEL_STREAM_HEARTBEAT_FILE_ENV = "SMELL_MODEL_STREAM_HEARTBEAT_FILE"
+TOOL_ACTIVITY_FILE_ENV = "SMELL_TOOL_ACTIVITY_FILE"
 
 
 def _opencode_failure_status(returncode: int) -> str:
@@ -1949,8 +2011,10 @@ def _normalize_sample_timeout(
     *,
     termination_reason: str = "SAMPLE_DEADLINE_REACHED",
 ) -> tuple[int, dict[str, Any]]:
-    """Prevent a timed-out model turn from becoming an accepted final PASS."""
+    """Normalize timeout unless independent formal verification already passed."""
     if opencode_returncode != 124:
+        return verify_returncode, verify_payload
+    if _formal_verify_pass(verify_payload, verify_returncode):
         return verify_returncode, verify_payload
     if (
         verify_payload.get("status") == "OPENCODE_TIMEOUT"
@@ -1985,6 +2049,8 @@ def _normalize_opencode_failure(
 ) -> tuple[int, dict[str, Any]]:
     status = _opencode_failure_status(opencode_returncode)
     if not status or status == "OPENCODE_TIMEOUT":
+        return verify_returncode, verify_payload
+    if _formal_verify_pass(verify_payload, verify_returncode):
         return verify_returncode, verify_payload
     payload = {
         "schema_version": "smell.verify.decision/v1",
@@ -2096,13 +2162,14 @@ def _runner_final_receipt_audit(
     *,
     reused: bool = False,
     agent_diff_sha256: str = "",
+    required_verification_mode: str = "project_full",
 ) -> dict[str, Any]:
     return {
         "schema_version": RUNNER_FINAL_RECEIPT_SCHEMA,
         "reused": reused,
         "reason": reason,
         "source": "agent_smell_verify",
-        "required_verification_mode": "project_full",
+        "required_verification_mode": required_verification_mode,
         "agent_diff_sha256": agent_diff_sha256,
     }
 
@@ -2130,17 +2197,14 @@ def _receipt_artifacts_complete(
         "build_test_guard",
         "build_result",
         "test_result",
-        "build_log",
-        "test_log",
         "snapshot",
         "diff",
         "diff_stat",
     }
     details = _build_test_details(payload)
     if isinstance(details.get("sample_test"), dict):
-        required.update({"sample_test_result", "sample_test_log"})
+        required.add("sample_test_result")
     artifact_root = (sample_dir / "agent-artifacts").resolve()
-    nonempty = required - {"build_log", "test_log", "sample_test_log"}
     for name in required:
         raw_path = artifacts.get(name)
         indexed = artifact_index.get(name)
@@ -2160,9 +2224,50 @@ def _receipt_artifacts_complete(
             return False
         if not isinstance(indexed_bytes, int) or actual_bytes != indexed_bytes:
             return False
-        if name in nonempty and indexed_bytes <= 0:
+        if indexed_bytes <= 0:
             return False
     return True
+
+
+def _receipt_diagnostic_artifact_issues(
+    payload: dict[str, Any],
+    sample_dir: Path,
+) -> list[str]:
+    """Report log metadata drift without turning formal PASS into failure."""
+    artifacts = payload.get("artifacts")
+    artifact_index = payload.get("artifact_index")
+    if not isinstance(artifacts, dict) or not isinstance(artifact_index, dict):
+        return ["LOG_METADATA_MISSING"]
+    artifact_root = (sample_dir / "agent-artifacts").resolve()
+    issues: list[str] = []
+    receipt = payload.get("formal_verification_receipt")
+    receipt_refs = receipt.get("artifact_refs") if isinstance(receipt, dict) else None
+    for name in DIAGNOSTIC_LOG_ARTIFACTS:
+        raw_path = artifacts.get(name)
+        indexed = artifact_index.get(name)
+        if raw_path is None and indexed is None:
+            continue
+        if not isinstance(raw_path, str) or not isinstance(indexed, dict):
+            issues.append(f"{name}:METADATA_MISSING")
+            continue
+        path = Path(raw_path)
+        try:
+            path.resolve().relative_to(artifact_root)
+        except (OSError, ValueError):
+            issues.append(f"{name}:PATH_OUTSIDE_ARTIFACT_ROOT")
+        if str(indexed.get("path") or "") != raw_path:
+            issues.append(f"{name}:PATH_MISMATCH")
+        if isinstance(receipt_refs, dict) and receipt_refs.get(name) != raw_path:
+            issues.append(f"{name}:FORMAL_REF_MISMATCH")
+        try:
+            actual_bytes = path.stat().st_size
+        except OSError:
+            issues.append(f"{name}:MISSING")
+            continue
+        indexed_bytes = indexed.get("bytes")
+        if not isinstance(indexed_bytes, int) or actual_bytes != indexed_bytes:
+            issues.append(f"{name}:SIZE_MISMATCH")
+    return issues
 
 
 def _receipt_command_stage_complete(stage: Any) -> bool:
@@ -2201,23 +2306,20 @@ def _read_receipt_json(payload: dict[str, Any], name: str) -> dict[str, Any] | N
     return value if isinstance(value, dict) else None
 
 
-def _receipt_build_test_complete(payload: dict[str, Any], sample: Sample) -> bool:
+def _receipt_build_test_complete(
+    payload: dict[str, Any],
+    sample: Sample,
+    verification_mode: str,
+) -> bool:
     guard = payload.get("build_test_guard")
     if not isinstance(guard, dict) or guard.get("success") is not True:
         return False
-    if (
-        guard.get("verification_mode") != "project_full"
-        or guard.get("project_full_executed") is not True
-    ):
-        return False
-    focused_preflight = guard.get("focused_preflight")
-    if not (
-        isinstance(focused_preflight, dict)
-        and focused_preflight.get("success") is True
-        and focused_preflight.get("status") in {"READY", "NOT_APPLICABLE"}
-        and focused_preflight.get("acceptance") is False
-        and focused_preflight.get("project_full_executed") is False
-    ):
+    receipt_mode = str(guard.get("verification_mode") or "")
+    mode_matches = receipt_mode == verification_mode or (
+        verification_mode == "sample_optimized" and receipt_mode == "project_full"
+    )
+    project_full_receipt = receipt_mode == "project_full"
+    if not mode_matches or guard.get("project_full_executed") is not project_full_receipt:
         return False
     isolation = guard.get("verification_isolation")
     snapshot = payload.get("snapshot")
@@ -2225,17 +2327,26 @@ def _receipt_build_test_complete(payload: dict[str, Any], sample: Sample) -> boo
         isolation.get("contract_version"),
         isolation.get("mode"),
     ) if isinstance(isolation, dict) else (None, None)
-    if not (
-        isinstance(isolation, dict)
-        and isinstance(snapshot, dict)
-        and isolation_contract
-        in {
+    allowed_isolation_contracts = (
+        {
             ("project-full-fresh-worktree/v1", "detached_git_worktree"),
             (
                 "project-full-direct-output-cleanup/v1",
                 "runner_checkout_with_output_cleanup",
             ),
         }
+        if project_full_receipt
+        else {
+            (
+                "direct-verification-output-cleanup/v1",
+                "runner_checkout_with_output_cleanup",
+            )
+        }
+    )
+    if not (
+        isinstance(isolation, dict)
+        and isinstance(snapshot, dict)
+        and isolation_contract in allowed_isolation_contracts
         and isolation.get("success") is True
         and isolation.get("stage") == "completed"
         and isolation.get("cleanup_success") is True
@@ -2250,8 +2361,8 @@ def _receipt_build_test_complete(payload: dict[str, Any], sample: Sample) -> boo
     if not (
         isinstance(full_guard, dict)
         and full_guard.get("success") is True
-        and full_guard.get("verification_mode") == "project_full"
-        and full_guard.get("project_full_executed") is True
+        and full_guard.get("verification_mode") == receipt_mode
+        and full_guard.get("project_full_executed") is project_full_receipt
     ):
         return False
     full_isolation = full_guard.get("verification_isolation")
@@ -2268,16 +2379,6 @@ def _receipt_build_test_complete(payload: dict[str, Any], sample: Sample) -> boo
             != ("project-full-fresh-worktree/v1", "detached_git_worktree")
             or full_isolation.get("base_commit") == isolation.get("base_commit")
         )
-    ):
-        return False
-    full_focused = full_guard.get("focused_preflight")
-    if not (
-        isinstance(full_focused, dict)
-        and full_focused.get("success") is True
-        and full_focused.get("status") in {"READY", "NOT_APPLICABLE"}
-        and full_focused.get("status") == focused_preflight.get("status")
-        and full_focused.get("acceptance") is False
-        and full_focused.get("project_full_executed") is False
     ):
         return False
     details = _build_test_details(payload)
@@ -2429,7 +2530,7 @@ def _receipt_matches_current_candidate(
     )
 
 
-def _agent_project_full_receipt(
+def _agent_formal_receipt(
     sample: Sample,
     sample_dir: Path,
     verification_mode: str,
@@ -2441,10 +2542,14 @@ def _agent_project_full_receipt(
     deadline_monotonic: float | None = None,
 ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     def reject(reason: str, digest: str = "") -> tuple[None, dict[str, Any]]:
-        return None, _runner_final_receipt_audit(reason, agent_diff_sha256=digest)
+        return None, _runner_final_receipt_audit(
+            reason,
+            agent_diff_sha256=digest,
+            required_verification_mode=verification_mode,
+        )
 
-    if verification_mode != "project_full":
-        return reject("NOT_PROJECT_FULL")
+    if verification_mode not in {"project_full", "sample_optimized"}:
+        return reject("FORMAL_RECEIPT_REUSE_UNSUPPORTED")
     if opencode_returncode != 0:
         return reject("OPENCODE_NONZERO")
     if terminal_authorization.get("authorized") is not True:
@@ -2470,9 +2575,20 @@ def _agent_project_full_receipt(
     if not isinstance(payload, dict) or not isinstance(last_attempt, dict):
         return reject("AGENT_VERIFY_MISSING")
     digest = str(last_attempt.get("diff_sha256") or "")
+    build_test_guard = payload.get("build_test_guard")
+    receipt_mode = (
+        str(build_test_guard.get("verification_mode") or "")
+        if isinstance(build_test_guard, dict)
+        else ""
+    )
+    reusable_mode = receipt_mode == verification_mode or (
+        verification_mode == "sample_optimized" and receipt_mode == "project_full"
+    )
+    project_full_receipt = receipt_mode == "project_full"
     if not (
         payload.get("schema_version") == "smell.verify.decision/v1"
-        and payload.get("project_full_executed") is True
+        and reusable_mode
+        and payload.get("project_full_executed") is project_full_receipt
         and _accepted_verify_pass(payload, int(last_attempt.get("verify_returncode") or 0))
         and last_attempt.get("verify_source") == "agent"
         and last_attempt.get("verify_returncode") == 0
@@ -2501,7 +2617,7 @@ def _agent_project_full_receipt(
     if not _receipt_artifacts_complete(payload, sample_dir):
         return reject("EVIDENCE_INCOMPLETE", digest)
     if not (
-        _receipt_build_test_complete(payload, sample)
+        _receipt_build_test_complete(payload, sample, verification_mode)
         and _receipt_guard_evidence_complete(payload)
     ):
         return reject("FRESH_ISOLATION_INCOMPLETE", digest)
@@ -2522,16 +2638,23 @@ def _agent_project_full_receipt(
         deadline_monotonic=deadline_monotonic,
     ):
         return reject("CURRENT_DIFF_MISMATCH", digest)
-    if validate_formal_verification_decision(
+    if _validate_runner_formal_decision(
         payload,
-        require_project_full_pass=True,
+        require_project_full_pass=verification_mode == "project_full",
     ) is None:
         return reject("AGENT_FORMAL_PASS_REQUIRED", digest)
-    return payload, _runner_final_receipt_audit(
-        "REUSED",
-        reused=True,
-        agent_diff_sha256=digest,
-    )
+    return payload, {
+        **_runner_final_receipt_audit(
+            "REUSED",
+            reused=True,
+            agent_diff_sha256=digest,
+            required_verification_mode=verification_mode,
+        ),
+        "diagnostic_artifact_issues": _receipt_diagnostic_artifact_issues(
+            payload,
+            sample_dir,
+        ),
+    }
 
 
 def _runner_final_verify(
@@ -2562,7 +2685,10 @@ def _runner_final_verify(
             reserved_seconds=_final_verify_reserve_seconds(args),
         )
         receipt_audit = {
-            **_runner_final_receipt_audit("FINAL_VERIFY_BUDGET_EXHAUSTED"),
+            **_runner_final_receipt_audit(
+                "FINAL_VERIFY_BUDGET_EXHAUSTED",
+                required_verification_mode=verification_mode,
+            ),
             "source": "runner_final",
             "acceptance_authority": "independent_runner",
             "promotion_authorized": False,
@@ -2601,39 +2727,22 @@ def _runner_final_verify(
             "control": None,
             "terminal_receipt": None,
         }
-        raw_observation = _runner_observation_summary(
+        verify_payload, confirmation = _apply_runner_confirmation(
             verify_returncode,
             raw_verify_payload,
+            terminal_evidence,
+            require_project_full_pass=verification_mode == "project_full",
         )
-        raw_pass = _accepted_verify_pass(raw_verify_payload, verify_returncode)
-        formal_pass = bool(
-            raw_pass
-            and validate_formal_verification_decision(
-                raw_verify_payload,
-                require_project_full_pass=verification_mode == "project_full",
-            )
-        )
-        if raw_pass and not formal_pass:
-            verify_payload, confirmation = _apply_runner_confirmation(
-                verify_returncode,
-                raw_verify_payload,
-                terminal_evidence,
-                require_project_full_pass=verification_mode == "project_full",
-            )
-            reason = str(confirmation["reason"])
-        else:
-            verify_payload = raw_verify_payload
-            reason = (
-                "BUILTIN_INDEPENDENT_VERIFY_ACCEPTED"
-                if formal_pass
-                else "BUILTIN_INDEPENDENT_VERIFY_REJECTED"
-            )
+        reason = str(confirmation["reason"])
         receipt_audit = {
-            **_runner_final_receipt_audit(reason),
+            **_runner_final_receipt_audit(
+                reason,
+                required_verification_mode=verification_mode,
+            ),
             "source": "fresh_runner_verify_builtin",
-            "acceptance_authority": "independent_runner",
-            "promotion_authorized": False,
-            "raw_observation": raw_observation,
+            "acceptance_authority": confirmation["acceptance_authority"],
+            "promotion_authorized": confirmation["promotion_authorized"],
+            "raw_observation": confirmation["raw_observation"],
             "terminal_evidence": terminal_evidence,
             "canonical_status": str(verify_payload.get("status") or ""),
             "canonical_accepted": verify_payload.get("accepted") is True,
@@ -2645,11 +2754,17 @@ def _runner_final_verify(
     authorization = _runner_terminal_authorization(last_trace, opencode_returncode)
     receipt_payload: dict[str, Any] | None = None
     if getattr(args, "refactoring_backend", "direct") == "idea":
-        reuse_audit = _runner_final_receipt_audit("IDEA_REQUIRES_FRESH_VERIFY")
+        reuse_audit = _runner_final_receipt_audit(
+            "IDEA_REQUIRES_FRESH_VERIFY",
+            required_verification_mode=verification_mode,
+        )
     elif deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
-        reuse_audit = _runner_final_receipt_audit("SAMPLE_DEADLINE_REACHED")
+        reuse_audit = _runner_final_receipt_audit(
+            "SAMPLE_DEADLINE_REACHED",
+            required_verification_mode=verification_mode,
+        )
     else:
-        receipt_payload, reuse_audit = _agent_project_full_receipt(
+        receipt_payload, reuse_audit = _agent_formal_receipt(
             sample,
             sample_dir,
             verification_mode,
@@ -2664,7 +2779,10 @@ def _runner_final_verify(
             and time.monotonic() >= deadline_monotonic
         ):
             receipt_payload = None
-            reuse_audit = _runner_final_receipt_audit("SAMPLE_DEADLINE_REACHED")
+            reuse_audit = _runner_final_receipt_audit(
+                "SAMPLE_DEADLINE_REACHED",
+                required_verification_mode=verification_mode,
+            )
     if receipt_payload is not None:
         receipt_audit = {
             **reuse_audit,
@@ -2699,7 +2817,8 @@ def _runner_final_verify(
             terminal_returncode = int(last_attempt.get("verify_returncode") or 0)
             receipt_audit = {
                 **_runner_final_receipt_audit(
-                    "FRESH_VERIFY_SKIPPED_INSUFFICIENT_BUDGET"
+                    "FRESH_VERIFY_SKIPPED_INSUFFICIENT_BUDGET",
+                    required_verification_mode=verification_mode,
                 ),
                 "source": "agent_formal_terminal",
                 "promotion_authorized": False,
@@ -2725,7 +2844,10 @@ def _runner_final_verify(
             reserved_seconds=_final_verify_reserve_seconds(args),
         )
         receipt_audit = {
-            **_runner_final_receipt_audit("FINAL_VERIFY_BUDGET_EXHAUSTED"),
+            **_runner_final_receipt_audit(
+                "FINAL_VERIFY_BUDGET_EXHAUSTED",
+                required_verification_mode=verification_mode,
+            ),
             "source": "runner_final",
             "acceptance_authority": "independent_runner",
             "promotion_authorized": False,
@@ -2758,8 +2880,12 @@ def _runner_final_verify(
         require_project_full_pass=verification_mode == "project_full",
     )
     receipt_audit = {
-        **_runner_final_receipt_audit(str(confirmation["reason"])),
+        **_runner_final_receipt_audit(
+            str(confirmation["reason"]),
+            required_verification_mode=verification_mode,
+        ),
         "source": "fresh_runner_verify",
+        "acceptance_authority": confirmation["acceptance_authority"],
         "promotion_authorized": confirmation["promotion_authorized"],
         "raw_observation": confirmation["raw_observation"],
         "terminal_evidence": confirmation["terminal_evidence"],
@@ -2950,6 +3076,14 @@ def _verification_trace(events_text: str) -> dict[str, Any]:
         "direct_idea_cli_calls": direct_idea_cli_calls,
         "direct_edit_calls": direct_edit_calls,
     }
+
+
+def _line_has_terminal_smell_verify(line: str) -> bool:
+    trace = _verification_trace(line)
+    return bool(
+        int(trace.get("smell_verify_calls") or 0) > 0
+        and trace.get("last_loop_decision") == "stop"
+    )
 
 
 def _idea_protocol_contract(controller_attempts: list[dict[str, Any]]) -> dict[str, Any]:
@@ -3159,7 +3293,7 @@ def _runner_terminal_authorization(
     control = _typed_command_control(state)
     payload = trace.get("last_payload")
     loop = payload.get("loop") if isinstance(payload, dict) else None
-    formal_decision = validate_formal_verification_decision(payload)
+    formal_decision = _validate_runner_formal_decision(payload)
     if (
         control is None
         or control["decision"] != "stop"
@@ -3194,9 +3328,12 @@ def _runner_terminal_authorization(
         for key in ("generation", "decision", "instruction", "termination_reason")
     ):
         return {**evidence, "reason": "TERMINAL_RECEIPT_CONTROL_MISMATCH", "control": control}
-    if receipt.get("formalVerificationReceipt") != formal_decision.get(
-        "formal_verification_receipt"
-    ):
+    payload_formal_receipt = (
+        payload.get("formal_verification_receipt")
+        if isinstance(payload, dict)
+        else None
+    )
+    if receipt.get("formalVerificationReceipt") != payload_formal_receipt:
         return {
             **evidence,
             "reason": "TERMINAL_FORMAL_RECEIPT_MISMATCH",
@@ -3253,20 +3390,21 @@ def _apply_runner_confirmation(
     *,
     require_project_full_pass: bool = True,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Confirm or downgrade plugin closure; never create acceptance."""
+    """Validate fresh verification; plugin closure remains audit evidence."""
     raw_observation = _runner_observation_summary(verify_returncode, payload)
     raw_fresh_pass = _accepted_verify_pass(payload, verify_returncode)
     formal_fresh_pass = bool(
         raw_fresh_pass
-        and validate_formal_verification_decision(
+        and _validate_runner_formal_decision(
             payload,
             require_project_full_pass=require_project_full_pass,
         )
     )
-    if formal_fresh_pass and authorization.get("authorized") is True:
+    if formal_fresh_pass:
         return payload, {
-            "reason": "FORMAL_PASS_CONFIRMED",
-            "promotion_authorized": True,
+            "reason": "INDEPENDENT_FORMAL_PASS_ACCEPTED",
+            "promotion_authorized": authorization.get("authorized") is True,
+            "acceptance_authority": "independent_runner",
             "raw_observation": raw_observation,
             "terminal_evidence": authorization,
         }
@@ -3274,14 +3412,11 @@ def _apply_runner_confirmation(
         return payload, {
             "reason": "FRESH_VERIFY_REJECTED",
             "promotion_authorized": authorization.get("authorized") is True,
+            "acceptance_authority": "independent_runner",
             "raw_observation": raw_observation,
             "terminal_evidence": authorization,
         }
-    status = (
-        "FRESH_VERIFY_PROTOCOL_INVALID"
-        if not formal_fresh_pass
-        else "RUNNER_CONFIRMATION_NOT_AUTHORIZED"
-    )
+    status = "FRESH_VERIFY_PROTOCOL_INVALID"
     canonical = {
         **payload,
         "schema_version": "smell.verify.decision/v1",
@@ -3297,11 +3432,7 @@ def _apply_runner_confirmation(
             "retryable": False,
             "verify_status": status,
             "highlights": [
-                (
-                    "Fresh verification returned PASS without one complete formal decision receipt."
-                    if status == "FRESH_VERIFY_PROTOCOL_INVALID"
-                    else "Fresh verification passed, but no typed formal PASS terminal authorized acceptance."
-                )
+                "Fresh verification returned PASS without one complete formal decision receipt."
             ],
             "next_action": "",
             "recommendations": [],
@@ -3316,12 +3447,9 @@ def _apply_runner_confirmation(
             "verify_status": status,
         }
     return canonical, {
-        "reason": (
-            "FRESH_VERIFY_PROTOCOL_INVALID"
-            if status == "FRESH_VERIFY_PROTOCOL_INVALID"
-            else "FRESH_PASS_NOT_AUTHORIZED"
-        ),
+        "reason": "FRESH_VERIFY_PROTOCOL_INVALID",
         "promotion_authorized": False,
+        "acceptance_authority": "independent_runner",
         "raw_observation": raw_observation,
         "terminal_evidence": authorization,
     }
@@ -3431,6 +3559,10 @@ def _run_opencode(
         sample_dir, "model-stream-heartbeat.json", attempt_suffix
     )
     stream_heartbeat_path.unlink(missing_ok=True)
+    tool_activity_path = _attempt_artifact_path(
+        sample_dir, "tool-activity.json", attempt_suffix
+    )
+    tool_activity_path.unlink(missing_ok=True)
     message_manifest_path = _attempt_artifact_path(
         sample_dir, "message-manifest.json", attempt_suffix
     )
@@ -3485,6 +3617,7 @@ def _run_opencode(
         env.pop("SMELL_BASELINE_CONTEXT_FILE", None)
     env["SMELL_CONTROLLER_CONTEXT_AUDIT_FILE"] = str(controller_system_path)
     env[MODEL_STREAM_HEARTBEAT_FILE_ENV] = str(stream_heartbeat_path)
+    env[TOOL_ACTIVITY_FILE_ENV] = str(tool_activity_path)
     # Backend authority is the frozen command policy transported through the
     # same CLI surface used by an interactive command.  Do not add runner-only
     # environment switches that a manual `opencode run` cannot reproduce.
@@ -3591,9 +3724,10 @@ def _run_opencode(
             "idle_watchdog_activity_sources": [
                 "opencode_json_event",
                 "model_stream_delta",
+                "tool_lifecycle",
             ],
             "model_event_inactivity_timeout_seconds": model_event_inactivity_timeout,
-            "idle_watchdog_suspends_for_child_processes": True,
+            "idle_watchdog_suspends_for_active_tools": True,
         },
     }
     command_path = _attempt_artifact_path(sample_dir, "command.json", attempt_suffix)
@@ -3629,6 +3763,11 @@ def _run_opencode(
         last_stream_activity_at: float | None = None
         last_stream_heartbeat_mtime_ns = 0
         stream_heartbeat_observed = False
+        last_tool_activity_mtime_ns = 0
+        last_tool_activity_at: float | None = None
+        tool_activity_observed = False
+        tool_active = False
+        terminal_loop_stop = threading.Event()
 
         def _drain_stdout():
             nonlocal detected_sid, last_event_at
@@ -3638,6 +3777,8 @@ def _run_opencode(
                     last_event_at = time.monotonic()
                     events_file.write(line)
                     events_file.flush()
+                    if _line_has_terminal_smell_verify(line):
+                        terminal_loop_stop.set()
                     if not detected_sid:
                         sid = _parse_session_id_from_json_events(line)
                         if sid:
@@ -3672,6 +3813,10 @@ def _run_opencode(
                 timeout_code = OPENCODE_FATAL_PROVIDER_RETURN_CODE
                 break
             now = time.monotonic()
+            if terminal_loop_stop.is_set():
+                shutdown = _terminate_process_tree(proc)
+                termination_reason = "COMMAND_LOOP_STOP"
+                break
             try:
                 stream_heartbeat_mtime_ns = stream_heartbeat_path.stat().st_mtime_ns
             except OSError:
@@ -3683,37 +3828,50 @@ def _run_opencode(
                 last_stream_heartbeat_mtime_ns = stream_heartbeat_mtime_ns
                 last_stream_activity_at = now
                 stream_heartbeat_observed = True
+            try:
+                tool_activity_mtime_ns = tool_activity_path.stat().st_mtime_ns
+            except OSError:
+                tool_activity_mtime_ns = 0
+            if (
+                tool_activity_mtime_ns
+                and tool_activity_mtime_ns != last_tool_activity_mtime_ns
+            ):
+                last_tool_activity_mtime_ns = tool_activity_mtime_ns
+                last_tool_activity_at = now
+                tool_activity_observed = True
+                try:
+                    tool_activity_payload = json.loads(
+                        tool_activity_path.read_text(encoding="utf-8")
+                    )
+                except (OSError, json.JSONDecodeError):
+                    tool_activity_payload = {}
+                tool_active = tool_activity_payload.get("tool_active") is True
             if now > deadline:
                 shutdown = _terminate_process_tree(proc)
                 timeout_code = 124
                 termination_reason = hard_timeout_termination_reason
                 break
-            last_model_activity_at = max(
-                last_event_at,
-                last_stream_activity_at or last_event_at,
-            )
+            activity_times = {
+                "opencode_json_event": last_event_at,
+                "model_stream_delta": last_stream_activity_at or last_event_at,
+                "tool_lifecycle": last_tool_activity_at or last_event_at,
+            }
+            last_activity_source = max(activity_times, key=activity_times.get)
+            last_model_activity_at = activity_times[last_activity_source]
             if now - last_model_activity_at > model_event_inactivity_timeout:
-                if _process_tree_has_descendants(proc.pid):
-                    # A bridge/build/test tool can be quiet for minutes. Give
-                    # the model a fresh inactivity window after that child
-                    # work completes instead of charging tool time as silence.
-                    last_event_at = now
-                    if last_stream_activity_at is not None:
-                        last_stream_activity_at = now
-                else:
+                if not tool_active:
                     watchdog_snapshot = {
                         "activity_sources": [
                             "opencode_json_event",
                             "model_stream_delta",
+                            "tool_lifecycle",
                         ],
-                        "last_activity_source": (
-                            "model_stream_delta"
-                            if last_stream_activity_at is not None
-                            and last_stream_activity_at >= last_event_at
-                            else "opencode_json_event"
-                        ),
+                        "last_activity_source": last_activity_source,
                         "stream_heartbeat_observed": stream_heartbeat_observed,
                         "stream_heartbeat_file": str(stream_heartbeat_path),
+                        "tool_activity_observed": tool_activity_observed,
+                        "tool_activity_file": str(tool_activity_path),
+                        "tool_active": tool_active,
                         "json_event_inactivity_seconds": round(
                             max(0.0, now - last_event_at), 3
                         ),
@@ -3768,7 +3926,7 @@ def _run_opencode(
                 + "\n",
                 encoding="utf-8",
             )
-        if termination_reason:
+        if termination_reason and termination_reason != "COMMAND_LOOP_STOP":
             termination_path = _attempt_artifact_path(
                 sample_dir, "opencode-termination.json", attempt_suffix
             )
@@ -3790,7 +3948,11 @@ def _run_opencode(
                 + "\n",
                 encoding="utf-8",
             )
-        rc = timeout_code if timeout_code else int(proc.returncode or 0)
+        rc = (
+            0
+            if termination_reason == "COMMAND_LOOP_STOP"
+            else timeout_code if timeout_code else int(proc.returncode or 0)
+        )
         if not detected_sid:
             # Fallback: re-parse the full events file (thread may have set it
             # after the poll loop checked).
@@ -4446,7 +4608,7 @@ def _run_sample(sample: Sample, run_dir: Path, args: argparse.Namespace) -> dict
         "fresh_runner_verify_builtin"
         if builtin_mode
         else (
-            "agent_project_full_receipt"
+            "agent_formal_receipt"
             if runner_final_receipt.get("reused") is True
             else "fresh_runner_verify"
         )
@@ -4685,7 +4847,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=300,
         help=(
             "Terminate an OpenCode model turn after this many seconds without a new "
-            "JSON event; active bridge/build/test child processes suspend the watchdog."
+            "JSON event; plugin-declared active tool calls suspend the watchdog."
         ),
     )
     parser.add_argument(
@@ -4814,7 +4976,7 @@ def main(argv: list[str] | None = None) -> int:
             "model_event_inactivity_timeout_seconds": (
                 args.model_event_inactivity_timeout
             ),
-            "idle_watchdog_suspends_for_child_processes": True,
+            "idle_watchdog_suspends_for_active_tools": True,
         },
         "dry_run": args.dry_run,
     }

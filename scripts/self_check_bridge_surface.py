@@ -296,6 +296,25 @@ def main() -> int:
             smell_evidence="",
             output_detail="audit",
         ))
+
+        assert test_execution_calls == [True], test_execution_calls
+        test_execution_calls.clear()
+        smell_bridge.run_smell_guards = lambda *_args, **_kwargs: [{
+            "type": "long_method",
+            "success": False,
+            "outcome": "unresolved",
+            "details": {"reason": "CURRENT_DETECTOR_UNAVAILABLE"},
+        }]
+        unresolved_result = smell_bridge.cmd_verify(SimpleNamespace(
+            guard_progress_only=False,
+            focused_preflight_only=False,
+            skip_build_test=False,
+            run_build_test=True,
+            snapshot=False,
+            baseline_seal="controller-seal",
+            smell_evidence="",
+            output_detail="audit",
+        ))
     finally:
         smell_bridge._resolve = originals["resolve"]
         smell_bridge._checkpoint_context = originals["checkpoint"]
@@ -305,9 +324,13 @@ def main() -> int:
             "build_test"
         ]
         smell_bridge._finalize_verify_artifacts_and_output = originals["finalize"]
-    assert test_execution_calls == [True], test_execution_calls
+    assert test_execution_calls == [], test_execution_calls
     assert changed_test_result["status"] == "PASS", changed_test_result
     assert changed_test_result["test_changes"] is None, changed_test_result
+    assert unresolved_result["status"] == "CURRENT_DETECTOR_UNAVAILABLE", (
+        unresolved_result
+    )
+    assert unresolved_result["build_test_guard"] is None, unresolved_result
 
     receipt_artifacts = {
         "guard_evidence": "/tmp/artifacts/guard-evidence.json",
@@ -611,7 +634,7 @@ def main() -> int:
 
     print(
         "bridge-surface self-check: PASS commands=3 legacy_context_commands=0 "
-        "structured_status_precedes_text build_precedes_smell project_full=fresh-tests "
+        "structured_status_precedes_text unresolved_precedes_build project_full=fresh-tests "
         "timeout_classification=nonrepairable"
     )
     return 0

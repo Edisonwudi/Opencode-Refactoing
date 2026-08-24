@@ -155,12 +155,10 @@ def evaluate_long_parameter_list_guard(
 
     At capture, the location selects one declaration and the returned
     ``entity_identity`` freezes its owner, name, and parameter types.  At
-    verification, the exact declaration is measured first. A narrow identity
-    correlation follows same-owner/name signature edits, plus a rename only
-    in the same file when either exact parameter types or the frozen source
-    span agrees. It measures only
-    whether that correlated declaration is still long; successor design, API
-    migration, and behavior belong to later gates.
+    verification, the exact declaration is measured first. One frozen
+    declaration is followed only through exact stable identity or a unique
+    GumTree mapping. Missing baseline inputs are unresolved rather than
+    guessed from same-owner/name candidates.
     """
 
     try:
@@ -246,7 +244,6 @@ def evaluate_long_parameter_list_guard(
             and str(entity_identity.get("method") or "").strip()
             and _identity_line_span(entity_identity) is not None
         )
-        baseline_siblings = _baseline_sibling_overloads(entity_identity)
         if identity_complete and (
             entity_identity.get("profile_id") != LONG_PARAMETER_LIST_PROFILE_ID
             or entity_identity.get("lineage_contract")
@@ -311,17 +308,6 @@ def evaluate_long_parameter_list_guard(
                     "end_line": match.end_line,
                     "profile_id": LONG_PARAMETER_LIST_PROFILE_ID,
                     "lineage_contract": GUMTREE_LINEAGE_CONTRACT,
-                    # Retained as capture evidence for baseline audits. The
-                    # verification path below is GumTree-authoritative and
-                    # does not use peer scoring or quota consumption.
-                    "baseline_sibling_overload_identities": [
-                        item.witness()
-                        for item in sorted(parsed.callables, key=_callable_sort_key)
-                        if item != match
-                        and item.file == match.file
-                        and _same_frozen_owner(item.owner, match.owner)
-                        and _same_method(item.method, match.method)
-                    ],
                 }
             witness["target"] = match.witness()
             return _result(
@@ -332,190 +318,6 @@ def evaluate_long_parameter_list_guard(
                 ),
                 target_missing=False,
                 objectives={"parameter_count": parameter_count},
-                entity_identity=entity_identity,
-                witness=witness,
-                guard_violations=violations,
-            )
-
-        if identity_complete and baseline_commit:
-            lineage_scope = _parse_scope(
-                root,
-                tuple(sorted(set(parsed.files).union(explicit_lineage))),
-            )
-            lineage = _resolve_lpl_lineage(
-                root,
-                baseline_commit,
-                entity_identity,
-                lineage_scope,
-            )
-            witness["declaration_lineage"] = _lineage_witness(lineage)
-            if lineage.status == "unresolved":
-                violations.append(
-                    _violation(
-                        "TARGET_LINEAGE_UNRESOLVED",
-                        "GumTree could not establish one verifiable declaration successor",
-                        lineage_reason=lineage.reason,
-                        lineage_error=lineage.error,
-                    )
-                )
-                return _result(
-                    ok=False,
-                    target_match_count=0,
-                    target_smell_present=False,
-                    target_missing=False,
-                    objectives={},
-                    entity_identity=entity_identity,
-                    witness=witness,
-                    guard_violations=violations,
-                )
-            if lineage.status == "deleted":
-                return _result(
-                    ok=True,
-                    target_match_count=0,
-                    target_smell_present=False,
-                    target_missing=True,
-                    objectives={"parameter_count": 0},
-                    entity_identity=entity_identity,
-                    witness=witness,
-                    guard_violations=violations,
-                )
-            successor = _callable_for_lineage(
-                lineage_scope.callables,
-                lineage,
-            )
-            if successor is None:
-                violations.append(
-                    _violation(
-                        "TARGET_LINEAGE_UNRESOLVED",
-                        "GumTree successor does not resolve to one parsed declaration",
-                        lineage_reason="mapped_declaration_not_found",
-                    )
-                )
-                return _result(
-                    ok=False,
-                    target_match_count=0,
-                    target_smell_present=False,
-                    target_missing=False,
-                    objectives={},
-                    entity_identity=entity_identity,
-                    witness=witness,
-                    guard_violations=violations,
-                )
-            parameter_count = len(successor.parameter_types)
-            witness["target"] = successor.witness()
-            return _result(
-                ok=True,
-                target_match_count=1,
-                target_smell_present=(
-                    parameter_count >= LONG_PARAMETER_LIST_THRESHOLD
-                ),
-                target_missing=False,
-                objectives={"parameter_count": parameter_count},
-                entity_identity=entity_identity,
-                witness=witness,
-                guard_violations=violations,
-            )
-
-        raw_correlations = (
-            _lpl_correlations(
-                parsed.callables,
-                identity=entity_identity,
-                owner=owner_hint,
-                method=method_hint,
-                parameter_types=frozen_types,
-            )
-            if frozen_types
-            else []
-        )
-        correlations, sibling_filter, lineage_ambiguous = (
-            _exclude_baseline_sibling_overloads(
-                raw_correlations,
-                identity=entity_identity,
-                baseline_siblings=baseline_siblings or [],
-            )
-        )
-        if baseline_siblings:
-            witness["baseline_sibling_filter"] = sibling_filter
-        if lineage_ambiguous:
-            witness["identity_correlation"] = {
-                "candidate_count": len(raw_correlations),
-                "candidates": [
-                    {
-                        **item.witness(),
-                        "correlation": correlation,
-                    }
-                    for item, correlation in raw_correlations[:8]
-                ],
-                "preview_truncated": len(raw_correlations) > 8,
-            }
-            violations.append(
-                _violation(
-                    "TARGET_LINEAGE_AMBIGUOUS",
-                    "Long Parameter List target cannot be distinguished "
-                    "from a changed baseline sibling overload",
-                    correlation_candidate_count=len(raw_correlations),
-                )
-            )
-            return _result(
-                ok=False,
-                target_match_count=len(raw_correlations),
-                target_smell_present=False,
-                target_missing=False,
-                objectives={},
-                entity_identity=entity_identity,
-                witness=witness,
-                guard_violations=violations,
-            )
-        correlated_parameter_count = max(
-            (len(item.parameter_types) for item, _ in correlations),
-            default=0,
-        )
-        correlated_smell_present = (
-            correlated_parameter_count >= LONG_PARAMETER_LIST_THRESHOLD
-        )
-        if correlations:
-            witness["identity_correlation"] = {
-                "candidate_count": len(correlations),
-                "candidates": [
-                    {
-                        **item.witness(),
-                        "correlation": correlation,
-                    }
-                    for item, correlation in correlations[:8]
-                ],
-                "preview_truncated": len(correlations) > 8,
-            }
-        correlation_states = {
-            len(item.parameter_types) >= LONG_PARAMETER_LIST_THRESHOLD
-            for item, _ in correlations
-        }
-        if len(correlation_states) > 1:
-            violations.append(
-                _violation(
-                    "TARGET_AMBIGUOUS",
-                    "Long Parameter List identity correlation has mixed long and short candidates",
-                    correlation_candidate_count=len(correlations),
-                )
-            )
-            return _result(
-                ok=False,
-                target_match_count=len(correlations),
-                target_smell_present=False,
-                target_missing=False,
-                objectives={},
-                entity_identity=entity_identity,
-                witness=witness,
-                guard_violations=violations,
-            )
-        if correlated_smell_present:
-            return _result(
-                ok=True,
-                target_match_count=1,
-                target_smell_present=True,
-                target_missing=False,
-                objectives={
-                    "parameter_count": correlated_parameter_count
-                },
                 entity_identity=entity_identity,
                 witness=witness,
                 guard_violations=violations,
@@ -532,51 +334,96 @@ def evaluate_long_parameter_list_guard(
                 ok=False,
                 target_match_count=0,
                 target_smell_present=False,
-                target_missing=True,
+                target_missing=False,
                 objectives={},
                 entity_identity=entity_identity,
                 witness=witness,
                 guard_violations=violations,
             )
 
-        if not frozen_types:
+        if not identity_complete or not baseline_commit:
+            lineage = DeclarationLineage(
+                status="unresolved",
+                reason=(
+                    "baseline_identity_invalid"
+                    if not identity_complete
+                    else "baseline_commit_missing"
+                ),
+            )
+        else:
+            lineage_scope = _parse_scope(
+                root,
+                tuple(sorted(set(parsed.files).union(explicit_lineage))),
+            )
+            lineage = _resolve_lpl_lineage(
+                root,
+                baseline_commit,
+                entity_identity,
+                lineage_scope,
+            )
+        witness["declaration_lineage"] = _lineage_witness(lineage)
+        if lineage.status == "unresolved":
             violations.append(
                 _violation(
-                    "TARGET_NOT_FOUND",
-                    "Long Parameter List target declaration was not found",
+                    "TARGET_LINEAGE_UNRESOLVED",
+                    "GumTree could not establish one verifiable declaration successor",
+                    lineage_reason=lineage.reason,
+                    lineage_error=lineage.error,
                 )
             )
             return _result(
                 ok=False,
                 target_match_count=0,
                 target_smell_present=False,
-                target_missing=True,
+                target_missing=False,
                 objectives={},
                 entity_identity=entity_identity,
                 witness=witness,
                 guard_violations=violations,
             )
-
-        if correlations:
+        if lineage.status == "deleted":
             return _result(
                 ok=True,
-                target_match_count=1,
+                target_match_count=0,
                 target_smell_present=False,
-                target_missing=False,
-                objectives={
-                    "parameter_count": correlated_parameter_count
-                },
+                target_missing=True,
+                objectives={"parameter_count": 0},
                 entity_identity=entity_identity,
                 witness=witness,
                 guard_violations=violations,
             )
-
+        successor = _callable_for_lineage(
+            lineage_scope.callables,
+            lineage,
+        )
+        if successor is None:
+            violations.append(
+                _violation(
+                    "TARGET_LINEAGE_UNRESOLVED",
+                    "GumTree successor does not resolve to one parsed declaration",
+                    lineage_reason="mapped_declaration_not_found",
+                )
+            )
+            return _result(
+                ok=False,
+                target_match_count=0,
+                target_smell_present=False,
+                target_missing=False,
+                objectives={},
+                entity_identity=entity_identity,
+                witness=witness,
+                guard_violations=violations,
+            )
+        parameter_count = len(successor.parameter_types)
+        witness["target"] = successor.witness()
         return _result(
             ok=True,
-            target_match_count=0,
-            target_smell_present=False,
-            target_missing=True,
-            objectives={"parameter_count": 0},
+            target_match_count=1,
+            target_smell_present=(
+                parameter_count >= LONG_PARAMETER_LIST_THRESHOLD
+            ),
+            target_missing=False,
+            objectives={"parameter_count": parameter_count},
             entity_identity=entity_identity,
             witness=witness,
             guard_violations=violations,
@@ -701,17 +548,9 @@ def evaluate_data_clumps_guard(
             and method_name_count >= DATA_CLUMPS_METHOD_NAME_THRESHOLD
         )
         parse_unresolved = _parse_recovery_unresolved(parse_recoveries)
-        if residual_group_present:
-            violations.append(
-                _violation(
-                    "DATA_CLUMPS_RESIDUAL_GROUP_REMAINS",
-                    "The frozen parameter group remains above every product threshold after the target declaration disappeared",
-                    occurrence_count=occurrence_count,
-                    class_count=class_count,
-                    method_name_count=method_name_count,
-                )
-            )
-        elif parse_unresolved and not target_smell_present:
+        if parse_unresolved and not (
+            target_smell_present or residual_group_present
+        ):
             violations.append(
                 _violation(
                     "TARGET_PARSE_UNRESOLVED",
@@ -1478,276 +1317,6 @@ def _callable_for_lineage(
         and item.end_line == declaration.end_line
     ]
     return matches[0] if len(matches) == 1 else None
-
-
-def _baseline_sibling_overloads(
-    identity: Mapping[str, Any],
-) -> list[dict[str, Any]] | None:
-    raw = identity.get("baseline_sibling_overload_identities")
-    if not isinstance(raw, list):
-        return None
-    siblings: list[dict[str, Any]] = []
-    for item in raw:
-        if not isinstance(item, Mapping):
-            return None
-        parameter_types = item.get("parameter_types")
-        if (
-            not isinstance(parameter_types, list)
-            or not str(item.get("file") or "").strip()
-            or not str(item.get("class") or "").strip()
-            or not str(item.get("method") or "").strip()
-            or _identity_line_span(item) is None
-        ):
-            return None
-        siblings.append(dict(item))
-    return siblings
-
-
-def _exclude_baseline_sibling_overloads(
-    correlations: Sequence[tuple[_JavaCallable, str]],
-    *,
-    identity: Mapping[str, Any],
-    baseline_siblings: Sequence[Mapping[str, Any]],
-) -> tuple[list[tuple[_JavaCallable, str]], dict[str, Any], bool]:
-    """Remove c000 sibling overloads before following a target successor.
-
-    Stable file/owner/name/type identity is consumed first. A peer that was
-    edited in place or renamed/moved is then correlated by its frozen span or
-    parameter identity. If only an equal-or-smaller number of unknown current
-    candidates remains, lineage is ambiguous rather than consumed into PASS.
-    Quota applies only when target evidence exists or unknown candidates exceed
-    the remaining baseline peer count.
-    """
-    remaining = set(range(len(correlations)))
-    unmatched_siblings: list[Mapping[str, Any]] = []
-    target_span = _identity_line_span(identity)
-    target_file = str(identity.get("file") or "").strip()
-    target_owner = str(identity.get("class") or "").strip()
-    target_method = str(identity.get("method") or "").strip()
-    target_types = _type_tuple(identity.get("parameter_types"))
-
-    def exact_peer_match(item: _JavaCallable, peer: Mapping[str, Any]) -> bool:
-        return bool(
-            item.file == str(peer.get("file") or "")
-            and _same_frozen_owner(item.owner, str(peer.get("class") or ""))
-            and item.method == str(peer.get("method") or "")
-            and _same_frozen_types(
-                item.parameter_types,
-                _type_tuple(peer.get("parameter_types")),
-            )
-        )
-
-    def peer_score(item: _JavaCallable, peer: Mapping[str, Any]) -> int:
-        peer_span = _identity_line_span(peer)
-        same_file = item.file == str(peer.get("file") or "")
-        same_owner = _same_frozen_owner(
-            item.owner,
-            str(peer.get("class") or ""),
-        )
-        same_method = item.method == str(peer.get("method") or "")
-        peer_types = _type_tuple(peer.get("parameter_types"))
-        exact_types = _same_frozen_types(item.parameter_types, peer_types)
-        span_overlap = bool(
-            same_file
-            and peer_span is not None
-            and item.begin_line <= peer_span[1]
-            and peer_span[0] <= item.end_line
-        )
-        return (
-            8 * int(exact_types)
-            + 6 * int(span_overlap)
-            + 4 * int(same_file)
-            + 4 * int(same_owner)
-            + 2 * int(same_method)
-            + int(len(item.parameter_types) == len(peer_types))
-        )
-
-    def strong_peer_candidate(
-        item: _JavaCallable,
-        peer: Mapping[str, Any],
-    ) -> bool:
-        peer_span = _identity_line_span(peer)
-        same_file = item.file == str(peer.get("file") or "")
-        same_owner = _same_frozen_owner(
-            item.owner,
-            str(peer.get("class") or ""),
-        )
-        exact_types = _same_frozen_types(
-            item.parameter_types,
-            _type_tuple(peer.get("parameter_types")),
-        )
-        span_overlap = bool(
-            same_file
-            and peer_span is not None
-            and item.begin_line <= peer_span[1]
-            and peer_span[0] <= item.end_line
-        )
-        return span_overlap or (exact_types and (same_file or same_owner))
-
-    def target_score(item: _JavaCallable) -> int:
-        span_overlap = bool(
-            item.file == target_file
-            and target_span is not None
-            and item.begin_line <= target_span[1]
-            and target_span[0] <= item.end_line
-        )
-        return (
-            8 * int(_same_frozen_types(item.parameter_types, target_types))
-            + 6 * int(span_overlap)
-            + 4 * int(item.file == target_file)
-            + 4 * int(_same_frozen_owner(item.owner, target_owner))
-            + 2 * int(item.method == target_method)
-            + int(len(item.parameter_types) == len(target_types))
-        )
-
-    def target_candidate(item: _JavaCallable) -> bool:
-        if _same_frozen_types(item.parameter_types, target_types):
-            return True
-        if (
-            target_span is not None
-            and item.file == target_file
-            and item.begin_line == target_span[0]
-        ):
-            return True
-        strongest_peer = max(
-            (peer_score(item, peer) for peer in baseline_siblings),
-            default=0,
-        )
-        return target_score(item) > strongest_peer
-
-    for peer in baseline_siblings:
-        exact = [
-            index
-            for index in remaining
-            if exact_peer_match(correlations[index][0], peer)
-        ]
-        if exact:
-            remaining.remove(
-                min(
-                    exact,
-                    key=lambda index: _callable_sort_key(
-                        correlations[index][0]
-                    ),
-                )
-            )
-        else:
-            unmatched_siblings.append(peer)
-
-    still_unmatched: list[Mapping[str, Any]] = []
-    for peer in unmatched_siblings:
-        candidates = [
-            index
-            for index in remaining
-            if not target_candidate(correlations[index][0])
-            and strong_peer_candidate(correlations[index][0], peer)
-        ]
-        if candidates:
-            selected = min(
-                candidates,
-                key=lambda index: (
-                    -peer_score(correlations[index][0], peer),
-                    _callable_sort_key(correlations[index][0]),
-                ),
-            )
-            remaining.remove(selected)
-        else:
-            still_unmatched.append(peer)
-
-    quota_candidates = sorted(
-        (
-            index
-            for index in remaining
-            if not target_candidate(correlations[index][0])
-        ),
-        key=lambda index: _callable_sort_key(correlations[index][0]),
-    )
-    known_target_candidates = [
-        index
-        for index in remaining
-        if target_candidate(correlations[index][0])
-    ]
-    lineage_ambiguous = bool(
-        still_unmatched
-        and quota_candidates
-        and not known_target_candidates
-        and len(quota_candidates) <= len(still_unmatched)
-    )
-    if not lineage_ambiguous:
-        for index in quota_candidates[: len(still_unmatched)]:
-            remaining.remove(index)
-
-    kept = [
-        correlations[index]
-        for index in sorted(
-            remaining,
-            key=lambda index: _callable_sort_key(correlations[index][0]),
-        )
-    ]
-    return kept, {
-        "baseline_sibling_count": len(baseline_siblings),
-        "raw_candidate_count": len(correlations),
-        "excluded_baseline_sibling_count": len(correlations) - len(kept),
-        "remaining_candidate_count": len(kept),
-        "unknown_candidate_count": len(quota_candidates),
-        "lineage_ambiguous": lineage_ambiguous,
-    }, lineage_ambiguous
-
-
-def _lpl_correlations(
-    callables: Sequence[_JavaCallable],
-    *,
-    identity: Mapping[str, Any],
-    owner: str,
-    method: str,
-    parameter_types: Sequence[str],
-) -> list[tuple[_JavaCallable, str]]:
-    frozen_file = str(identity.get("file") or "").strip()
-    frozen_span = _identity_line_span(identity)
-    output: list[tuple[_JavaCallable, str, bool, bool]] = []
-    for item in callables:
-        if not _same_frozen_owner(item.owner, owner):
-            continue
-        same_file = bool(frozen_file and item.file == frozen_file)
-        span_overlap = bool(
-            same_file
-            and frozen_span is not None
-            and item.begin_line <= frozen_span[1]
-            and frozen_span[0] <= item.end_line
-        )
-        exact_types = _same_frozen_types(
-            item.parameter_types,
-            parameter_types,
-        )
-        correlation = ""
-        if _same_method(item.method, method):
-            correlation = "same_owner_name"
-        elif (
-            same_file
-            and (exact_types or span_overlap)
-        ):
-            correlation = (
-                "renamed_exact_signature"
-                if exact_types
-                else "renamed_at_frozen_span"
-            )
-        if correlation:
-            output.append(
-                (item, correlation, span_overlap, exact_types)
-            )
-    overlapping = [item for item in output if item[2]]
-    if len(overlapping) == 1:
-        output = overlapping
-    else:
-        exact = [item for item in output if item[3]]
-        if len(exact) == 1:
-            output = exact
-    return [
-        (item, correlation)
-        for item, correlation, _, _ in sorted(
-            output,
-            key=lambda pair: _callable_sort_key(pair[0]),
-        )
-    ]
 
 
 def _same_types(actual: Sequence[str], expected: Sequence[str]) -> bool:

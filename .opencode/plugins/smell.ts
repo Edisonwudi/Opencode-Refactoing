@@ -213,12 +213,14 @@ const COMMAND_LOOP_STATE_ENV = "SMELL_COMMAND_LOOP_STATE_JSON"
 const BASELINE_CONTEXT_FILE_ENV = "SMELL_BASELINE_CONTEXT_FILE"
 const CONTROLLER_CONTEXT_AUDIT_FILE_ENV = "SMELL_CONTROLLER_CONTEXT_AUDIT_FILE"
 const MODEL_STREAM_HEARTBEAT_FILE_ENV = "SMELL_MODEL_STREAM_HEARTBEAT_FILE"
+const TOOL_ACTIVITY_FILE_ENV = "SMELL_TOOL_ACTIVITY_FILE"
 const COMMAND_SESSION_STATE_ROOT_ENV = "SMELL_SESSION_STATE_ROOT"
 const COMMAND_SESSION_STATE_SCHEMA = "smell.session-command-state/v1"
 const COMMAND_SESSION_LINEAGE_SCHEMA = "smell.session-lineage/v1"
 const FORMAL_VERIFICATION_RECEIPT_SCHEMA = "smell.formal-verification-receipt/v2"
 const IDEA_PROTOCOL_RECEIPT_SCHEMA = "smell.idea-protocol-receipt/v1"
 const INITIAL_VERIFY_INSTRUCTION = "Call smell_verify now using the frozen command identity."
+const INITIAL_EDIT_INSTRUCTION = "Make one coherent production edit, then call smell_verify."
 const FRESH_CONFIRMATION_INSTRUCTION = "Do not edit the candidate; call smell_verify again for one fresh confirmation."
 const DEADLINE_EXIT_CODE = 124
 const DEADLINE_TERM_GRACE_MS = 1000
@@ -392,6 +394,11 @@ const SMELL_IDLE_CONTINUE_PREFIX = "[smell-auto-continue"
 const IDLE_CONTINUE_STATE_TTL_MS = 30 * 60 * 1000
 const DIRECT_BUILD_COMMAND_RE =
   /(?:^|[;&|]\s*)(?:[A-Za-z_][A-Za-z0-9_]*=[^\s]+\s+)*(?:\.\/)?(?:mvnw|mvn|gradlew|gradle)\b/
+const NON_JAVA_BUILD_TEST_COMMAND_RE =
+  /^(?:(?:(?:[^\s;&|]+\/)?env|command)\s+|[A-Za-z_][A-Za-z0-9_]*=(?:"[^"\n]*"|'[^'\n]*'|[^\s;&|]*)\s+)*(?:(?:[^\s;&|]+\/)?python3?\s+(?:-m\s+)?(?:pytest|unittest|nose2?|tox|nox|coverage|compileall|build)\b|(?:[^\s;&|]+\/)?(?:pytest|py\.test|unittest|nose2?|tox|nox|ctest|cmake|make|gmake|ninja|meson|bazel|buck|gcc|g\+\+|clang|clang\+\+|cc|c\+\+)\b|\.\/configure\b)/i
+const CANDIDATE_SOURCE_PATH_RE = /\.(?:py|pyi|c|h|cc|cpp|cxx|hh|hpp|hxx)\b/i
+const SHELL_SOURCE_MUTATION_RE =
+  /(?:^|\s)(?:sed\s+-i(?:\.[^\s]+)?|perl\s+-[^\s]*i[^\s]*|touch|rm|mv|cp|install|truncate)\b|(?:^|[^<])>{1,2}|(?:^|\s)tee\b|\b(?:write_text|write_bytes|open\([^\n]*,[^\n]*["']w)/i
 const CAPPED_BUILD_COMMAND_RE =
   /^((?:(?:(?:[^\s;&|]+\/)?env|command)\s+|[A-Za-z_][A-Za-z0-9_]*=(?:"[^"\n]*"|'[^'\n]*'|[^\s;&|]*)\s+)*)(?:[^\s;&|]+\/)?(cmake|gmake|make|ninja)\b(.*)/
 const SHELL_LC_COMMAND_RE =
@@ -693,6 +700,26 @@ function explicitBuildParallelismViolation(
     }
   }
   return undefined
+}
+
+function restrictedCandidateShellAction(command: string): "build_test" | "source_rewrite" | "" {
+  const candidates = [command]
+  const seen = new Set<string>()
+  for (let index = 0; index < candidates.length; index += 1) {
+    const candidate = candidates[index]
+    if (seen.has(candidate)) continue
+    seen.add(candidate)
+    for (const segment of executableShellSegments(candidate)) {
+      const shellMatch = segment.match(SHELL_LC_COMMAND_RE)
+      const nested = String(shellMatch?.[2] ?? shellMatch?.[3] ?? "").trim()
+      if (nested) candidates.push(nested)
+      if (NON_JAVA_BUILD_TEST_COMMAND_RE.test(segment)) return "build_test"
+      if (CANDIDATE_SOURCE_PATH_RE.test(segment) && SHELL_SOURCE_MUTATION_RE.test(segment)) {
+        return "source_rewrite"
+      }
+    }
+  }
+  return ""
 }
 
 function shouldPluginHandleSessionIdle(
@@ -2868,8 +2895,8 @@ function checkpointTargetIdentityPrompt(smell: string, payload: Record<string, u
       )
     }
     lines.push("- This budget is planning and diagnostic information only. The smell verdict is decided solely by whether the frozen target-Guard finding remains; configured build/test verification is an independent final gate.")
-    lines.push("- After one coherent production edit, call smell_verify. While the source Guard is still above the passing route, it performs the source check and, only when the project manifest declares one, an isolated focused preflight; it cannot accept the sample or execute project_full.")
-    lines.push("- Follow focused_preflight diagnostics first when present; otherwise follow source_guard_feedback. Do not manually run a heavy project build in the candidate source tree.")
+    lines.push("- After one coherent production edit, call smell_verify. While the source Guard is still above the passing route, it returns source_guard_feedback only and does not execute build or test commands.")
+    lines.push("- Follow source_guard_feedback before the next edit. Do not manually run a heavy project build in the candidate source tree.")
     lines.push("- Once the source Guard crosses a passing route, the same smell_verify call advances to final acceptance under the controller-owned verification mode.")
   }
   lines.push("- The frozen target Guard, production-edit gate, and build/test result are the acceptance authority; do not scan or rewrite unrelated sources.")
@@ -2919,8 +2946,8 @@ function commandControllerSystemContext(
     lines.push(
       "",
       "Candidate source-tree tool contract:",
-      "- Bash is disabled for this controller-managed project_full Python/C/C++ session.",
-      "- Use read, grep, glob, or list for inspection and edit, write, patch, or apply_patch for source changes.",
+      "- Read-only shell investigation is allowed in this controller-managed project_full Python/C/C++ session.",
+      "- Do not run build/test commands or rewrite source through bash; use edit, write, patch, or apply_patch for source changes.",
       "- Call smell_verify for every compile or test; it owns final project_full verification after the source Guard passes.",
     )
   }
@@ -2949,8 +2976,8 @@ function newCommandLoopState(
     startedAt,
     control: {
       generation: 0,
-      decision: "verify_required",
-      instruction: INITIAL_VERIFY_INSTRUCTION,
+      decision: "continue",
+      instruction: INITIAL_EDIT_INSTRUCTION,
       terminationReason: "",
     },
     smellVerifyCycleCount: 0,
@@ -3430,6 +3457,51 @@ type ModelStreamHeartbeatState = {
 
 const modelStreamHeartbeatStates = new Map<string, ModelStreamHeartbeatState>()
 let modelStreamHeartbeatWriteSequence = 0
+
+const activeToolCalls = new Map<string, Map<string, string>>()
+let toolActivityWriteSequence = 0
+
+function recordToolActivity(
+  sessionID: string,
+  callID: string,
+  toolName: string,
+  active: boolean,
+  file: string | undefined,
+): void {
+  if (!file || !sessionID || !callID) return
+  const calls = activeToolCalls.get(sessionID) || new Map<string, string>()
+  if (active) {
+    calls.set(callID, toolName)
+    activeToolCalls.set(sessionID, calls)
+  } else {
+    calls.delete(callID)
+    if (calls.size > 0) activeToolCalls.set(sessionID, calls)
+    else activeToolCalls.delete(sessionID)
+  }
+  const allCalls = Array.from(activeToolCalls.values()).flatMap((items) => Array.from(items.entries()))
+  const directory = path.dirname(file)
+  mkdirSync(directory, { recursive: true, mode: 0o700 })
+  toolActivityWriteSequence += 1
+  const temporary = `${file}.${process.pid}.${toolActivityWriteSequence}.tmp`
+  try {
+    writeFileSync(temporary, `${safeJsonStringify({
+      schema_version: 1,
+      source: "opencode_plugin_tool_lifecycle",
+      tool_active: allCalls.length > 0,
+      active_call_count: allCalls.length,
+      active_tools: Array.from(new Set(allCalls.map(([, name]) => name))).sort(),
+      updated_at_epoch_ms: Date.now(),
+    })}\n`, {
+      encoding: "utf8",
+      flag: "wx",
+      mode: 0o600,
+    })
+    renameSync(temporary, file)
+    chmodSync(file, 0o600)
+  } finally {
+    if (existsSync(temporary)) unlinkSync(temporary)
+  }
+}
 
 function recordModelStreamDelta(event: unknown, file: string | undefined): void {
   if (!file) return
@@ -4166,7 +4238,6 @@ function applyGuardProgressDecision(
     observation.metricDeficit,
     observation.structuralFailureCount,
     observation.blockerCodes.join("|"),
-    observation.candidateRevision,
   ].join(":")
   if (state.lastFailureFingerprint === progressFingerprint) {
     state.noProgressCount += 1
@@ -4233,6 +4304,40 @@ function applyGuardProgressDecision(
     payload,
     failureCategory: "GUARD_PROGRESS_REQUIRED",
   }
+}
+
+function applyGuardUnresolvedDecision(
+  normalized: { output: string; metadata: Record<string, unknown> },
+  state: CommandLoopState,
+): PreparedLoopOutput | null {
+  let payload: Record<string, unknown>
+  try {
+    payload = JSON.parse(normalized.output) as Record<string, unknown>
+  } catch {
+    return null
+  }
+  if (
+    payload.status !== "GUARD_PROGRESS_UNRESOLVED"
+    || payload.source_guard_outcome !== "unresolved"
+    || payload.ready_for_project_full !== false
+  ) return null
+  const elapsedSeconds = Math.max(0, Math.floor((Date.now() - state.startedAt) / 1000))
+  const loop = buildLoopDecision(state, {
+    decision: "stop",
+    terminationReason: "GUARD_PROGRESS_UNRESOLVED",
+    elapsedSeconds,
+    failureCategory: "GUARD_PROGRESS_UNRESOLVED",
+    failureGroup: "controller",
+    instruction: "",
+  })
+  payload.accepted = false
+  payload.resolution = "unresolved"
+  payload.loop = loop
+  advanceCommandControl(state, loop)
+  latchCommandTerminal(state, payload, loop, "cheap_guard")
+  normalized.output = safeJsonStringify(payload)
+  normalized.metadata.loop = toJsonSafe(loop)
+  return { payload, failureCategory: "GUARD_PROGRESS_UNRESOLVED" }
 }
 
 export const SmellPlugin: Plugin = async ({ worktree, client }) => {
@@ -4477,13 +4582,13 @@ export const SmellPlugin: Plugin = async ({ worktree, client }) => {
     return state?.terminalReceipt ? state : undefined
   }
   const commonShape = {
-    projectRoot: tool.schema.string().describe("Absolute path to the source project root."),
+    projectRoot: tool.schema.string().optional().describe("Optional compatibility field; the active command owns the project root."),
     language: tool.schema
-      .enum(["java"])
+      .string()
       .optional()
-      .describe("Optional source language. Omit to infer from the target file extension."),
-    smell: tool.schema.string().describe("Smell type, for example feature_envy or long_method."),
-    location: tool.schema.string().describe("Location string, for example src/main/java/Foo.java:88."),
+      .describe("Optional compatibility field; the active command owns the source language."),
+    smell: tool.schema.string().optional().describe("Optional compatibility field; the active command owns the smell type."),
+    location: tool.schema.string().optional().describe("Optional compatibility field; the active command owns the target location."),
     targetContextJson: tool.schema
       .string()
       .optional()
@@ -4578,7 +4683,7 @@ export const SmellPlugin: Plugin = async ({ worktree, client }) => {
         verificationMode: tool.schema
           .enum(["sample_optimized", "project_full"])
           .optional()
-          .describe("Verification mode. Defaults to project_full; every PASS runs configured build/test."),
+          .describe("Optional compatibility field; the active command owns the verification mode."),
         noSnapshot: tool.schema.boolean().optional().describe("Do not include git status and source diff snapshot."),
       },
       async execute(args, context) {
@@ -4696,12 +4801,32 @@ export const SmellPlugin: Plugin = async ({ worktree, client }) => {
             && progressPayload?.checkpoint_required === true
             && progressPayload?.source_guard_passed == null
             && progressPayload?.source_guard_outcome === "unresolved"
-            && progressPayload?.ready_for_project_full === true
+            && progressPayload?.ready_for_project_full === false
             && progressPayload?.project_full_executed === false
             && typeof progressPayload?.focused_preflight_declared === "boolean"
             && typeof progressPayload?.focused_preflight_eligible === "boolean"
           )
-          if (!progressPassed && !progressUnresolved) {
+          if (progressUnresolved) {
+            const normalized = normalizeToolResult(name, progressResult)
+            let preparedOutput: PreparedLoopOutput | null | undefined
+            if (commandState) {
+              preparedOutput = applyGuardUnresolvedDecision(normalized, commandState)
+              if (!preparedOutput) {
+                preparedOutput = applyProtocolTerminalDecision(normalized, commandState, {
+                  status: "GUARD_PROGRESS_PROTOCOL_INVALID",
+                  failureCategory: "GUARD_PROGRESS_PROTOCOL_INVALID",
+                  message: "The unresolved source Guard result was internally inconsistent.",
+                })
+              }
+              persistAndArmCommandState(sessionID, commandState)
+              normalized.metadata.command_loop_state = toJsonSafe(
+                commandLoopStateSnapshot(commandState),
+              )
+            }
+            attachAutoContinuation(normalized, preparedOutput)
+            return normalized
+          }
+          if (!progressPassed) {
             const progressRequired = Boolean(
               progressResult.exitCode === 0
               && progressPayload?.schema_version === "smell.guard-progress/v1"
@@ -4993,6 +5118,9 @@ export const SmellPlugin: Plugin = async ({ worktree, client }) => {
 
     "tool.execute.before": async (input, output) => {
       const sessionID = typeof input.sessionID === "string" ? input.sessionID : ""
+      const toolActivityFile = envDefault(TOOL_ACTIVITY_FILE_ENV)
+      recordToolActivity(sessionID, input.callID, input.tool, true, toolActivityFile)
+      try {
       const terminalState = terminalStateForSession(sessionID)
       const terminalMutationTools = new Set([
         "bash",
@@ -5067,13 +5195,15 @@ export const SmellPlugin: Plugin = async ({ worktree, client }) => {
         isProtectedProjectFullCandidateShellSession(commandState)
         || inheritedShellProtection
       ) {
-        throw new Error(
-          "SMELL_CANDIDATE_SHELL_FORBIDDEN: controller-managed project_full "
-          + "Python/C/C++ sessions do not execute bash in the candidate source tree. "
-          + "Use read, grep, glob, or list for inspection; use edit, write, patch, or "
-          + "apply_patch for source changes; call smell_verify for every compile or test. "
-          + "smell_verify runs final verification in a disposable worktree after the source Guard passes.",
-        )
+        const restrictedAction = restrictedCandidateShellAction(command)
+        if (restrictedAction) {
+          throw new Error(
+            "SMELL_CANDIDATE_SHELL_FORBIDDEN: controller-managed project_full "
+            + `Python/C/C++ sessions do not run ${restrictedAction === "build_test" ? "build/test commands" : "source rewrites"} through bash. `
+            + "Read-only shell investigation is allowed; use edit, write, patch, or apply_patch "
+            + "for source changes and call smell_verify for every compile or test.",
+          )
+        }
       }
       const buildJobLimit = controllerBuildJobLimit()
       if (buildJobLimit && isCappedCheckpointBuildSession(commandState)) {
@@ -5098,6 +5228,20 @@ export const SmellPlugin: Plugin = async ({ worktree, client }) => {
       if (rewritesJava) {
         throw new Error("Java source rewrites should use OpenCode edit tools, not shell text rewriting.")
       }
+      } catch (error) {
+        recordToolActivity(sessionID, input.callID, input.tool, false, toolActivityFile)
+        throw error
+      }
+    },
+
+    "tool.execute.after": async (input, _output) => {
+      recordToolActivity(
+        input.sessionID,
+        input.callID,
+        input.tool,
+        false,
+        envDefault(TOOL_ACTIVITY_FILE_ENV),
+      )
     },
 
     "command.execute.before": async (input, _output) => {
@@ -5195,58 +5339,74 @@ export const SmellPlugin: Plugin = async ({ worktree, client }) => {
         }
       }
       if (policy.checkpoint_required) {
-        const baselineResult = await runBridge(worktree, [
-          "capture-baseline",
-          ...commonArgs({
-            projectRoot: String(identity.projectRoot),
-            projectOverrideRoot: identity.projectOverrideRoot,
-            language: identity.language,
-            smell: String(identity.smell),
-            location: String(identity.location),
-            targetContextJson: identity.targetContextJson,
-            verificationMode: policy.verification_mode,
-            sampleTestLocation: identity.sampleTestLocation,
-            sampleTestCommand: identity.sampleTestCommand,
-            buildCommand: identity.buildCommand,
-            projectTestCommand: identity.projectTestCommand,
-            verificationCwd: identity.verificationCwd,
-            verificationCommandSource: identity.verificationCommandSource,
-            sampleTestSource: identity.sampleTestSource,
-          }),
-          "--output-detail",
-          "decision",
-        ], commandDeadlineEpochMs(commandState))
-        if (commandState.terminalReceipt) {
-          throw new Error("SAMPLE_DEADLINE_REACHED: baseline capture exceeded the plugin-owned deadline")
-        }
-        const baselinePayload = baselineResult.json as Record<string, unknown> | null
-        if (baselineResult.exitCode !== 0 || !baselinePayload || baselinePayload.success !== true) {
-          const normalized = normalizeToolResult("Checkpoint baseline capture", baselineResult)
-          applyProtocolTerminalDecision(normalized, commandState, {
-            status: "CHECKPOINT_BASELINE_CAPTURE_FAILED",
-            failureCategory: "CHECKPOINT_BASELINE_CAPTURE_FAILED",
-            message: "The plugin-owned checkpoint baseline could not be captured.",
-          })
-          persistAndArmCommandState(input.sessionID, commandState)
-          throw new Error(
-            `CHECKPOINT_BASELINE_CAPTURE_FAILED: ${truncateText(baselineResult.stderr || baselineResult.stdout)}`,
+        const runnerBaselineSeal = String(process.env.SMELL_BATCH_RUN || "").trim() === "1"
+          ? envDefault("SMELL_BASELINE_SEAL")
+          : undefined
+        const runnerBaselineContextFile = runnerBaselineSeal
+          ? envDefault(BASELINE_CONTEXT_FILE_ENV)
+          : undefined
+        if (runnerBaselineSeal && runnerBaselineContextFile) {
+          commandBaselineSeals.set(input.sessionID, runnerBaselineSeal)
+          commandState.targetIdentityContext = checkpointTargetIdentityContextFromFile(
+            identity.smell,
+            runnerBaselineContextFile,
           )
-        }
-        const baselineSeal = String(baselinePayload.baseline_seal || "").trim()
-        if (!baselineSeal) {
-          const normalized = normalizeToolResult("Checkpoint baseline capture", baselineResult)
-          applyProtocolTerminalDecision(normalized, commandState, {
-            status: "CHECKPOINT_BASELINE_CAPTURE_FAILED",
-            failureCategory: "CHECKPOINT_BASELINE_CAPTURE_FAILED",
-            message: "The plugin-owned checkpoint baseline seal is missing.",
-          })
+          metadata.initialization = "ready"
           persistAndArmCommandState(input.sessionID, commandState)
-          throw new Error("CHECKPOINT_BASELINE_CAPTURE_FAILED: controller baseline seal is missing")
+        } else {
+          const baselineResult = await runBridge(worktree, [
+            "capture-baseline",
+            ...commonArgs({
+              projectRoot: String(identity.projectRoot),
+              projectOverrideRoot: identity.projectOverrideRoot,
+              language: identity.language,
+              smell: String(identity.smell),
+              location: String(identity.location),
+              targetContextJson: identity.targetContextJson,
+              verificationMode: policy.verification_mode,
+              sampleTestLocation: identity.sampleTestLocation,
+              sampleTestCommand: identity.sampleTestCommand,
+              buildCommand: identity.buildCommand,
+              projectTestCommand: identity.projectTestCommand,
+              verificationCwd: identity.verificationCwd,
+              verificationCommandSource: identity.verificationCommandSource,
+              sampleTestSource: identity.sampleTestSource,
+            }),
+            "--output-detail",
+            "decision",
+          ], commandDeadlineEpochMs(commandState))
+          if (commandState.terminalReceipt) {
+            throw new Error("SAMPLE_DEADLINE_REACHED: baseline capture exceeded the plugin-owned deadline")
+          }
+          const baselinePayload = baselineResult.json as Record<string, unknown> | null
+          if (baselineResult.exitCode !== 0 || !baselinePayload || baselinePayload.success !== true) {
+            const normalized = normalizeToolResult("Checkpoint baseline capture", baselineResult)
+            applyProtocolTerminalDecision(normalized, commandState, {
+              status: "CHECKPOINT_BASELINE_CAPTURE_FAILED",
+              failureCategory: "CHECKPOINT_BASELINE_CAPTURE_FAILED",
+              message: "The plugin-owned checkpoint baseline could not be captured.",
+            })
+            persistAndArmCommandState(input.sessionID, commandState)
+            throw new Error(
+              `CHECKPOINT_BASELINE_CAPTURE_FAILED: ${truncateText(baselineResult.stderr || baselineResult.stdout)}`,
+            )
+          }
+          const baselineSeal = String(baselinePayload.baseline_seal || "").trim()
+          if (!baselineSeal) {
+            const normalized = normalizeToolResult("Checkpoint baseline capture", baselineResult)
+            applyProtocolTerminalDecision(normalized, commandState, {
+              status: "CHECKPOINT_BASELINE_CAPTURE_FAILED",
+              failureCategory: "CHECKPOINT_BASELINE_CAPTURE_FAILED",
+              message: "The plugin-owned checkpoint baseline seal is missing.",
+            })
+            persistAndArmCommandState(input.sessionID, commandState)
+            throw new Error("CHECKPOINT_BASELINE_CAPTURE_FAILED: controller baseline seal is missing")
+          }
+          commandBaselineSeals.set(input.sessionID, baselineSeal)
+          commandState.targetIdentityContext = checkpointTargetIdentityPrompt(identity.smell, baselinePayload)
+          metadata.initialization = "ready"
+          persistAndArmCommandState(input.sessionID, commandState)
         }
-        commandBaselineSeals.set(input.sessionID, baselineSeal)
-        commandState.targetIdentityContext = checkpointTargetIdentityPrompt(identity.smell, baselinePayload)
-        metadata.initialization = "ready"
-        persistAndArmCommandState(input.sessionID, commandState)
       }
       if (isProtectedProjectFullCandidateShellSession(commandState)) {
         markProtectedShellLineage(input.sessionID)
@@ -5314,6 +5474,7 @@ export const SmellPlugin: Plugin = async ({ worktree, client }) => {
             commandSessionParents.delete(sessionID)
             protectedShellLineage.delete(sessionID)
             modelStreamHeartbeatStates.delete(sessionID)
+            activeToolCalls.delete(sessionID)
             deleteCommandSessionState(sessionID)
             deleteCommandSessionLineage(sessionID)
           }
