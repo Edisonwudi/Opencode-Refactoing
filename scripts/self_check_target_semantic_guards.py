@@ -334,6 +334,31 @@ def _god_class_with_shared_context(name: str) -> str:
     )
 
 
+def _god_class_with_exposed_owner_state(name: str) -> str:
+    methods: list[str] = []
+    for index in range(10):
+        field = "exposedState" if index < 5 else "internalState"
+        extra_branch = "    if (value > 2) value--;\n" if index < 5 else ""
+        methods.append(
+            f"  void responsibility{index}(int value) {{\n"
+            "    if (value > 0) value--;\n"
+            "    if (value > 1) value--;\n"
+            + extra_branch
+            + f"    value += this.{field};\n"
+            "  }"
+        )
+    padding = "\n".join("  // exposed-state calibration" for _ in range(80))
+    return (
+        f"class {name} {{\n"
+        "  public int exposedState;\n"
+        "  int internalState;\n"
+        + "\n".join(methods)
+        + "\n"
+        + padding
+        + "\n}\n"
+    )
+
+
 def _god_class_with_coordinator_hub(
     name: str,
     *,
@@ -887,6 +912,62 @@ def main() -> int:
         ), shared_context_feedback
         assert "sharedContext" in shared_context_feedback["next_action"], (
             shared_context_feedback
+        )
+
+        exposed_state_source = (
+            project / "src/main/java/ExposedOwnerStateGodClass.java"
+        )
+        _write(
+            exposed_state_source,
+            _god_class_with_exposed_owner_state("ExposedOwnerStateGodClass"),
+        )
+        exposed_state_baseline = _call_scoped(
+            "god_class",
+            capture_target_semantic_guard,
+            project,
+            "src/main/java/ExposedOwnerStateGodClass.java:class=ExposedOwnerStateGodClass",
+            {"target_class": "ExposedOwnerStateGodClass"},
+            [exposed_state_source.relative_to(project)],
+            expected_files=[exposed_state_source],
+        )
+        _assert_capture(exposed_state_baseline)
+        exposed_state_cluster = next(
+            item
+            for item in exposed_state_baseline["responsibility_clusters"]
+            if item["retained_owner_fields"]
+        )
+        assert exposed_state_cluster["fields"] == [], exposed_state_cluster
+        assert exposed_state_cluster["retained_owner_fields"] == [{
+            "name": "exposedState",
+            "type": "int",
+            "reason": "public_api",
+        }], exposed_state_cluster
+        assert exposed_state_cluster["nof_reduction"] == 0, exposed_state_cluster
+        exposed_state_plan = build_resolution_plan(
+            "god_class",
+            finding_contract={
+                "finding_id": "god-class-exposed-owner-state-feedback",
+                "entity_identity": exposed_state_baseline["entity_identity"],
+            },
+            baseline_metrics=target_guard._normalize(
+                "god_class", exposed_state_baseline
+            ),
+        )
+        exposed_state_feedback = build_source_guard_feedback(
+            guard_results=[{
+                "success": False,
+                "type": "smell_guard",
+                "message": "God Class finding remains",
+                "details": {"reason": "FINDING_REMAINS"},
+            }],
+            resolution_plan=exposed_state_plan,
+            source_guard_passed=False,
+        )
+        assert "keep these public/protected owner fields" in (
+            exposed_state_feedback["next_action"]
+        ), exposed_state_feedback
+        assert "exposedState" in exposed_state_feedback["next_action"], (
+            exposed_state_feedback
         )
 
         coordinator_source = project / "src/main/java/CoordinatorGodClass.java"
