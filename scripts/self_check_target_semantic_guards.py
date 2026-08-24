@@ -295,7 +295,7 @@ def _god_class_with_api_contract(name: str) -> str:
         )
     for index in range(5):
         methods.append(
-            f"  private void internalHelper{index}(int value) {{ if (value > 0) value--; if (value > 1) value--; value += this.internalState; }}"
+            f"  public void internalHelper{index}(int value) {{ if (value > 0) value--; if (value > 1) value--; value += this.internalState; }}"
         )
     padding = "\n".join("  // API contract calibration" for _ in range(90))
     return (
@@ -805,6 +805,32 @@ def main() -> int:
             )
             for item in api_cluster["methods"]
         ), api_cluster
+        api_contract_plan = build_resolution_plan(
+            "god_class",
+            finding_contract={
+                "finding_id": "god-class-api-contract-feedback",
+                "entity_identity": api_contract_baseline["entity_identity"],
+            },
+            baseline_metrics=target_guard._normalize(
+                "god_class", api_contract_baseline
+            ),
+        )
+        api_contract_feedback = build_source_guard_feedback(
+            guard_results=[{
+                "success": False,
+                "type": "smell_guard",
+                "message": "God Class finding remains",
+                "details": {"reason": "FINDING_REMAINS"},
+            }],
+            resolution_plan=api_contract_plan,
+            source_guard_passed=False,
+        )
+        assert "move their complete remaining implementation in this edit" in (
+            api_contract_feedback["next_action"]
+        ), api_contract_feedback
+        assert "exactly one delegate call" in api_contract_feedback["next_action"], (
+            api_contract_feedback
+        )
 
         shared_context_source = project / "src/main/java/SharedContextGodClass.java"
         _write(

@@ -881,6 +881,8 @@ def _next_action(
             )
             retention = (
                 f"; keep these original declarations as thin delegates: {retained}; "
+                "move their complete remaining implementation in this edit and leave "
+                "exactly one delegate call in each original declaration; "
                 "do not rewrite their callers or remove their public/protected/override surface"
                 if retained
                 else ""
