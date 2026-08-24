@@ -64,7 +64,7 @@ def parse_args() -> argparse.Namespace:
         "--max-smell-verify-cycles",
         type=int,
         choices=range(0, MAX_SMELL_VERIFY_CYCLES + 1),
-        default=10,
+        default=MAX_SMELL_VERIFY_CYCLES,
     )
     parser.add_argument("--smell", action="append", choices=DEFAULT_SMELLS)
     parser.add_argument(

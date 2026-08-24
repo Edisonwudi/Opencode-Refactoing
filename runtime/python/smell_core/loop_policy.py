@@ -43,7 +43,7 @@ REPAIRABLE_CATEGORY_GROUPS = {
 @dataclass(frozen=True)
 class LoopPolicy:
     mode: str = "verify-failure"
-    max_smell_verify_cycles: int = 10
+    max_smell_verify_cycles: int = MAX_SMELL_VERIFY_CYCLES
     no_progress_limit: int = 3
     allowed_failure_groups: tuple[str, ...] = ("smell", "compile", "test")
     instruction: str = (
@@ -749,7 +749,11 @@ def parse_command_policy(arguments: str) -> ResolvedCommandPolicy:
         default="direct",
     )
     parser.add_argument("--loop-mode", choices=sorted(LOOP_MODES), default="verify-failure")
-    parser.add_argument("--max-smell-verify-cycles", type=int, default=10)
+    parser.add_argument(
+        "--max-smell-verify-cycles",
+        type=int,
+        default=MAX_SMELL_VERIFY_CYCLES,
+    )
     parser.add_argument("--loop-no-progress-limit", type=int, default=3)
     parser.add_argument("--loop-on", default="smell,compile,test")
     parser.add_argument("--sample-deadline", type=int, default=1800)

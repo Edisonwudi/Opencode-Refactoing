@@ -131,7 +131,7 @@ c000；测试源码是否变化不再影响验证模式。
 交互式会话或 `opencode run` 可以直接使用 command：
 
 ```text
-/java-refactor-run --verification-mode=project_full --max-smell-verify-cycles=10 -- Project root: /abs/java-project
+/java-refactor-run --verification-mode=project_full -- Project root: /abs/java-project
 Smell type: long_method
 Target location: src/main/java/Foo.java:42
 Build command: ./gradlew --offline classes
@@ -144,7 +144,7 @@ Java command 支持的 policy 参数包括：
 - `--verification-mode=sample_optimized|project_full`；
 - `--refactoring-backend=direct|idea`；
 - `--loop-mode=off|verify-failure`；
-- `--max-smell-verify-cycles=0..15`（默认仍为 10，可为 God Class 等复杂任务显式增加）；
+- `--max-smell-verify-cycles=0..15`（所有语言与异味默认共享上限 15，可显式调低或设为 0 关闭循环）；
 - `--loop-no-progress-limit=1..5`；
 - `--loop-on=smell,compile,test`；
 - `--sample-deadline=60..7200`。

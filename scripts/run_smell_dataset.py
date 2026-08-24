@@ -4827,7 +4827,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-smell-verify-cycles",
         type=int,
         choices=range(0, MAX_SMELL_VERIFY_CYCLES + 1),
-        default=10,
+        default=MAX_SMELL_VERIFY_CYCLES,
     )
     parser.add_argument("--loop-no-progress-limit", type=int, choices=range(1, 6), default=3)
     parser.add_argument("--loop-on", default="smell,compile,test")

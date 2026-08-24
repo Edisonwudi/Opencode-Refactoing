@@ -382,7 +382,7 @@ try:
     )
 finally:
     R.time.monotonic = original_monotonic
-check("runner_default_max_smell_verify_cycles", parsed.max_smell_verify_cycles, 10)
+check("runner_default_max_smell_verify_cycles", parsed.max_smell_verify_cycles, 15)
 check(
     "runner_accepts_max_smell_verify_cycles",
     parser.parse_args([
@@ -412,6 +412,23 @@ try:
     matrix_args = M.parse_args()
 finally:
     sys.argv = original_argv
+original_argv = sys.argv
+try:
+    sys.argv = [
+        "run_java_sample_matrix.py",
+        "--repo-root", "/tmp/repo",
+        "--run-root", "/tmp/run",
+        "--image", "fixture",
+        "--projects-manifest", "/tmp/projects.yaml",
+    ]
+    matrix_default_args = M.parse_args()
+finally:
+    sys.argv = original_argv
+check(
+    "matrix_default_max_smell_verify_cycles",
+    matrix_default_args.max_smell_verify_cycles,
+    15,
+)
 check(
     "matrix_accepts_max_smell_verify_cycles",
     matrix_args.max_smell_verify_cycles,
@@ -545,7 +562,7 @@ for removed_mode in ("local", "auto"):
 
 print("== command policy parser ==")
 default_policy = parse_command_policy("--verification-mode=project_full -- task")
-check("policy_default_max_smell_verify_cycles", default_policy.loop.max_smell_verify_cycles, 10)
+check("policy_default_max_smell_verify_cycles", default_policy.loop.max_smell_verify_cycles, 15)
 check_true(
     "policy_default_preserves_passed_guard",
     "do not reintroduce the frozen smell" in default_policy.loop.instruction,

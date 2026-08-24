@@ -136,7 +136,7 @@ decision 与 receipt 两侧一致记录：Guard outcome=`passed` 且无失败/�
   不得侵占终验保留时间；
 - `--model-event-inactivity-timeout` 默认 300 秒；模型没有新 JSON 事件且没有正在运行
   的 bridge/build/test 子进程时，runner 以 `OPENCODE_TIMEOUT` fail closed；
-- `--max-smell-verify-cycles` 默认 10，范围 0–15；
+- `--max-smell-verify-cycles` 默认 15，范围 0–15；
 - `--loop-no-progress-limit` 默认 3，范围 1–5；
 - 初始验证与终态 receipt 重放不消耗修复周期。
 
