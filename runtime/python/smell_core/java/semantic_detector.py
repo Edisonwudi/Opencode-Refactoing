@@ -122,8 +122,7 @@ DEFAULT_THRESHOLDS = {
 }
 
 GOD_CLASS_PROFILE_ID = "java-product/god-class/multi-metric-v1"
-GOD_CLASS_RESPONSIBILITY_CLUSTER_SCHEMA = 6
-GOD_CLASS_COORDINATOR_COMPLEXITY = 10
+GOD_CLASS_RESPONSIBILITY_CLUSTER_SCHEMA = 4
 
 
 def god_class_product_profile(
@@ -2272,11 +2271,7 @@ def god_class_responsibility_clusters(
     coordinator_method_indexes = {
         index
         for index, peers in enumerate(adjacency)
-        if (
-            len(peers) > len(methods) / 2
-            or _god_class_method_complexity(methods[index])
-            >= GOD_CLASS_COORDINATOR_COMPLEXITY
-        )
+        if len(peers) > len(methods) / 2
     }
     for index in coordinator_method_indexes:
         for peer in tuple(adjacency[index]):
@@ -2324,24 +2319,13 @@ def god_class_responsibility_clusters(
         used_fields = set().union(
             *(fields_by_method[index] for index in component)
         )
-        retained_owner_fields = sorted(
-            field_name
-            for field_name in used_fields
-            if _god_class_retained_field_reason(record, field_name)
-        )
         member_fields = sorted(
             field_name
-            for field_name in (
-                used_fields
-                - shared_context_field_names
-                - set(retained_owner_fields)
-            )
+            for field_name in used_fields - shared_context_field_names
             if users_by_field.get(field_name)
             and users_by_field[field_name].issubset(component)
         )
-        shared_context_fields = sorted(
-            used_fields - set(member_fields) - set(retained_owner_fields)
-        )
+        shared_context_fields = sorted(used_fields - set(member_fields))
         if (
             len(component) == 1
             and not member_fields
@@ -2425,14 +2409,6 @@ def god_class_responsibility_clusters(
                 }
                 for name in member_fields[:6]
             ],
-            "retained_owner_fields": [
-                {
-                    "name": str(name)[:120],
-                    "type": str(record.fields.get(name) or "")[:120],
-                    "reason": _god_class_retained_field_reason(record, name),
-                }
-                for name in retained_owner_fields[:6]
-            ],
             "shared_context_fields": [
                 {
                     "name": str(name)[:120],
@@ -2453,9 +2429,6 @@ def god_class_responsibility_clusters(
                 for method in member_methods[:6]
             ],
             "omitted_field_count": max(0, len(member_fields) - 6),
-            "omitted_retained_owner_field_count": max(
-                0, len(retained_owner_fields) - 6
-            ),
             "omitted_shared_context_field_count": max(
                 0, len(shared_context_fields) - 6
             ),
@@ -2488,18 +2461,6 @@ def _god_class_retained_declaration_reason(method: MethodRecord) -> str:
         return "protected_api"
     if any(name.rsplit(".", 1)[-1] == "Override" for name in method.annotations):
         return "override_contract"
-    return ""
-
-
-def _god_class_retained_field_reason(
-    owner: ClassRecord,
-    field_name: str,
-) -> str:
-    modifiers = owner.field_modifiers.get(field_name, set())
-    if "public" in modifiers:
-        return "public_api"
-    if "protected" in modifiers:
-        return "protected_api"
     return ""
 
 

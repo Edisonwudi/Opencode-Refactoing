@@ -870,10 +870,6 @@ def _next_action(
         suffix = f"; currently triggered profile signals: {', '.join(triggered)}" if triggered else ""
         if isinstance(cluster, Mapping):
             fields = ", ".join(str(value) for value in cluster.get("field_names", [])[:6]) or "no owner fields"
-            retained_owner_fields = ", ".join(
-                str(value)
-                for value in cluster.get("retained_owner_field_names", [])[:6]
-            )
             shared_context = ", ".join(
                 str(value)
                 for value in cluster.get("shared_context_field_names", [])[:6]
@@ -885,8 +881,6 @@ def _next_action(
             )
             retention = (
                 f"; keep these original declarations as thin delegates: {retained}; "
-                "move their complete remaining implementation in this edit and leave "
-                "exactly one delegate call in each original declaration; "
                 "do not rewrite their callers or remove their public/protected/override surface"
                 if retained
                 else ""
@@ -895,12 +889,6 @@ def _next_action(
                 f"; keep shared owner context on the original class for this slice: {shared_context}; "
                 "expose only the narrow capability the extracted component needs"
                 if shared_context
-                else ""
-            )
-            owner_api_constraint = (
-                f"; keep these public/protected owner fields on the original class and preserve direct caller access: {retained_owner_fields}; "
-                "let the extracted component use the original owner state instead of copying, moving, or renaming it"
-                if retained_owner_fields
                 else ""
             )
             reductions = (
@@ -914,10 +902,9 @@ def _next_action(
                 f"{cluster.get('cluster_id', '')} as one cohesive component"
                 + retention
                 + context_constraint
-                + owner_api_constraint
                 + " "
                 f"(fields: {fields}; methods: {methods}; projected {reductions}); "
-                "move only the listed movable fields and methods; preserve every explicitly retained owner member until the complete product profile becomes false"
+                "remove the superseded members from the original class until the complete product profile becomes false"
                 + suffix
             )
         return (
@@ -967,7 +954,6 @@ def _mapping_items(kind: str, values: Iterable[Any]) -> list[dict[str, Any]]:
 
 def _god_class_cluster_item(value: Mapping[str, Any]) -> dict[str, Any]:
     fields = value.get("fields")
-    retained_owner_fields = value.get("retained_owner_fields")
     shared_context_fields = value.get("shared_context_fields")
     methods = value.get("methods")
     return {
@@ -990,11 +976,6 @@ def _god_class_cluster_item(value: Mapping[str, Any]) -> dict[str, Any]:
             for item in fields or []
             if isinstance(item, Mapping) and str(item.get("name") or "")
         ],
-        "retained_owner_field_names": [
-            str(item.get("name") or "")
-            for item in retained_owner_fields or []
-            if isinstance(item, Mapping) and str(item.get("name") or "")
-        ],
         "shared_context_field_names": [
             str(item.get("name") or "")
             for item in shared_context_fields or []
@@ -1011,9 +992,6 @@ def _god_class_cluster_item(value: Mapping[str, Any]) -> dict[str, Any]:
             if isinstance(item, Mapping) and str(item.get("signature") or "")
         ],
         "omitted_field_count": int(value.get("omitted_field_count") or 0),
-        "omitted_retained_owner_field_count": int(
-            value.get("omitted_retained_owner_field_count") or 0
-        ),
         "omitted_shared_context_field_count": int(
             value.get("omitted_shared_context_field_count") or 0
         ),

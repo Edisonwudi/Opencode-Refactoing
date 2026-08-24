@@ -295,7 +295,7 @@ def _god_class_with_api_contract(name: str) -> str:
         )
     for index in range(5):
         methods.append(
-            f"  public void internalHelper{index}(int value) {{ if (value > 0) value--; if (value > 1) value--; value += this.internalState; }}"
+            f"  private void internalHelper{index}(int value) {{ if (value > 0) value--; if (value > 1) value--; value += this.internalState; }}"
         )
     padding = "\n".join("  // API contract calibration" for _ in range(90))
     return (
@@ -334,38 +334,9 @@ def _god_class_with_shared_context(name: str) -> str:
     )
 
 
-def _god_class_with_exposed_owner_state(name: str) -> str:
+def _god_class_with_coordinator_hub(name: str) -> str:
     methods: list[str] = []
-    for index in range(10):
-        field = "exposedState" if index < 5 else "internalState"
-        extra_branch = "    if (value > 2) value--;\n" if index < 5 else ""
-        methods.append(
-            f"  void responsibility{index}(int value) {{\n"
-            "    if (value > 0) value--;\n"
-            "    if (value > 1) value--;\n"
-            + extra_branch
-            + f"    value += this.{field};\n"
-            "  }"
-        )
-    padding = "\n".join("  // exposed-state calibration" for _ in range(80))
-    return (
-        f"class {name} {{\n"
-        "  public int exposedState;\n"
-        "  int internalState;\n"
-        + "\n".join(methods)
-        + "\n"
-        + padding
-        + "\n}\n"
-    )
-
-
-def _god_class_with_coordinator_hub(
-    name: str,
-    *,
-    called_indexes: tuple[int, ...] = tuple(range(10)),
-    control_count: int = 5,
-) -> str:
-    methods: list[str] = []
+    calls: list[str] = []
     for index in range(10):
         responsibility = "renderState" if index < 5 else "physicsState"
         methods.append(
@@ -375,21 +346,18 @@ def _god_class_with_coordinator_hub(
             f"    value += this.{responsibility};\n"
             "  }"
         )
-    controls = [
-        f"    if (value > {index}) value--;"
-        for index in range(control_count)
-    ]
-    calls = [
-        f"    coordinated{index}(value);" for index in called_indexes
-    ]
+        calls.append(f"    coordinated{index}(value);")
     padding = "\n".join("  // coordinator calibration" for _ in range(80))
     return (
         f"class {name} {{\n"
         "  int renderState;\n"
         "  int physicsState;\n"
         "  public void coordinate(int value) {\n"
-        + "\n".join(controls)
-        + "\n"
+        "    if (value > 0) value--;\n"
+        "    if (value > 1) value--;\n"
+        "    if (value > 2) value--;\n"
+        "    if (value > 3) value--;\n"
+        "    if (value > 4) value--;\n"
         + "\n".join(calls)
         + "\n  }\n"
         + "\n".join(methods)
@@ -830,32 +798,6 @@ def main() -> int:
             )
             for item in api_cluster["methods"]
         ), api_cluster
-        api_contract_plan = build_resolution_plan(
-            "god_class",
-            finding_contract={
-                "finding_id": "god-class-api-contract-feedback",
-                "entity_identity": api_contract_baseline["entity_identity"],
-            },
-            baseline_metrics=target_guard._normalize(
-                "god_class", api_contract_baseline
-            ),
-        )
-        api_contract_feedback = build_source_guard_feedback(
-            guard_results=[{
-                "success": False,
-                "type": "smell_guard",
-                "message": "God Class finding remains",
-                "details": {"reason": "FINDING_REMAINS"},
-            }],
-            resolution_plan=api_contract_plan,
-            source_guard_passed=False,
-        )
-        assert "move their complete remaining implementation in this edit" in (
-            api_contract_feedback["next_action"]
-        ), api_contract_feedback
-        assert "exactly one delegate call" in api_contract_feedback["next_action"], (
-            api_contract_feedback
-        )
 
         shared_context_source = project / "src/main/java/SharedContextGodClass.java"
         _write(
@@ -914,62 +856,6 @@ def main() -> int:
             shared_context_feedback
         )
 
-        exposed_state_source = (
-            project / "src/main/java/ExposedOwnerStateGodClass.java"
-        )
-        _write(
-            exposed_state_source,
-            _god_class_with_exposed_owner_state("ExposedOwnerStateGodClass"),
-        )
-        exposed_state_baseline = _call_scoped(
-            "god_class",
-            capture_target_semantic_guard,
-            project,
-            "src/main/java/ExposedOwnerStateGodClass.java:class=ExposedOwnerStateGodClass",
-            {"target_class": "ExposedOwnerStateGodClass"},
-            [exposed_state_source.relative_to(project)],
-            expected_files=[exposed_state_source],
-        )
-        _assert_capture(exposed_state_baseline)
-        exposed_state_cluster = next(
-            item
-            for item in exposed_state_baseline["responsibility_clusters"]
-            if item["retained_owner_fields"]
-        )
-        assert exposed_state_cluster["fields"] == [], exposed_state_cluster
-        assert exposed_state_cluster["retained_owner_fields"] == [{
-            "name": "exposedState",
-            "type": "int",
-            "reason": "public_api",
-        }], exposed_state_cluster
-        assert exposed_state_cluster["nof_reduction"] == 0, exposed_state_cluster
-        exposed_state_plan = build_resolution_plan(
-            "god_class",
-            finding_contract={
-                "finding_id": "god-class-exposed-owner-state-feedback",
-                "entity_identity": exposed_state_baseline["entity_identity"],
-            },
-            baseline_metrics=target_guard._normalize(
-                "god_class", exposed_state_baseline
-            ),
-        )
-        exposed_state_feedback = build_source_guard_feedback(
-            guard_results=[{
-                "success": False,
-                "type": "smell_guard",
-                "message": "God Class finding remains",
-                "details": {"reason": "FINDING_REMAINS"},
-            }],
-            resolution_plan=exposed_state_plan,
-            source_guard_passed=False,
-        )
-        assert "keep these public/protected owner fields" in (
-            exposed_state_feedback["next_action"]
-        ), exposed_state_feedback
-        assert "exposedState" in exposed_state_feedback["next_action"], (
-            exposed_state_feedback
-        )
-
         coordinator_source = project / "src/main/java/CoordinatorGodClass.java"
         _write(
             coordinator_source,
@@ -1004,39 +890,6 @@ def main() -> int:
             "reason": "public_api",
         }], coordinator_baseline
         assert coordinator_cluster["wmc_reduction"] == 4, coordinator_baseline
-
-        complex_coordinator_source = (
-            project / "src/main/java/ComplexCoordinatorGodClass.java"
-        )
-        _write(
-            complex_coordinator_source,
-            _god_class_with_coordinator_hub(
-                "ComplexCoordinatorGodClass",
-                called_indexes=(0, 5),
-                control_count=10,
-            ),
-        )
-        complex_coordinator_baseline = _call_scoped(
-            "god_class",
-            capture_target_semantic_guard,
-            project,
-            "src/main/java/ComplexCoordinatorGodClass.java:class=ComplexCoordinatorGodClass",
-            {"target_class": "ComplexCoordinatorGodClass"},
-            [complex_coordinator_source.relative_to(project)],
-            expected_files=[complex_coordinator_source],
-        )
-        _assert_capture(complex_coordinator_baseline)
-        complex_coordinator_clusters = complex_coordinator_baseline[
-            "responsibility_clusters"
-        ]
-        assert sorted(
-            item["method_count"] for item in complex_coordinator_clusters
-        ) == [1, 5, 5], complex_coordinator_baseline
-        assert next(
-            item
-            for item in complex_coordinator_clusters
-            if item["method_count"] == 1
-        )["wmc_reduction"] == 9, complex_coordinator_baseline
 
         refused_baseline, refused_relocated = _exercise(
             project,
