@@ -36,6 +36,7 @@ from .source_layout import (
 )
 from .detector_utils import (
     erase_java_type,
+    is_parameter_group_owner_constructor as _owns_parameter_group,
     normalize_erased_qualified_group as _normalize_qualified_group,
     normalize_method as _normalize_method,
     normalize_path as _normalize_path,
@@ -3616,34 +3617,16 @@ def _is_parameter_group_owner_constructor(
     member of the candidate group. Merely introducing an empty wrapper with a
     matching signature is therefore not enough to reduce the finding.
     """
-    if not method.is_constructor or method.body is None:
-        return False
     owner = model.classes.get(method.owner_qualified_name)
     if owner is None:
         return False
-    group = set(_normalize_qualified_group(str(group_key or "")).split("|"))
-    if not group:
-        return False
-    parameters = {
-        _normalize_qualified_group(f"{type_name}:{_stem_name(name)}"): name
-        for name, type_name in method.parameters.items()
-    }
-    fields = {
-        _normalize_qualified_group(f"{type_name}:{_stem_name(name)}"): name
-        for name, type_name in owner.fields.items()
-    }
-    if not group.issubset(parameters) or not group.issubset(fields):
-        return False
-    body_text = method.body_text
-    for descriptor in group:
-        parameter_name = parameters[descriptor]
-        field_name = fields[descriptor]
-        assignment = re.compile(
-            rf"\bthis\s*\.\s*{re.escape(field_name)}\s*=\s*{re.escape(parameter_name)}\b"
-        )
-        if not assignment.search(body_text):
-            return False
-    return True
+    return _owns_parameter_group(
+        group_key,
+        is_constructor=method.is_constructor and method.body is not None,
+        parameters=method.parameters,
+        fields=owner.fields,
+        body_text=method.body_text,
+    )
 
 
 def _parameter_combinations(values: Sequence[str], group_size: int) -> Iterable[str]:

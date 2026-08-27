@@ -30,6 +30,7 @@ from ..lineage import (
 from ..location import LocationTarget, parse_location_descriptor
 from .detector_utils import (
     erase_java_type,
+    is_parameter_group_owner_constructor,
     normalize_erased_qualified_group as normalize_qualified_group,
     normalize_group,
 )
@@ -95,6 +96,9 @@ class _JavaCallable:
     signature: str
     parameter_types: tuple[str, ...]
     parameter_names: tuple[str, ...]
+    owner_fields: tuple[tuple[str, str], ...]
+    body_text: str
+    is_constructor: bool
     begin_line: int
     end_line: int
 
@@ -512,6 +516,16 @@ def evaluate_data_clumps_guard(
                 if matched is None:
                     continue
                 resolved_group, match_mode = matched
+                if is_parameter_group_owner_constructor(
+                    resolved_group,
+                    is_constructor=item.is_constructor,
+                    parameters=dict(
+                        zip(item.parameter_names, item.parameter_types)
+                    ),
+                    fields=dict(item.owner_fields),
+                    body_text=item.body_text,
+                ):
+                    continue
                 occurrence_count += 1
                 owner_names.add(item.owner)
                 method_names.add(item.method)
@@ -903,6 +917,15 @@ def _callable_from_node(
             parameter_types.append(type_name)
             parameter_names.append(name)
     owner = _owner_identity(node, source, package)
+    owner_fields = _owner_field_types(
+        node,
+        source,
+        package=package,
+        imports=imports,
+        wildcard_imports=wildcard_imports,
+        local_types=local_types,
+    )
+    body = node.child_by_field_name("body")
     signature = (
         f"{method}("
         + ", ".join(
@@ -918,9 +941,91 @@ def _callable_from_node(
         signature=signature,
         parameter_types=tuple(parameter_types),
         parameter_names=tuple(parameter_names),
+        owner_fields=tuple(sorted(owner_fields.items())),
+        body_text=(
+            _node_text(source, body)
+            if body is not None and not body.has_error
+            else ""
+        ),
+        is_constructor=node.type == "constructor_declaration",
         begin_line=node.start_point.row + 1,
         end_line=node.end_point.row + 1,
     )
+
+
+def _owner_field_types(
+    callable_node: Node,
+    source: bytes,
+    *,
+    package: str,
+    imports: Mapping[str, str],
+    wildcard_imports: Sequence[str],
+    local_types: Mapping[str, str],
+) -> dict[str, str]:
+    owner = callable_node.parent
+    while owner is not None and owner.type not in _OWNER_NODE_TYPES:
+        owner = owner.parent
+    if owner is None:
+        return {}
+    type_parameters = _type_parameter_erasures(
+        owner,
+        source,
+        package=package,
+        imports=imports,
+        wildcard_imports=wildcard_imports,
+        local_types=local_types,
+    )
+    fields: dict[str, str] = {}
+    body = owner.child_by_field_name("body")
+    if body is not None:
+        declarations: list[Node] = []
+        for declaration in body.named_children:
+            if declaration.type == "enum_body_declarations":
+                declarations.extend(declaration.named_children)
+            else:
+                declarations.append(declaration)
+        for declaration in declarations:
+            if declaration.type != "field_declaration":
+                continue
+            type_node = declaration.child_by_field_name("type")
+            if type_node is None:
+                continue
+            type_name = _canonical_type(
+                _node_text(source, type_node),
+                package=package,
+                imports=imports,
+                wildcard_imports=wildcard_imports,
+                local_types=local_types,
+                type_parameters=type_parameters,
+            )
+            for declarator in declaration.named_children:
+                if declarator.type != "variable_declarator":
+                    continue
+                name_node = declarator.child_by_field_name("name")
+                name = _node_text(source, name_node).strip() if name_node else ""
+                if name:
+                    fields[name] = type_name
+
+    if owner.type == "record_declaration":
+        components = owner.child_by_field_name("parameters")
+        if components is not None:
+            for component in components.named_children:
+                type_node = _parameter_type_node(component)
+                name_node = _parameter_name_node(component)
+                if type_node is None or name_node is None:
+                    continue
+                name = _node_text(source, name_node).strip()
+                if not name:
+                    continue
+                fields[name] = _canonical_type(
+                    _node_text(source, type_node),
+                    package=package,
+                    imports=imports,
+                    wildcard_imports=wildcard_imports,
+                    local_types=local_types,
+                    type_parameters=type_parameters,
+                )
+    return fields
 
 
 def _parameter_type_node(parameter: Node) -> Node | None:

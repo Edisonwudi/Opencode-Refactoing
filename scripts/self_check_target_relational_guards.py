@@ -403,6 +403,177 @@ class TextCandidate {
         "src/main/java/q/Second.java",
         "src/main/java/q/Third.java",
     ], ordinary
+
+    canonical_holder = _write(
+        project,
+        "src/main/java/q/ConnectionParameters.java",
+        """\
+package q;
+final class ConnectionParameters {
+  private final String host;
+  private final int port;
+  private final boolean secure;
+
+  ConnectionParameters(String host, int port, boolean secure) {
+    this.host = host;
+    this.port = port;
+    this.secure = secure;
+  }
+}
+""",
+    )
+    empty_wrapper = _write(
+        project,
+        "src/main/java/q/EmptyParameters.java",
+        """\
+package q;
+final class EmptyParameters {
+  EmptyParameters(String host, int port, boolean secure) {}
+}
+""",
+    )
+    generic_wrapper = _write(
+        project,
+        "src/main/java/q/GenericEnvelope.java",
+        """\
+package q;
+final class GenericEnvelope<T> {
+  private T payload;
+  GenericEnvelope(String host, int port, boolean secure) {}
+}
+""",
+    )
+    malformed_holder = _write(
+        project,
+        "src/main/java/q/MalformedParameters.java",
+        """\
+package q;
+final class MalformedParameters {
+  private final String host;
+  private final int port;
+  private final boolean secure;
+
+  MalformedParameters(String host, int port, boolean secure) {
+    this.host = host;
+    this.port = port;
+    this.secure = secure;
+    if (
+  }
+}
+""",
+    )
+    enum_holder = _write(
+        project,
+        "src/main/java/q/ConnectionMode.java",
+        """\
+package q;
+enum ConnectionMode {
+  DEFAULT("localhost", 8080, true);
+
+  private final String host;
+  private final int port;
+  private final boolean secure;
+
+  ConnectionMode(String host, int port, boolean secure) {
+    this.host = host;
+    this.port = port;
+    this.secure = secure;
+  }
+}
+""",
+    )
+    holder_filtered = evaluate_data_clumps_guard(
+        project,
+        location,
+        {"group": group},
+        source_files=(*source_files, canonical_holder.relative_to(project)),
+    )
+    assert holder_filtered["objectives"] == {
+        "occurrence_count": 3,
+        "class_count": 3,
+        "method_name_count": 2,
+    }, holder_filtered
+    assert canonical_holder.relative_to(project).as_posix() not in (
+        holder_filtered["witness"]["occurrence_files"]
+    ), holder_filtered
+
+    threshold_recomputed = evaluate_data_clumps_guard(
+        project,
+        location,
+        {"group": group},
+        source_files=(
+            first.relative_to(project),
+            second.relative_to(project),
+            canonical_holder.relative_to(project),
+        ),
+    )
+    assert threshold_recomputed["objectives"] == {
+        "occurrence_count": 2,
+        "class_count": 2,
+        "method_name_count": 2,
+    }, threshold_recomputed
+    assert threshold_recomputed["target_smell_present"] is False, (
+        threshold_recomputed
+    )
+
+    enum_threshold_recomputed = evaluate_data_clumps_guard(
+        project,
+        location,
+        {"group": group},
+        source_files=(
+            first.relative_to(project),
+            second.relative_to(project),
+            enum_holder.relative_to(project),
+        ),
+    )
+    assert enum_threshold_recomputed["objectives"] == {
+        "occurrence_count": 2,
+        "class_count": 2,
+        "method_name_count": 2,
+    }, enum_threshold_recomputed
+    assert enum_threshold_recomputed["target_smell_present"] is False, (
+        enum_threshold_recomputed
+    )
+
+    malformed_retained = evaluate_data_clumps_guard(
+        project,
+        location,
+        {"group": group},
+        source_files=(
+            first.relative_to(project),
+            second.relative_to(project),
+            malformed_holder.relative_to(project),
+        ),
+    )
+    assert malformed_retained["objectives"]["occurrence_count"] == 3, (
+        malformed_retained
+    )
+    assert malformed_holder.relative_to(project).as_posix() in (
+        malformed_retained["witness"]["occurrence_files"]
+    ), malformed_retained
+
+    non_holders_retained = evaluate_data_clumps_guard(
+        project,
+        location,
+        {"group": group},
+        source_files=(
+            *source_files,
+            canonical_holder.relative_to(project),
+            empty_wrapper.relative_to(project),
+            generic_wrapper.relative_to(project),
+        ),
+    )
+    assert non_holders_retained["objectives"] == {
+        "occurrence_count": 5,
+        "class_count": 5,
+        "method_name_count": 4,
+    }, non_holders_retained
+    assert empty_wrapper.relative_to(project).as_posix() in (
+        non_holders_retained["witness"]["occurrence_files"]
+    ), non_holders_retained
+    assert generic_wrapper.relative_to(project).as_posix() in (
+        non_holders_retained["witness"]["occurrence_files"]
+    ), non_holders_retained
     ordinary_with_profile = {
         **ordinary,
         "guard_profile": {
