@@ -35,7 +35,11 @@ DECISION_KEYS = {
     "witness",
     "guard_violations",
 }
-OPTIONAL_DECISION_KEYS = {"god_class_profile", "responsibility_clusters"}
+OPTIONAL_DECISION_KEYS = {
+    "god_class_profile",
+    "responsibility_clusters",
+    "receiver_access_worklist",
+}
 
 EVALUATORS = {
     "feature_envy": "_detect_feature_envy",
@@ -73,6 +77,23 @@ class Collaborator {
 class Subject {
   static final Collaborator RECEIVER = new Collaborator();
   void target(String value) { RECEIVER.doWork(); }
+}
+"""
+
+FEATURE_ENVY_PARTIAL = """\
+class Collaborator {
+  void a() {}
+  void b() {}
+  void c() {}
+  void d() {}
+}
+class Subject {
+  static final Collaborator RECEIVER = new Collaborator();
+  void target(String value) {
+    RECEIVER.a();
+    RECEIVER.b();
+    RECEIVER.c();
+  }
 }
 """
 
@@ -553,6 +574,63 @@ def main() -> int:
             relocation_code="FEATURE_ENVY_RELOCATED:",
             target_missing=False,
         )
+        baseline_accesses = feature_baseline["receiver_access_worklist"]
+        assert [item["member"] for item in baseline_accesses] == [
+            "a", "b", "c", "d"
+        ], feature_baseline
+        assert all(item["field"] == "RECEIVER" for item in baseline_accesses), (
+            feature_baseline
+        )
+        assert all(
+            item["receiver_type"].endswith("Collaborator")
+            for item in baseline_accesses
+        ), feature_baseline
+
+        feature_source = project / "src/main/java/FeatureFixture.java"
+        _write(feature_source, FEATURE_ENVY_PARTIAL)
+        feature_partial = _call_scoped(
+            "feature_envy",
+            evaluate_target_semantic_guard,
+            project,
+            "src/main/java/FeatureFixture.java:method=target(String)",
+            {"target_class": "Subject"},
+            [feature_source.relative_to(project)],
+            feature_baseline,
+            expected_files=[feature_source],
+        )
+        assert feature_partial["target_smell_present"] is True, feature_partial
+        partial_accesses = feature_partial["receiver_access_worklist"]
+        assert [item["member"] for item in partial_accesses] == ["a", "b", "c"], (
+            feature_partial
+        )
+        normalized_feature_partial = target_guard._normalize(
+            "feature_envy",
+            feature_partial,
+        )
+        normalized_feature_partial["guard_profile"] = {
+            "language": "java",
+            "finding_min_exclusive": 1,
+        }
+        partial_plan = build_resolution_plan(
+            "feature_envy",
+            finding_contract={"entity_identity": feature_baseline["entity_identity"]},
+            baseline_metrics=feature_baseline,
+            current_metrics=normalized_feature_partial,
+        )
+        assert partial_plan["language"] == "java", partial_plan
+        assert [
+            item["member"]
+            for item in partial_plan["worklist"]
+            if item.get("kind") == "receiver_access"
+        ] == ["a", "b", "c"], partial_plan
+        assert "field `RECEIVER`" in partial_plan["next_action"], partial_plan
+        assert "RECEIVER.a()" in partial_plan["next_action"], partial_plan
+        assert "RECEIVER.b()" in partial_plan["next_action"], partial_plan
+        assert "RECEIVER.c()" in partial_plan["next_action"], partial_plan
+        assert "at most one direct member access" in partial_plan["next_action"], (
+            partial_plan
+        )
+
         normalized_feature_relocated = target_guard._normalize(
             "feature_envy",
             feature_relocated,
@@ -570,7 +648,6 @@ def main() -> int:
             feature_relocated_gate
         )
 
-        feature_source = project / "src/main/java/FeatureFixture.java"
         _write(
             feature_source,
             "class Subject { void target(int broken { }\n",
@@ -685,6 +762,7 @@ def main() -> int:
             relocation_code=None,
             target_missing=True,
         )
+        assert "receiver_access_worklist" not in god_baseline, god_baseline
         god_profile = god_baseline["god_class_profile"]
         assert god_profile["id"] == semantic.GOD_CLASS_PROFILE_ID, god_baseline
         assert god_profile["finding_present"] is True, god_baseline

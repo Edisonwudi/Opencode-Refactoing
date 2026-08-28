@@ -37,7 +37,7 @@ from .detector_utils import (
 
 
 LONG_PARAMETER_LIST_THRESHOLD = 6
-LONG_PARAMETER_LIST_PROFILE_ID = "java-target-lpl-guard/v3"
+LONG_PARAMETER_LIST_PROFILE_ID = "java-target-lpl-guard/v4"
 DATA_CLUMPS_OCCURRENCE_THRESHOLD = 3
 DATA_CLUMPS_CLASS_THRESHOLD = 3
 DATA_CLUMPS_METHOD_NAME_THRESHOLD = 2
@@ -252,6 +252,15 @@ def evaluate_long_parameter_list_guard(
             entity_identity.get("profile_id") != LONG_PARAMETER_LIST_PROFILE_ID
             or entity_identity.get("lineage_contract")
             != GUMTREE_LINEAGE_CONTRACT
+            or not isinstance(
+                entity_identity.get(
+                    "baseline_same_name_sibling_parameter_types"
+                ),
+                list,
+            )
+            or len(entity_identity.get("parameter_names") or ())
+            != len(_type_tuple(entity_identity.get("parameter_types")))
+            or not isinstance(entity_identity.get("is_constructor"), bool)
         ):
             violations.append(
                 _violation(
@@ -308,10 +317,23 @@ def evaluate_long_parameter_list_guard(
                     "method": match.method,
                     "signature": match.signature,
                     "parameter_types": list(match.parameter_types),
+                    "parameter_names": list(match.parameter_names),
+                    "is_constructor": match.is_constructor,
                     "begin_line": match.begin_line,
                     "end_line": match.end_line,
                     "profile_id": LONG_PARAMETER_LIST_PROFILE_ID,
                     "lineage_contract": GUMTREE_LINEAGE_CONTRACT,
+                    "baseline_same_name_sibling_parameter_types": [
+                        list(item.parameter_types)
+                        for item in sorted(
+                            parsed.callables,
+                            key=_callable_sort_key,
+                        )
+                        if item != match
+                        and item.file == match.file
+                        and _same_frozen_owner(item.owner, match.owner)
+                        and _same_method(item.method, match.method)
+                    ],
                 }
             witness["target"] = match.witness()
             return _result(
@@ -367,15 +389,24 @@ def evaluate_long_parameter_list_guard(
             )
         witness["declaration_lineage"] = _lineage_witness(lineage)
         if lineage.status == "unresolved":
+            failure_reason = (
+                "CURRENT_SOURCE_PARSE_UNRESOLVED"
+                if lineage.reason == "parse_invalid"
+                else "TARGET_LINEAGE_UNRESOLVED"
+            )
             violations.append(
                 _violation(
-                    "TARGET_LINEAGE_UNRESOLVED",
-                    "GumTree could not establish one verifiable declaration successor",
+                    failure_reason,
+                    (
+                        "The current Java source is not parseable"
+                        if failure_reason == "CURRENT_SOURCE_PARSE_UNRESOLVED"
+                        else "GumTree could not establish one verifiable declaration successor"
+                    ),
                     lineage_reason=lineage.reason,
                     lineage_error=lineage.error,
                 )
             )
-            return _result(
+            result = _result(
                 ok=False,
                 target_match_count=0,
                 target_smell_present=False,
@@ -385,6 +416,8 @@ def evaluate_long_parameter_list_guard(
                 witness=witness,
                 guard_violations=violations,
             )
+            result["guard_failure_reason"] = failure_reason
+            return result
         if lineage.status == "deleted":
             return _result(
                 ok=True,
@@ -1374,12 +1407,370 @@ def _resolve_lpl_lineage(
         )
         for item in parsed.callables
     )
-    return resolve_project_declaration_lineage(
-        project_root,
-        baseline_commit,
-        frozen,
-        candidate_paths=parsed.files,
-        current_declarations=current,
+    frozen_is_constructor = identity.get("is_constructor") is True
+    candidate_paths = tuple(
+        path
+        for path in parsed.files
+        if path.replace("\\", "/") == frozen.path.replace("\\", "/")
+        or any(
+            item.file == path
+            and item.method == frozen.name
+            and item.is_constructor == frozen_is_constructor
+            for item in parsed.callables
+        )
+    )
+    results: list[DeclarationLineage] = []
+    for path in candidate_paths:
+        path_callables = tuple(
+            item for item in parsed.callables if item.file == path
+        )
+        path_declarations = tuple(
+            declaration
+            for declaration in current
+            if declaration.path.replace("\\", "/")
+            == path.replace("\\", "/")
+        )
+        result = resolve_project_declaration_lineage(
+            project_root,
+            baseline_commit,
+            frozen,
+            candidate_paths=(path,),
+            current_declarations=path_declarations,
+            successor_selector=_lpl_successor_selector(
+                frozen,
+                path_callables,
+                identity,
+            ),
+        )
+        if result.reason == "exact_frozen_declaration":
+            return result
+        if (
+            path.replace("\\", "/")
+            == frozen.path.replace("\\", "/")
+            and (
+                result.status == "mapped"
+                and result.declaration is not None
+                and _same_frozen_owner(
+                    result.declaration.owner,
+                    frozen.owner,
+                )
+                or (
+                    result.status == "unresolved"
+                    and result.reason != "identity_transition_no_successor"
+                )
+            )
+        ):
+            return result
+        results.append(result)
+
+    mapped = tuple(
+        dict.fromkeys(
+            result.declaration
+            for result in results
+            if result.status == "mapped" and result.declaration is not None
+        )
+    )
+    if len(mapped) == 1:
+        return DeclarationLineage(
+            status="mapped",
+            reason="gumtree_identity_transition",
+            declaration=mapped[0],
+        )
+    if len(mapped) > 1:
+        return DeclarationLineage(
+            status="unresolved",
+            reason="multiple_eligible_successors",
+        )
+    unresolved = [result for result in results if result.status == "unresolved"]
+    parse_invalid = next(
+        (result for result in unresolved if result.reason == "parse_invalid"),
+        None,
+    )
+    if parse_invalid is not None:
+        return parse_invalid
+    if unresolved:
+        return unresolved[0]
+    return DeclarationLineage(status="deleted", reason="gumtree_unmapped")
+
+
+def _lpl_successor_selector(
+    frozen: DeclarationIdentity,
+    callables: Sequence[_JavaCallable],
+    identity: Mapping[str, Any],
+):
+    """Select one changed overload after GumTree anchors its declaration family.
+
+    GumTree is authoritative for each changed file.  A direct mapped
+    declaration may move across file/owner boundaries.  A baseline sibling is
+    never a terminal successor, but one single-statement delegation may bridge
+    to a newly introduced overload.  There is no score or threshold: one
+    candidate must strictly preserve at least as much of the frozen parameter
+    boundary while introducing no more boundary surface than every competitor.
+    """
+
+    raw_peer_types = identity.get(
+        "baseline_same_name_sibling_parameter_types"
+    )
+    frozen_is_constructor = identity.get("is_constructor") is True
+    baseline_peer_types = tuple(
+        tuple(_canonical_type(str(value)) for value in raw)
+        for raw in raw_peer_types
+        if isinstance(raw, (list, tuple))
+    ) if isinstance(raw_peer_types, list) else ()
+    identities_by_span = {
+        (
+            item.file.replace("\\", "/"),
+            item.begin_line,
+            item.end_line,
+        ): DeclarationIdentity(
+            language="java",
+            path=item.file,
+            name=item.method,
+            owner=item.owner,
+            parameter_fingerprints=tuple(item.parameter_types),
+            begin_line=item.begin_line,
+            end_line=item.end_line,
+        )
+        for item in callables
+    }
+
+    def select(
+        selected_frozen: DeclarationIdentity,
+        mapping,
+        current_declarations: tuple[DeclarationIdentity, ...],
+    ) -> tuple[DeclarationIdentity, ...]:
+        if selected_frozen != frozen:
+            return ()
+        mapped_path = mapping.path.replace("\\", "/")
+        mapped_spans = {
+            (mapped_path, mapping.begin_line, mapping.end_line),
+            *(
+                span
+                for raw in mapping.descendant_declarations
+                for span in [_lpl_mapped_span(raw)]
+                if span is not None
+            ),
+        }
+        anchors = [
+            item
+            for item in callables
+            if (
+                item.file.replace("\\", "/"),
+                item.begin_line,
+                item.end_line,
+            )
+            in mapped_spans
+            and item.is_constructor == frozen_is_constructor
+            and item.method == frozen.name
+        ]
+        family: list[_JavaCallable] = []
+        mapped_family: list[_JavaCallable] = []
+        for anchor in anchors:
+            current_family = [
+                item
+                for item in callables
+                if item.is_constructor == frozen_is_constructor
+                and item.file == anchor.file
+                and item.method == frozen.name
+                and _same_frozen_owner(item.owner, anchor.owner)
+                and not _lpl_is_baseline_peer(
+                    item.parameter_types,
+                    baseline_peer_types,
+                )
+            ]
+            family.extend(current_family)
+            if not _lpl_is_baseline_peer(
+                anchor.parameter_types,
+                baseline_peer_types,
+            ):
+                mapped_family.append(anchor)
+                continue
+            delegate_arity = _lpl_direct_delegate_arity(anchor)
+            if delegate_arity is None:
+                continue
+            mapped_family.extend(
+                item
+                for item in current_family
+                if len(item.parameter_types) == delegate_arity
+            )
+        family = list(dict.fromkeys(family))
+        mapped_family = list(dict.fromkeys(mapped_family))
+        if not mapped_family:
+            return ()
+        profiles = {
+            item: _lpl_transition_profile(
+                frozen.parameter_fingerprints,
+                identity.get("parameter_names"),
+                item.descriptors,
+            )
+            for item in family
+        }
+        refinements = [
+            item
+            for item in family
+            if item not in mapped_family
+            and any(
+                profiles[item][0].issuperset(profiles[anchor][0])
+                and profiles[item][0] != profiles[anchor][0]
+                and profiles[item][1].issubset(profiles[anchor][1])
+                for anchor in mapped_family
+            )
+        ]
+        candidates = [*mapped_family, *refinements]
+        selected = [
+            item
+            for item in candidates
+            if not any(
+                other != item
+                and _lpl_profile_dominates(
+                    profiles[other],
+                    profiles[item],
+                )
+                for other in candidates
+            )
+        ]
+        current_set = set(current_declarations)
+        return tuple(
+            declaration
+            for item in sorted(selected, key=_callable_sort_key)
+            for declaration in [
+                identities_by_span.get(
+                    (
+                        item.file.replace("\\", "/"),
+                        item.begin_line,
+                        item.end_line,
+                    )
+                )
+            ]
+            if declaration is not None and declaration in current_set
+        )
+
+    return select
+
+
+def _lpl_is_baseline_peer(
+    parameter_types: Sequence[str],
+    baseline_peer_types: Sequence[Sequence[str]],
+) -> bool:
+    return any(
+        _same_frozen_types(parameter_types, peer_types)
+        for peer_types in baseline_peer_types
+    )
+
+
+def _lpl_direct_delegate_arity(callable_item: _JavaCallable) -> int | None:
+    """Return one direct same-name delegation arity, otherwise ``None``."""
+
+    if callable_item.is_constructor or not callable_item.body_text.strip():
+        return None
+    source = (
+        "class __LplBridge { Object __bridge() "
+        + callable_item.body_text
+        + " }"
+    ).encode("utf-8")
+    root = get_parser("java").parse(source).root_node
+    if root.has_error:
+        return None
+    bridge = next(
+        (node for node in _walk(root) if node.type == "method_declaration"),
+        None,
+    )
+    body = bridge.child_by_field_name("body") if bridge is not None else None
+    if body is None or len(body.named_children) != 1:
+        return None
+    invocations = []
+    for node in _walk(body.named_children[0]):
+        if node.type != "method_invocation":
+            continue
+        name = node.child_by_field_name("name")
+        arguments = node.child_by_field_name("arguments")
+        if (
+            name is not None
+            and arguments is not None
+            and _node_text(source, name).strip() == callable_item.method
+        ):
+            invocations.append(len(arguments.named_children))
+    return invocations[0] if len(invocations) == 1 else None
+
+
+def _lpl_mapped_span(raw: str) -> tuple[str, int, int] | None:
+    path, separator, end_line = str(raw).rpartition(":")
+    if not separator:
+        return None
+    path, separator, begin_line = path.rpartition(":")
+    if not separator:
+        return None
+    try:
+        return (
+            path.replace("\\", "/"),
+            int(begin_line),
+            int(end_line),
+        )
+    except ValueError:
+        return None
+
+
+def _lpl_transition_profile(
+    frozen_types: Sequence[str],
+    frozen_names: Any,
+    current_descriptors: Sequence[str],
+) -> tuple[frozenset[int], frozenset[str]]:
+    names = (
+        tuple(str(value).casefold() for value in frozen_names)
+        if isinstance(frozen_names, (list, tuple))
+        else ()
+    )
+    if len(names) != len(frozen_types):
+        return frozenset(), frozenset(current_descriptors)
+    frozen_descriptors = tuple(
+        f"{type_name}:{name}"
+        for type_name, name in zip(frozen_types, names)
+    )
+    available = list(range(len(frozen_types)))
+    retained: set[int] = set()
+    introduced: set[str] = set()
+    for descriptor in current_descriptors:
+        current_type, _, current_name = descriptor.rpartition(":")
+        matched = next(
+            (
+                index
+                for index in available
+                if _same_types(
+                    (current_type,),
+                    (frozen_types[index],),
+                )
+                and current_name
+                == _descriptor_parameter_name(
+                    frozen_descriptors[index]
+                )
+            ),
+            None,
+        )
+        if matched is None:
+            introduced.add(descriptor)
+        else:
+            available.remove(matched)
+            retained.add(matched)
+    return frozenset(retained), frozenset(introduced)
+
+
+def _descriptor_parameter_name(descriptor: str) -> str:
+    return str(descriptor).rsplit(":", 1)[-1].casefold()
+
+
+def _lpl_profile_dominates(
+    left: tuple[frozenset[int], frozenset[str]],
+    right: tuple[frozenset[int], frozenset[str]],
+) -> bool:
+    left_retained, left_introduced = left
+    right_retained, right_introduced = right
+    return (
+        left_retained.issuperset(right_retained)
+        and left_introduced.issubset(right_introduced)
+        and (
+            left_retained != right_retained
+            or left_introduced != right_introduced
+        )
     )
 
 

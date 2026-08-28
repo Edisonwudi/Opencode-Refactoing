@@ -178,6 +178,19 @@ import rightcap.*;
 class AmbiguousTarget extends Parent { int calculate() { return 1; } }
 """,
         )
+        external_comment = _write(
+            project,
+            "src/main/java/externalcomment/ExternalCommentTarget.java",
+            """\
+package externalcomment;
+import java.awt.*;
+import javax.swing.plaf.basic.*;
+class ExternalCommentTarget extends BasicSliderUI {
+  // We cannot access this variable in class BasicSliderUI.
+  int calculate() { return 1; }
+}
+""",
+        )
         _write(
             project,
             "src/main/java/left/Parent.java",
@@ -341,6 +354,22 @@ class AmbiguousTarget extends Parent { int calculate() { return 1; } }
                 ),
             )
 
+            external_comment_scope = feature_scope.resolve_feature_envy_scope(
+                project,
+                [external_comment],
+                (
+                    "src/main/java/externalcomment/ExternalCommentTarget.java:"
+                    "method=calculate()|line=6"
+                ),
+                {"target_class": "externalcomment.ExternalCommentTarget"},
+            )
+            assert external_comment_scope.files == (
+                "src/main/java/externalcomment/ExternalCommentTarget.java",
+            ), external_comment_scope.witness()
+            assert external_comment_scope.ancestors == (), (
+                external_comment_scope.witness()
+            )
+
             assert receiver.resolve() not in java_reads, java_reads
             java_reads.clear()
             wildcard_scope = feature_scope.resolve_feature_envy_scope(
@@ -365,6 +394,7 @@ class AmbiguousTarget extends Parent { int calculate() { return 1; } }
         "inherited_ancestor=returned "
         "private_ancestor_field=excluded child_shadow=preferred "
         "explicit_import=disambiguated wildcard_collision=fail_closed "
+        "comment_only_external_ancestor=terminal "
         "budgets=32_files/8MiB "
         "existing_profile_inherited_field_hit=true"
     )

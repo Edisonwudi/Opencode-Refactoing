@@ -1,0 +1,270 @@
+diff --git a/h2/src/test/org/h2/test/jdbc/TestMetaDataScope_ESTest.java b/h2/src/test/org/h2/test/jdbc/TestMetaDataScope_ESTest.java
+index 694e8a0..a5c1444 100644
+--- a/h2/src/test/org/h2/test/jdbc/TestMetaDataScope_ESTest.java
++++ b/h2/src/test/org/h2/test/jdbc/TestMetaDataScope_ESTest.java
+@@ -41,6 +41,23 @@ public void coversDatabaseMetaServerSwitchesViaJdbcMetadata() throws Exception {
+         }
+     }
+
++    @Test
++    public void coversLegacyDatabaseMetaQueries() throws Exception {
++        try (Connection conn = DriverManager.getConnection(
++                "jdbc:h2:mem:legacy_meta_scope;OLD_INFORMATION_SCHEMA=TRUE", "sa", "");
++                Statement stat = conn.createStatement()) {
++            stat.execute("create table test_table(id int primary key, name varchar(20))");
++
++            DatabaseMetaData meta = conn.getMetaData();
++            assertHasRow(meta.getSchemas(), "TABLE_SCHEM", "PUBLIC");
++            assertHasRow(meta.getTableTypes(), "TABLE_TYPE", "TABLE");
++            assertHasRow(meta.getTables(null, "PUBLIC", "TEST_TABLE", new String[] { "TABLE" }), "TABLE_NAME",
++                    "TEST_TABLE");
++            assertHasRow(meta.getColumns(null, "PUBLIC", "TEST_TABLE", "NAME"), "COLUMN_NAME", "NAME");
++            assertHasRow(meta.getSchemas(null, "PUBLIC"), "TABLE_SCHEM", "PUBLIC");
++        }
++    }
++
+     @Test
+     public void pgAttributeRowsExposeTableAndIndexColumns() throws Exception {
+         try (Connection conn = DriverManager.getConnection("jdbc:h2:mem:pg_attribute_scope;MODE=PostgreSQL", "sa",
+diff --git a/h2/src/test/org/h2/test/unit/TestServerProtocolScope_ESTest.java b/h2/src/test/org/h2/test/unit/TestServerProtocolScope_ESTest.java
+index 0f4b7a6..48c498b 100644
+--- a/h2/src/test/org/h2/test/unit/TestServerProtocolScope_ESTest.java
++++ b/h2/src/test/org/h2/test/unit/TestServerProtocolScope_ESTest.java
+@@ -50,6 +50,42 @@ public void exercisesTcpServerThreadThroughRemoteJdbc() throws Exception {
+                     }
+                 }
+
++                try (PreparedStatement prepared =
++                        connection.prepareStatement(
++                                "insert into tcp_scope(name, payload) values(?, ?)",
++                                Statement.NO_GENERATED_KEYS)) {
++                    prepared.setString(1, "no-keys");
++                    prepared.setString(2, "payload");
++                    assertEquals(1, prepared.executeUpdate());
++                    try (ResultSet keys = prepared.getGeneratedKeys()) {
++                        assertTrue(!keys.next());
++                    }
++                }
++
++                try (PreparedStatement prepared =
++                        connection.prepareStatement(
++                                "insert into tcp_scope(name, payload) values(?, ?)", new int[] { 1 })) {
++                    prepared.setString(1, "indexed-key");
++                    prepared.setString(2, "payload");
++                    assertEquals(1, prepared.executeUpdate());
++                    try (ResultSet keys = prepared.getGeneratedKeys()) {
++                        assertTrue(keys.next());
++                        assertTrue(keys.getLong(1) > 0);
++                    }
++                }
++
++                try (PreparedStatement prepared =
++                        connection.prepareStatement(
++                                "insert into tcp_scope(name, payload) values(?, ?)", new String[] { "ID" })) {
++                    prepared.setString(1, "named-key");
++                    prepared.setString(2, "payload");
++                    assertEquals(1, prepared.executeUpdate());
++                    try (ResultSet keys = prepared.getGeneratedKeys()) {
++                        assertTrue(keys.next());
++                        assertTrue(keys.getLong("ID") > 0);
++                    }
++                }
++
+                 try (PreparedStatement batch =
+                         connection.prepareStatement("insert into tcp_scope(name, payload) values(?, ?)")) {
+                     batch.setString(1, "batch-a");
+@@ -97,6 +133,28 @@ public void exercisesPgServerThreadStartupRequests() throws Exception {
+         }
+     }
+
++    @Test
++    public void exercisesPgServerThreadSqlTranslation() throws Exception {
++        Class.forName("org.postgresql.Driver");
++        Server server = Server.createPgServer("-ifNotExists", "-pgPort", "0", "-pgDaemon", "-key", "pgscope",
++                "mem:pgscope").start();
++        try (Connection connection = DriverManager.getConnection(
++                "jdbc:postgresql://localhost:" + server.getPort() + "/pgscope", "sa", "sa");
++                Statement statement = connection.createStatement()) {
++            try (ResultSet resultSet = statement.executeQuery("select 1")) {
++                assertTrue(resultSet.next());
++                assertEquals(1, resultSet.getInt(1));
++            }
++            try (ResultSet resultSet = statement.executeQuery("show max_identifier_length")) {
++                assertTrue(resultSet.next());
++                assertEquals(63, resultSet.getInt(1));
++            }
++            statement.execute("set client_encoding to 'UTF8'");
++        } finally {
++            server.stop();
++        }
++    }
++
+     private static void assertPgSslRequestRejected(int port) throws Exception {
+         try (Socket socket = new Socket("localhost", port)) {
+             socket.setSoTimeout(2_000);
+diff --git a/h2/src/test/org/h2/table/ColumnUpdateSequenceIfRequiredTest.java b/h2/src/test/org/h2/table/ColumnUpdateSequenceIfRequiredTest.java
+new file mode 100644
+index 0000000..23400ae
+--- /dev/null
++++ b/h2/src/test/org/h2/table/ColumnUpdateSequenceIfRequiredTest.java
+@@ -0,0 +1,62 @@
++/*
++ * Copyright 2004-2025 H2 Group. Multiple-Licensed under the MPL 2.0,
++ * and the EPL 1.0 (https://h2database.com/html/license.html).
++ * Initial Developer: H2 Group
++ */
++package org.h2.table;
++
++import static org.junit.Assert.assertEquals;
++
++import java.sql.Connection;
++import java.sql.DriverManager;
++import java.sql.ResultSet;
++import java.sql.Statement;
++
++import org.junit.Test;
++
++public class ColumnUpdateSequenceIfRequiredTest {
++
++    @Test
++    public void manualPositiveIdentityInsertionAdvancesOnlyWhenNeeded() throws Exception {
++        try (Connection connection = DriverManager.getConnection(
++                "jdbc:h2:mem:columnUpdateSequencePositive;MODE=LEGACY;DB_CLOSE_DELAY=-1");
++                Statement statement = connection.createStatement()) {
++            statement.execute("CREATE TABLE TEST(ID BIGINT GENERATED BY DEFAULT AS IDENTITY, NAME VARCHAR)");
++            statement.execute("INSERT INTO TEST(ID, NAME) VALUES(10, 'manual-high')");
++            statement.execute("INSERT INTO TEST(NAME) VALUES('auto-after-high')");
++            assertSingleValue(statement, "auto-after-high", 11);
++
++            statement.execute("INSERT INTO TEST(ID, NAME) VALUES(5, 'manual-low')");
++            statement.execute("INSERT INTO TEST(NAME) VALUES('auto-after-low')");
++            assertSingleValue(statement, "auto-after-low", 12);
++        }
++    }
++
++    @Test
++    public void negativeIdentityContinuesDescendingAfterManualValues() throws Exception {
++        try (Connection connection = DriverManager.getConnection(
++                "jdbc:h2:mem:columnUpdateSequenceNegative;MODE=LEGACY;DB_CLOSE_DELAY=-1");
++                Statement statement = connection.createStatement()) {
++            statement.execute("CREATE TABLE TEST(ID BIGINT GENERATED BY DEFAULT AS IDENTITY"
++                    + " (START WITH 10 INCREMENT BY -1), NAME VARCHAR)");
++            statement.execute("INSERT INTO TEST(NAME) VALUES('auto-seed')");
++            assertSingleValue(statement, "auto-seed", 10);
++
++            statement.execute("INSERT INTO TEST(ID, NAME) VALUES(2, 'manual-low')");
++            statement.execute("INSERT INTO TEST(NAME) VALUES('auto-after-low')");
++            assertSingleValue(statement, "auto-after-low", 9);
++
++            statement.execute("INSERT INTO TEST(ID, NAME) VALUES(8, 'manual-high')");
++            statement.execute("INSERT INTO TEST(NAME) VALUES('auto-after-high')");
++            assertSingleValue(statement, "auto-after-high", 8);
++        }
++    }
++
++    private void assertSingleValue(Statement statement, String name, long expected) throws Exception {
++        try (ResultSet resultSet = statement.executeQuery(
++                "SELECT ID FROM TEST WHERE NAME = '" + name + "'")) {
++            resultSet.next();
++            assertEquals(expected, resultSet.getLong(1));
++        }
++    }
++}
+diff --git a/h2/src/test/org/h2/command/query/QueryCleanupOrderTest.java b/h2/src/test/org/h2/command/query/QueryCleanupOrderTest.java
+new file mode 100644
+index 0000000..a573e8d
+--- /dev/null
++++ b/h2/src/test/org/h2/command/query/QueryCleanupOrderTest.java
+@@ -0,0 +1,41 @@
++/*
++ * Copyright 2004-2025 H2 Group. Multiple-Licensed under the MPL 2.0,
++ * and the EPL 1.0 (https://h2database.com/html/license.html).
++ * Initial Developer: H2 Group
++ */
++package org.h2.command.query;
++
++import static org.junit.Assert.assertEquals;
++
++import java.sql.Connection;
++import java.sql.DriverManager;
++import java.sql.ResultSet;
++import java.sql.Statement;
++
++import org.junit.Test;
++
++public class QueryCleanupOrderTest {
++
++    @Test
++    public void orderByHandlesNoConstantsAllConstantsAndMixedConstants() throws Exception {
++        try (Connection connection = DriverManager.getConnection("jdbc:h2:mem:queryCleanupOrder");
++                Statement statement = connection.createStatement()) {
++            statement.execute("CREATE TABLE TEST(ID INT, NAME VARCHAR)");
++            statement.execute("INSERT INTO TEST VALUES(2, 'b'), (1, 'a')");
++
++            assertFirstInt(statement, "SELECT ID FROM TEST ORDER BY ID", 1);
++            assertFirstInt(statement, "SELECT ID FROM TEST ORDER BY (1 + 1)", 2);
++            assertFirstInt(statement, "SELECT ID FROM TEST ORDER BY NULL", 2);
++            assertFirstInt(statement, "SELECT ID FROM TEST ORDER BY ID, (1 + 1)", 1);
++            assertFirstInt(statement,
++                    "SELECT ID FROM TEST ORDER BY NAME NULLS FIRST, 1 NULLS LAST, (1 + 1) DESC", 1);
++        }
++    }
++
++    private void assertFirstInt(Statement statement, String sql, int expected) throws Exception {
++        try (ResultSet resultSet = statement.executeQuery(sql)) {
++            resultSet.next();
++            assertEquals(expected, resultSet.getInt(1));
++        }
++    }
++}
+diff --git a/h2/src/test/org/h2/mvstore/FileStoreScrubLayoutMapTest.java b/h2/src/test/org/h2/mvstore/FileStoreScrubLayoutMapTest.java
+new file mode 100644
+index 0000000..d0aafff
+--- /dev/null
++++ b/h2/src/test/org/h2/mvstore/FileStoreScrubLayoutMapTest.java
+@@ -0,0 +1,45 @@
++/*
++ * Copyright 2004-2025 H2 Group. Multiple-Licensed under the MPL 2.0,
++ * and the EPL 1.0 (https://h2database.com/html/license.html).
++ * Initial Developer: H2 Group
++ */
++package org.h2.mvstore;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++
++import java.lang.reflect.Field;
++
++import org.junit.Test;
++
++public class FileStoreScrubLayoutMapTest {
++
++    @Test
++    @SuppressWarnings("unchecked")
++    public void reopeningStoreMovesMetaKeysAndRemovesOrphanRoots() throws Exception {
++        OffHeapStore fileStore = new OffHeapStore();
++        String movedNameKey = DataUtils.META_NAME + "layoutOnly";
++        String movedMapKey = DataUtils.META_MAP + "ff";
++        String orphanRootKey = DataUtils.LAYOUT_ROOT + "7ffff";
++
++        try (MVStore store = new MVStore.Builder().fileStore(fileStore).open()) {
++            store.openMap("data");
++            Field layoutField = FileStore.class.getDeclaredField("layout");
++            layoutField.setAccessible(true);
++            MVMap<String, String> layout = (MVMap<String, String>) layoutField.get(fileStore);
++            layout.put(movedNameKey, "ff");
++            layout.put(movedMapKey, "name:layoutOnly");
++            layout.put(orphanRootKey, "0");
++            store.commit();
++        }
++
++        try (MVStore reopened = new MVStore.Builder().fileStore(fileStore).open()) {
++            MVMap<String, String> meta = reopened.getMetaMap();
++            assertEquals("ff", meta.get(movedNameKey));
++            assertEquals("name:layoutOnly", meta.get(movedMapKey));
++            assertFalse(reopened.getLayoutMap().containsKey(movedNameKey));
++            assertFalse(reopened.getLayoutMap().containsKey(movedMapKey));
++            assertFalse(reopened.getLayoutMap().containsKey(orphanRootKey));
++        }
++    }
++}

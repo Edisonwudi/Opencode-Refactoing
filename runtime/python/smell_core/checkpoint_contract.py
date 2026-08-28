@@ -96,13 +96,21 @@ def evaluate_checkpoint_contract(
     ).strip()
     semantic_contract_preserved = not bool(semantic_contract.get("regressions"))
     current_detector_failure = _current_detector_failure(current)
+    progress_deltas = list(deltas.values())
+    if (
+        smell == "feature_envy"
+        and _snapshot_language(baseline) == "java"
+        and _snapshot_language(current) == "java"
+    ):
+        primary_delta = deltas.get("envy_access_diff")
+        progress_deltas = [primary_delta] if primary_delta is not None else []
     progress = bool(
         has_production_diff
         and available
         and not current_detector_failure
         and not target_unlocated
         and semantic_contract_preserved
-        and any(item["absolute_reduction"] > 0 for item in deltas.values())
+        and any(item["absolute_reduction"] > 0 for item in progress_deltas)
     )
     if not has_production_diff:
         reason = "EDIT_REQUIRED"
@@ -129,6 +137,15 @@ def evaluate_checkpoint_contract(
         deltas,
         semantic_contract_preserved,
         semantic_contract,
+    )
+
+
+def _snapshot_language(value: Mapping[str, Any]) -> str:
+    profile = value.get("guard_profile") or value.get("detector_profile")
+    return (
+        str(profile.get("language") or "").strip().lower()
+        if isinstance(profile, Mapping)
+        else ""
     )
 
 

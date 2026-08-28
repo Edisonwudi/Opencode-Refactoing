@@ -709,10 +709,50 @@ def _nonjava_feedback_uses_best_receiver_route() -> None:
     assert plan["language"] == "cpp", plan
     assert "closing the" in plan["next_action"], plan
     assert feedback["next_action"] == plan["next_action"], feedback
+    assert build_resolution_plan(
+        "feature_envy",
+        finding_contract={"finding_id": "nonjava-feature-envy"},
+        baseline_metrics={
+            **metrics,
+            "witness": [{
+                "role": "target",
+                "envied_field": "javaOnlyField",
+                "envied_type": "example.JavaOnlyReceiver",
+            }],
+        },
+    ) == plan
 
     java_metrics = {
-        **metrics,
-        "detector_profile": {"language": "java"},
+        "ok": True,
+        "finding_present": True,
+        "target_smell_present": True,
+        "objectives": {
+            "envy_access_diff": 2,
+            "expected_receiver_access": 8,
+        },
+        "witness": [{
+            "role": "target",
+            "envied_field": "taskManager",
+            "envied_type": "app.TaskManager",
+            "envy_access_diff": 2,
+        }],
+        "receiver_access_worklist": [
+            {
+                "file": "src/main/java/app/Controller.java",
+                "line": 40 + index,
+                "expression": f"taskManager.step{index}()",
+                "receiver": "taskManager",
+                "field": "taskManager",
+                "receiver_type": "app.TaskManager",
+                "member": f"step{index}",
+                "access_kind": "method_invocation",
+            }
+            for index in range(4)
+        ],
+        "detector_profile": {
+            "language": "java",
+            "finding_min_exclusive": 1,
+        },
     }
     java_plan = build_resolution_plan(
         "feature_envy",
@@ -729,13 +769,87 @@ def _nonjava_feedback_uses_best_receiver_route() -> None:
         source_guard_passed=False,
     )
     assert "metric_budget_aggregation" not in java_plan, java_plan
-    assert "language" not in java_plan, java_plan
-    assert java_feedback["progress_observation"]["metric_deficit"] == 8, (
+    assert java_plan["language"] == "java", java_plan
+    assert java_plan["metric_budget"] == [{
+        "metric": "envy_access_diff",
+        "current": 2,
+        "passing_max": 1,
+        "required_reduction": 1,
+        "unit": "envy_access_diff",
+    }], java_plan
+    assert java_feedback["progress_observation"]["metric_deficit"] == 1, (
         java_feedback
     )
-    assert java_feedback["next_action"].startswith(
-        "make one narrow production edit"
-    ), java_feedback
+    assert java_feedback["next_action"] == java_plan["next_action"], java_feedback
+    assert java_plan["remaining_work_count"] == 4, java_plan
+    assert [
+        item["member"]
+        for item in java_plan["worklist"]
+        if item.get("kind") == "receiver_access"
+    ] == ["step0", "step1", "step2", "step3"], java_plan
+    assert "envy_access_diff 2 -> <= 1" in java_feedback["next_action"], (
+        java_feedback
+    )
+    assert "field `taskManager`" in java_feedback["next_action"], (
+        java_feedback
+    )
+    assert "type `app.TaskManager`" in java_feedback["next_action"], (
+        java_feedback
+    )
+    assert "residual counted accesses (4)" in java_feedback["next_action"], (
+        java_feedback
+    )
+    assert "taskManager.step0()" in java_feedback["next_action"], java_feedback
+    assert "taskManager.step3()" in java_feedback["next_action"], java_feedback
+    assert "at most one direct member access" in java_feedback["next_action"], (
+        java_feedback
+    )
+
+    long_java_metrics = {
+        **java_metrics,
+        "objectives": {
+            "envy_access_diff": 6,
+            "expected_receiver_access": 8,
+        },
+        "receiver_access_worklist": [
+            {
+                **java_metrics["receiver_access_worklist"][index % 4],
+                "line": 60 + index,
+                "expression": (
+                    "taskManager.execute(\n"
+                    + ",\n".join(
+                        f"    request.getVeryLongNestedConfiguration{part}()"
+                        for part in range(80)
+                    )
+                    + ")"
+                    if index == 3
+                    else f"taskManager.step{index}()"
+                ),
+                "member": f"step{index}",
+            }
+            for index in range(7)
+        ],
+    }
+    long_java_plan = build_resolution_plan(
+        "feature_envy",
+        finding_contract={"finding_id": "java-feature-envy-long-expression"},
+        baseline_metrics=long_java_metrics,
+    )
+    long_java_feedback = build_source_guard_feedback(
+        guard_results=[{
+            "success": False,
+            "type": "feature_envy",
+            "details": {"reason": "FINDING_REMAINS"},
+        }],
+        resolution_plan=long_java_plan,
+        source_guard_passed=False,
+    )
+    long_action = long_java_feedback["next_action"]
+    assert "\n" not in long_action, long_action
+    assert "envy_access_diff 6 -> <= 1" in long_action, long_action
+    assert "at most one direct member access" in long_action, long_action
+    assert "Per-access wrappers" in long_action, long_action
+    assert "uninvoked dispatchers" in long_action, long_action
 
 
 def _explicit_receiver_must_own_baseline_finding() -> None:

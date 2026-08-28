@@ -68,7 +68,7 @@ docker run --rm \
   --pull=never \
   --mount type=bind,src="$PWD",dst=/agent-src,readonly \
   --mount type=bind,src="$PWD/runs",dst=/runs \
-  opencode-java-refactor-env:0.1.1-rb-certified-no-idea-mounted-source-v2 \
+  opencode-java-refactor-env:0.1.3-project-full-unified-v3 \
   self-check
 ```
 
@@ -89,7 +89,7 @@ docker run --rm \
   --mount type=bind,src="$PWD",dst=/agent-src,readonly \
   --mount type=bind,src="$PWD/runs",dst=/runs \
   -e SMELL_OPENCODE_API_KEY \
-  opencode-java-refactor-env:0.1.1-rb-certified-no-idea-mounted-source-v2 \
+  opencode-java-refactor-env:0.1.3-project-full-unified-v3 \
   --dataset /agent-src/dataset/java/delivery_schema/mysterious_name.csv \
   --sample-id 8 \
   --model minimax/MiniMax-M2.7 \
@@ -101,7 +101,75 @@ docker run --rm \
 
 Java 产品只注册 `java-refactor-agent`；不再解析旧 IDEA agent/runner 参数。
 
-### 6. 查看结果
+### 6. 每种 Java 异味确定性抽 10 条
+
+批量矩阵由宿主机脚本 `scripts/run_java_sample_matrix.py` 编排；
+`--samples-per-smell` 是该脚本的选样参数，不是镜像内
+`run_smell_dataset.py` 的参数。脚本不使用 `--offset` 表示样本身份，而是配合
+`--seed` 为每种异味确定性抽样，并把最终 ID 和逐样本验证模式冻结到
+`selection.csv`、`selection.json`。相同 seed 只保证在候选数据不变时重复得到相同
+抽样；正式实验应以冻结的 `selection.json` 作为样本身份依据。
+
+下面先只准备 11 种异味 × 10 条，共 110 条；`RUN_ROOT` 必须不存在或为空：
+
+```bash
+REPO_ROOT="$PWD"
+RUN_ROOT="$REPO_ROOT/runs/java-matrix-$(date +%Y%m%d-%H%M%S)"
+JAVA_IMAGE="${JAVA_IMAGE:-opencode-java-refactor-env:0.1.3-project-full-unified-v3}"
+PROJECTS_MANIFEST="$REPO_ROOT/docker/java-refactor-delivery/projects.java.docker.yaml"
+
+MATRIX_ARGS=(
+  --repo-root "$REPO_ROOT"
+  --run-root "$RUN_ROOT"
+  --image "$JAVA_IMAGE"
+  --projects-manifest "$PROJECTS_MANIFEST"
+  --samples-per-smell 10
+  --seed "java-matrix-v1"
+  --jobs 10
+  --project-full-jobs 2
+  --model minimax/MiniMax-M2.7
+  --base-url "${SMELL_OPENCODE_BASE_URL:-https://api.minimaxi.com/v1}"
+  --api-key-env SMELL_OPENCODE_API_KEY
+  --verification-mode sample_optimized
+  --max-smell-verify-cycles 15
+  --sample-deadline 2700
+  --final-verify-reserve 300
+)
+
+python3 "$REPO_ROOT/scripts/run_java_sample_matrix.py" \
+  "${MATRIX_ARGS[@]}" \
+  --prepare-only
+```
+
+`--jobs 10` 控制整批任务的总体并发；`--project-full-jobs 2` 仅限制其中
+`project_full` 验证的并发，避免多个全项目测试同时挤占资源。
+
+准备阶段不调用模型。检查 `$RUN_ROOT/run-config.json` 和
+`$RUN_ROOT/selection.json`；当前数据应记录 `selected_count=110`，其中 100 条
+`sample_optimized`、10 条 Dead Code 为 `project_full`。矩阵脚本优先从声明了
+样本级测试的行中抽样；当某种异味没有足够的 `sample_optimized` 行时，会保留
+CSV 的逐行验证模式。因此不要把这段流程改写成对所有 CSV 统一调用
+`run_smell_dataset.py --verification-mode sample_optimized`。
+
+确认冻结清单后，在同一个 shell 中正式运行：
+
+```bash
+: "${SMELL_OPENCODE_API_KEY:?请先设置并 export SMELL_OPENCODE_API_KEY}"
+
+python3 "$REPO_ROOT/scripts/run_java_sample_matrix.py" \
+  "${MATRIX_ARGS[@]}" \
+  --resume
+```
+
+中断后仍使用相同的 `RUN_ROOT`、镜像、seed 和参数再次执行 `--resume`；runner
+只续跑尚未产生终态结果的行。如果只需要部分异味，应在首次准备时重复传入
+`--smell <name>`，而不是在 `--resume` 时重新筛选。若需要固定某一种异味的明确
+ID，则在首次准备时只传一个
+`--smell`，并重复传入 10 个 `--sample-id <id>`。显式 ID 模式会采用命令行给定的
+验证模式；固定 Dead Code ID 时应把 `--verification-mode` 改为
+`project_full`，不能沿用上例的 `sample_optimized`。
+
+### 7. 查看结果
 
 ```text
 runs/<run-name>/results.csv
@@ -155,7 +223,7 @@ docker run --rm \
   --mount type=bind,src="$PWD",dst=/agent-src,readonly \
   --mount type=bind,src="$PWD/runs",dst=/runs \
   -e SMELL_OPENCODE_API_KEY \
-  opencode-java-refactor-env:0.1.1-rb-certified-no-idea-mounted-source-v2 \
+  opencode-java-refactor-env:0.1.3-project-full-unified-v3 \
   --dataset /agent-src/dataset/java/delivery_schema/<smell>.csv \
   --sample-id <id> \
   --model minimax/MiniMax-M2.7 \

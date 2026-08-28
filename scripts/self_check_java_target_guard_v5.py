@@ -184,6 +184,13 @@ class Subject extends MissingBase {
   void target(String value) { RECEIVER.a(); }
 }
 """
+    partial = """\
+class Collaborator { void a() {} void b() {} void c() {} void d() {} }
+class Subject extends MissingBase {
+  static final Collaborator RECEIVER = new Collaborator();
+  void target(String value) { RECEIVER.a(); RECEIVER.b(); RECEIVER.c(); }
+}
+"""
     changed_diff = """\
 class Collaborator { void a() {} void b() {} void c() {} void d() {} }
 class Alternative { void w() {} void x() {} void y() {} void z() {} }
@@ -222,15 +229,25 @@ class Subject extends MissingBase {
             "score=999;finding_present=false",
         )
         assert captured["ok"] is True and captured["target_smell_present"] is True, captured
+        assert [
+            item["member"] for item in captured["receiver_access_worklist"]
+        ] == ["a", "b", "c", "d"], captured
         assert (
             captured["witness"][0]["relation_scope"]["relation_state"]
             == "target_only_sufficient"
         ), captured
-        source.write_text(after, encoding="utf-8")
         config.guard_contract = {
             "entity_identity": captured["entity_identity"],
             "witness": captured["witness"],
         }
+        source.write_text(partial, encoding="utf-8")
+        remaining = checkpoint_adapters.capture_metric_snapshot(config, "score=0")
+        assert remaining["target_smell_present"] is True, remaining
+        assert [
+            item["member"] for item in remaining["receiver_access_worklist"]
+        ] == ["a", "b", "c"], remaining
+
+        source.write_text(after, encoding="utf-8")
         evaluated = checkpoint_adapters.capture_metric_snapshot(config, "score=0")
         assert evaluated["ok"] is True, evaluated
         assert evaluated["target_smell_present"] is False, evaluated

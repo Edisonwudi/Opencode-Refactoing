@@ -187,7 +187,10 @@ def resolve_feature_envy_scope(
             max_bytes=max_bytes,
         )
     except relation_scope.TargetRelationScopeError as exc:
-        if exc.code == "ANCESTOR_RELATION_NOT_FOUND":
+        if (
+            exc.code == "ANCESTOR_RELATION_NOT_FOUND"
+            or _ancestor_query_has_no_semantic_declaration(project_root, exc)
+        ):
             return receiver_only
         raise FeatureEnvyScopeError(
             exc.code,
@@ -213,6 +216,40 @@ def resolve_feature_envy_scope(
         selected,
         max_files=max_files,
         max_bytes=max_bytes,
+    )
+
+
+def _ancestor_query_has_no_semantic_declaration(
+    project_root: str | Path,
+    error: relation_scope.TargetRelationScopeError,
+) -> bool:
+    """Ignore only comment/string false positives in the Feature Envy scope.
+
+    The shared relation query is intentionally left unchanged for every other
+    Java smell.  A Feature Envy ancestor is terminal only when its already
+    bounded candidate files parse cleanly and contain no real class/interface
+    declaration for the reported parent name.
+    """
+    if error.code != "ANCESTOR_TYPE_AMBIGUOUS":
+        return False
+    candidate_files = error.details.get("candidate_files")
+    source_parent = str(error.details.get("source_parent") or "")
+    if not isinstance(candidate_files, list) or not candidate_files:
+        return False
+    simple_name = relation_scope._simple_type_name(source_parent)
+    if not simple_name:
+        return False
+    try:
+        root = relation_scope._project_root(project_root)
+        files = relation_scope._normalize_files(root, candidate_files)
+        model = relation_scope._build_model(root, files)
+    except relation_scope.TargetRelationScopeError:
+        return False
+    if semantic.scoped_model_has_parse_errors(model):
+        return False
+    return not any(
+        item.kind in {"class", "interface"}
+        for item in model.classes_by_simple.get(simple_name, ())
     )
 
 

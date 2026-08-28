@@ -32,6 +32,7 @@ SUPPORTED_TARGET_SEMANTIC_GUARDS = frozenset(
 WITNESS_LIMIT = 6
 VIOLATION_LIMIT = 8
 TEXT_LIMIT = 180
+RECEIVER_ACCESS_WORKLIST_LIMIT = 32
 
 _EVALUATOR_NAMES = {
     "feature_envy": "_detect_feature_envy",
@@ -139,6 +140,12 @@ def capture_target_semantic_guard(
             objectives,
         ),
         entity_identity=identity,
+        receiver_access_worklist=_receiver_access_worklist(
+            normalized_smell,
+            model,
+            match,
+            declarations,
+        ),
         witness=[target_witness]
         + [
             _finding_witness(
@@ -319,6 +326,12 @@ def evaluate_target_semantic_guard(
             objectives,
         ),
         entity_identity=dict(baseline_identity),
+        receiver_access_worklist=_receiver_access_worklist(
+            normalized_smell,
+            model,
+            target_match,
+            declarations,
+        ),
         witness=witness,
         guard_violations=violations,
     )
@@ -681,6 +694,27 @@ def _responsibility_clusters(
     )
 
 
+def _receiver_access_worklist(
+    smell: str,
+    model: semantic.ProjectModel,
+    finding: semantic.SemanticFinding | None,
+    declarations: Sequence[Any],
+) -> list[dict[str, Any]]:
+    if smell != "feature_envy" or finding is None or len(declarations) != 1:
+        return []
+    envied_field = str(finding.attributes.get("envied_field") or "")
+    if not envied_field:
+        return []
+    return [
+        dict(item)
+        for item in semantic._feature_envy_receiver_access_worklist(
+            model,
+            declarations[0],
+            envied_field=envied_field,
+        )[:RECEIVER_ACCESS_WORKLIST_LIMIT]
+    ]
+
+
 def _relocations(
     smell: str,
     findings: Sequence[semantic.SemanticFinding],
@@ -976,6 +1010,7 @@ def _snapshot(
     objectives: Mapping[str, Any] | None = None,
     responsibility_clusters: Sequence[Mapping[str, Any]] = (),
     entity_identity: Mapping[str, Any] | None = None,
+    receiver_access_worklist: Sequence[Mapping[str, Any]] = (),
     witness: Sequence[Mapping[str, Any]] = (),
     guard_violations: Sequence[str] = (),
 ) -> dict[str, Any]:
@@ -1006,6 +1041,11 @@ def _snapshot(
             result["objectives"],
             responsibility_clusters=clusters,
         )
+    if smell == "feature_envy":
+        result["receiver_access_worklist"] = [
+            dict(item)
+            for item in receiver_access_worklist[:RECEIVER_ACCESS_WORKLIST_LIMIT]
+        ]
     return result
 
 

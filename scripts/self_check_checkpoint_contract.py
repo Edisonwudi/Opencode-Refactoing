@@ -1119,6 +1119,49 @@ def main() -> int:
     assert "do not force raw receiver access to zero" in feature_feedback[-1], feature_feedback
     assert "src/CanalService.java:42" in feature_feedback[-1], feature_feedback
 
+    java_feature_baseline = {
+        "ok": True,
+        "objectives": {
+            "envy_access_diff": 6,
+            "envy_access": 8,
+            "self_access": 2,
+        },
+        "guard_profile": {"language": "java", "smell": "feature_envy"},
+    }
+    java_feature_component_only = {
+        "ok": True,
+        "objectives": {
+            "envy_access_diff": 6,
+            "envy_access": 7,
+            "self_access": 1,
+        },
+        "guard_profile": {"language": "java", "smell": "feature_envy"},
+    }
+    component_only = evaluate_checkpoint_contract(
+        java_feature_baseline,
+        java_feature_component_only,
+        has_production_diff=True,
+        smell="feature_envy",
+    )
+    assert component_only.metric_progress is False, component_only
+    assert component_only.reason == "NO_STRUCTURAL_PROGRESS", component_only
+
+    nonjava_feature_component_only = evaluate_checkpoint_contract(
+        {
+            **java_feature_baseline,
+            "guard_profile": {"language": "cpp", "smell": "feature_envy"},
+        },
+        {
+            **java_feature_component_only,
+            "guard_profile": {"language": "cpp", "smell": "feature_envy"},
+        },
+        has_production_diff=True,
+        smell="feature_envy",
+    )
+    assert nonjava_feature_component_only.metric_progress is True, (
+        nonjava_feature_component_only
+    )
+
     clump_current = {
         "ok": True,
         "finding_present": True,

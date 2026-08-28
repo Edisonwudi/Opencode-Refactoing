@@ -222,19 +222,39 @@ def _check_delivery_dataset_contracts() -> None:
                 key = (path.name, str(row.get("sample_id") or "").strip())
                 if key in {
                     ("feature_envy.csv", "6"),
+                    ("feature_envy.csv", "9"),
+                    ("feature_envy.csv", "31"),
+                    ("feature_envy.csv", "39"),
                     ("data_clumps.csv", "10"),
                 }:
                     protected_rows[key] = (test_file, command)
     assert rows_seen == 751, rows_seen
-    assert paired_sample_tests == 714, paired_sample_tests
-    assert checked == 120, checked
-    assert modes == Counter({"sample_optimized": 711, "project_full": 40}), modes
+    assert paired_sample_tests == 721, paired_sample_tests
+    assert checked == 130, checked
+    assert modes == Counter({"sample_optimized": 721, "project_full": 30}), modes
     envy_test_file, envy_command = protected_rows[("feature_envy.csv", "6")]
     assert envy_test_file.split(";") == [
         "kerby-kerb/kerb-kdc-test/src/test/java/org/apache/kerby/kerberos/kerb/server/CacheFileTest.java",
         "kerby-kerb/kerb-server/src/test/java/org/apache/kerby/kerberos/kerb/server/request/TgsRequestCoverageBoostTest.java",
     ]
     assert "CacheFileTest,TgsRequestCoverageBoostTest" in envy_command
+    for sample_id, test_class, module in (
+        (
+            "9",
+            "S3FetcherInitialize_ESTest",
+            "tika-pipes/tika-pipes-plugins/tika-pipes-s3",
+        ),
+        (
+            "31",
+            "KafkaPipesIteratorConfigure_ESTest",
+            "tika-pipes/tika-pipes-plugins/tika-pipes-kafka",
+        ),
+        ("39", "MixedMetaManagerStart_ESTest", "meta"),
+    ):
+        test_file, command = protected_rows[("feature_envy.csv", sample_id)]
+        assert Path(test_file).stem == test_class
+        assert f"-Dtest={test_class}" in command
+        assert f"-pl {module}" in command
     clumps_test_file, clumps_command = protected_rows[("data_clumps.csv", "10")]
     assert clumps_test_file.split(";") == [
         "h2/src/test/org/h2/test/unit/TestGeometryScope_ESTest.java",
@@ -243,10 +263,13 @@ def _check_delivery_dataset_contracts() -> None:
     assert "org.h2.test.unit.TestGeometryScope_ESTest" in clumps_command
     assert "org.h2.test.unit.TestGeometryUtils" in clumps_command
     print(
-        "  ok   751 rows have explicit modes; 714 declare paired sample tests; "
-        "120 envy/clumps commands match test_file"
+        "  ok   751 rows have explicit modes; 721 declare paired sample tests; "
+        "130 envy/clumps commands match test_file"
     )
-    print("  ok   feature_envy#6 and data_clumps#10 retain both behavior tests")
+    print(
+        "  ok   feature_envy#6/#9/#31/#39 and data_clumps#10 retain "
+        "their focused behavior tests"
+    )
 
 
 def main() -> int:

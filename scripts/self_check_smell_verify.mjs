@@ -3415,7 +3415,7 @@ function runCommandPolicyDecisionSelfCheck(pluginModule) {
   const featureTargetIdentityPrompt = hooks.checkpointTargetIdentityPrompt("feature_envy", {
     guard_contract: {
       target_id: "feature-target",
-      entity_identity: { method: "render()", field: "document", envied_type: "example.Document" },
+      entity_identity: { method: "render()" },
     },
     resolution_plan: {
       route_family: "close-one-receiver-collaboration",
@@ -3439,15 +3439,16 @@ function runCommandPolicyDecisionSelfCheck(pluginModule) {
     },
     metrics: {
       method: "render()",
-      envied_field: "document",
-      envied_type: "example.Document",
+      guard_profile: { language: "java", smell: "feature_envy" },
+      witness: [{ role: "target", envied_field: "document", envied_type: "example.Document" }],
       objectives: { envy_access_count: 9, envy_access_diff: 7 },
     },
   })
   assertCond(
     "checkpoint_target_identity_exact_receiver",
     featureTargetIdentityPrompt.includes("field=document")
-      && featureTargetIdentityPrompt.includes("envied_type=example.Document")
+      && featureTargetIdentityPrompt.includes("type=example.Document")
+      && featureTargetIdentityPrompt.includes("counts direct member accesses to this field")
       && featureTargetIdentityPrompt.includes("close-one-receiver-collaboration"),
     "feature-envy Guard identity missing from prompt",
   )

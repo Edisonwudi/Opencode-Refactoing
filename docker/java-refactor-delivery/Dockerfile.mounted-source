@@ -1,6 +1,6 @@
 ARG BASE_ENV_IMAGE=opencode-smell-opencode:0.1.0-amd64
-ARG DEPENDENCY_SOURCE_IMAGE=opencode-java-refactor-delivery:0.1.3-r7.3.19-rb-capability-closure-v1-canal-oracle-fix-csv-aligned-v1
-ARG DEPENDENCY_CLOSURE_IMAGE=opencode-java-refactor-delivery:0.1.3-r7.3.19-rb-capability-closure-v1-canal-oracle-fix-csv-aligned-v1
+ARG DEPENDENCY_SOURCE_IMAGE=opencode-java-refactor-source:0.1.3-project-full-fixtures-v3
+ARG DEPENDENCY_CLOSURE_IMAGE=opencode-java-refactor-dependency-source:0.1.3-project-full-closure-v3
 
 FROM maven:3.9.11-eclipse-temurin-21 AS gumtree_lineage
 WORKDIR /src
@@ -17,9 +17,9 @@ ARG DEPENDENCY_SOURCE_IMAGE
 ARG DEPENDENCY_SOURCE_IMAGE_ID
 ARG DEPENDENCY_CLOSURE_IMAGE
 ARG DEPENDENCY_CLOSURE_IMAGE_ID
-ARG DELIVERY_IMAGE_TAG=opencode-java-refactor-env:0.1.1-rb-certified-mounted-source-v1
-ARG DATASET_SNAPSHOT=java-finding-contract-v4-20260801
-ARG JAVA_DATASET_MANIFEST_SHA256=2785630bc34ac6974c0b04595bf1254e0d676829f159cd13f0776ca21432bdc6
+ARG DELIVERY_IMAGE_TAG=opencode-java-refactor-env:0.1.3-project-full-unified-v3
+ARG DATASET_SNAPSHOT=java-finding-contract-v6-20260828
+ARG JAVA_DATASET_MANIFEST_SHA256=6c816f11811621174cb8b094917fa04fc972ff5c94410d25cba23b2272e24722
 ARG AGENT_ROOT_LOCK_SHA256=992323e7f0e071a1515731f3a7aa4508e2baae3f04cc57e1ff8b3a172bbad997
 ARG AGENT_OPENCODE_LOCK_SHA256=d01e3b8cf1713dcf8dd22ae9b435b39d26b709cf16d65d7ffd24e02588a5271b
 

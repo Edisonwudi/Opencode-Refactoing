@@ -61,10 +61,25 @@ def check_dataset_snapshot_contract() -> None:
         dockerfile.splitlines()[0]
         == "ARG BASE_ENV_IMAGE=opencode-smell-opencode:0.1.0-amd64"
     )
+    assert (
+        "ARG DEPENDENCY_SOURCE_IMAGE="
+        "opencode-java-refactor-source:0.1.3-project-full-fixtures-v3"
+        in dockerfile
+    )
+    assert (
+        "ARG DEPENDENCY_CLOSURE_IMAGE="
+        "opencode-java-refactor-dependency-source:0.1.3-project-full-closure-v3"
+        in dockerfile
+    )
     assert "FROM ${DEPENDENCY_SOURCE_IMAGE} AS dependency_source" in dockerfile
     assert "FROM ${DEPENDENCY_CLOSURE_IMAGE} AS dependency_closure" in dockerfile
     assert "FROM ${BASE_ENV_IMAGE}" in dockerfile
     assert "org.opencontainers.refactor.base-environment-image=" in dockerfile
+    assert (
+        "ARG DELIVERY_IMAGE_TAG="
+        "opencode-java-refactor-env:0.1.3-project-full-unified-v3"
+        in dockerfile
+    )
     assert 'org.opencontainers.refactor.agent-source-mode="mounted-readonly"' in dockerfile
     assert 'org.opencontainers.refactor.idea-support="absent"' in dockerfile
     assert (
@@ -88,7 +103,7 @@ def check_dataset_snapshot_contract() -> None:
         'ENTRYPOINT ["/usr/local/bin/run-mounted-opencode-agent"]'
         in dockerfile
     )
-    assert "ARG DATASET_SNAPSHOT=java-finding-contract-v4-20260801" in dockerfile
+    assert "ARG DATASET_SNAPSHOT=java-finding-contract-v6-20260828" in dockerfile
     assert (
         f"ARG JAVA_DATASET_MANIFEST_SHA256={dataset_manifest_sha256}"
         in dockerfile
@@ -147,9 +162,12 @@ def check_dataset_snapshot_contract() -> None:
         root / "docker" / "java-refactor-delivery" / "project-full-patches"
     )
     expected_patches = {
+        "canal-feature-envy-focused-oracle.patch",
         "canal-fastsql-schema-fixtures.patch",
         "commons-io-url-fixture.patch",
         "commons-text-url-fixture.patch",
+        "h2-feature-envy-focused-oracles.patch",
+        "tika-feature-envy-focused-oracles.patch",
     }
     assert {path.name for path in patch_dir.glob("*.patch")} == expected_patches
     for patch_name in expected_patches:
@@ -157,6 +175,56 @@ def check_dataset_snapshot_contract() -> None:
         patch_text = (patch_dir / patch_name).read_text(encoding="utf-8")
         assert "@Ignore" not in patch_text
         assert "@Disabled" not in patch_text
+    assert "cd /opt/projects/h2database" in source_fix_dockerfile
+    assert "h2-feature-envy-focused-oracles.patch" in source_fix_dockerfile
+    assert "tika-feature-envy-focused-oracles.patch" in source_fix_dockerfile
+    assert "canal-feature-envy-focused-oracle.patch" in source_fix_dockerfile
+    assert "canal-1.1.8 commons-text commons-io h2database tika" in source_fix_dockerfile
+    h2_patch = (patch_dir / "h2-feature-envy-focused-oracles.patch").read_text(
+        encoding="utf-8"
+    )
+    for forbidden_target_call in (
+        'getDeclaredMethod("updateSequenceIfRequired"',
+        'getDeclaredMethod("cleanupOrder"',
+        'getDeclaredMethod("scrubLayoutMap"',
+    ):
+        assert forbidden_target_call not in h2_patch
+
+    feature_envy_csv = dataset_dir / "feature_envy.csv"
+    with feature_envy_csv.open(newline="", encoding="utf-8-sig") as handle:
+        feature_envy_rows = list(csv.DictReader(handle))
+    assert len(feature_envy_rows) == 100
+    assert all(row["verification_mode"] == "sample_optimized" for row in feature_envy_rows)
+    focused_feature_envy_tests = {
+        "9": (
+            "S3FetcherInitialize_ESTest",
+            "tika-pipes/tika-pipes-plugins/tika-pipes-s3",
+        ),
+        "31": (
+            "KafkaPipesIteratorConfigure_ESTest",
+            "tika-pipes/tika-pipes-plugins/tika-pipes-kafka",
+        ),
+        "39": ("MixedMetaManagerStart_ESTest", "meta"),
+    }
+    by_sample_id = {row["sample_id"]: row for row in feature_envy_rows}
+    for sample_id, (test_class, module) in focused_feature_envy_tests.items():
+        row = by_sample_id[sample_id]
+        assert Path(row["test_file"]).stem == test_class
+        assert f"-Dtest={test_class}" in row["test_command"]
+        assert f"-pl {module}" in row["test_command"]
+
+    tika_patch = (patch_dir / "tika-feature-envy-focused-oracles.patch").read_text(
+        encoding="utf-8"
+    )
+    assert "S3FetcherInitialize_ESTest" in tika_patch
+    assert "KafkaPipesIteratorConfigure_ESTest" in tika_patch
+    assert ".fetch(" not in tika_patch
+    assert ".poll(" not in tika_patch
+    canal_patch = (
+        patch_dir / "canal-feature-envy-focused-oracle.patch"
+    ).read_text(encoding="utf-8")
+    assert "MixedMetaManagerStart_ESTest" in canal_patch
+    assert "new ZkClientx" not in canal_patch
 
     acceptance = manifest["acceptance"]
     assert acceptance["sample_count"] == 751

@@ -16,6 +16,7 @@ if str(RUNTIME) not in sys.path:
 
 from smell_core.java import target_relational_guards as relational  # noqa: E402
 from smell_core.java import target_guard  # noqa: E402
+from smell_core.lineage import DeclarationIdentity, MappedDeclaration  # noqa: E402
 from smell_core.checkpoint_contract import (  # noqa: E402
     checkpoint_gate_result,
     evaluate_checkpoint_contract,
@@ -177,7 +178,7 @@ class Service {
 
 
 
-def check_lpl_overload_capture_has_no_peer_quota(project: Path) -> None:
+def check_lpl_overload_capture_freezes_peer_signatures(project: Path) -> None:
     target = _write(
         project,
         "src/main/java/p/SiblingService.java",
@@ -205,7 +206,14 @@ class SiblingService {
     )
     assert captured["ok"] is True, captured
     frozen = captured["entity_identity"]
-    assert "baseline_sibling_overload_identities" not in frozen, frozen
+    assert frozen["baseline_same_name_sibling_parameter_types"] == [[
+        "byte",
+        "short",
+        "char",
+        "float",
+        "java.lang.Object",
+        "p.PeerRequest",
+    ]], frozen
 
     target.write_text(
         """\
@@ -231,7 +239,7 @@ class SiblingService {
     lineage = unresolved["witness"]["declaration_lineage"]
     assert lineage["reason"] == "baseline_commit_missing", lineage
 
-    print("  ok   LPL overload capture has no peer-quota fallback")
+    print("  ok   LPL overload capture freezes exact peer signatures")
 
 
 
@@ -311,6 +319,932 @@ class Service {
     }, incomplete_identity
 
     print("  ok   LPL verification requires complete frozen GumTree lineage")
+
+
+def _commit_lpl_fixture(project: Path) -> None:
+    for command in (
+        ["git", "init", "-q"],
+        ["git", "add", "."],
+        [
+            "git",
+            "-c",
+            "user.name=target-relational-self-check",
+            "-c",
+            "user.email=target-relational@example.invalid",
+            "commit",
+            "-qm",
+            "baseline",
+        ],
+    ):
+        completed = subprocess.run(
+            command,
+            cwd=project,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+        )
+        assert completed.returncode == 0, completed.stderr
+
+
+def _check_java_lpl_historical_successor(
+    *,
+    case_name: str,
+    relative: str,
+    owner: str,
+    method: str,
+    target_marker: str,
+    baseline_source: str,
+    current_source: str,
+    baseline_parameter_count: int,
+    expected_parameter_count: int,
+) -> None:
+    with tempfile.TemporaryDirectory(prefix=f"java-lpl-{case_name}-") as raw:
+        project = Path(raw) / "project"
+        project.mkdir()
+        target = _write(project, relative, baseline_source)
+        target_line = next(
+            index
+            for index, line in enumerate(baseline_source.splitlines(), start=1)
+            if target_marker in line
+        )
+        location = f"{relative}:method={method}|line={target_line}"
+        captured = evaluate_long_parameter_list_guard(
+            project,
+            location,
+            {"target_class": owner},
+        )
+        assert captured["ok"] is True, captured
+        assert captured["objectives"] == {
+            "parameter_count": baseline_parameter_count
+        }, captured
+        frozen = captured["entity_identity"]
+        _commit_lpl_fixture(project)
+
+        target.write_text(current_source, encoding="utf-8")
+        verified = evaluate_long_parameter_list_guard(
+            project,
+            location,
+            {"entity_identity": frozen},
+            analysis_files=(relative,),
+            lineage_candidate_files=(relative,),
+            baseline_commit="HEAD",
+        )
+        assert verified["ok"] is True, verified
+        assert verified["target_match_count"] == 1, verified
+        assert verified["objectives"] == {
+            "parameter_count": expected_parameter_count
+        }, verified
+        assert verified["target_smell_present"] is (
+            expected_parameter_count >= 6
+        ), verified
+        target_witness = verified["witness"]["target"]
+        assert target_witness["class"] == owner, verified
+        assert target_witness["method"] == method, verified
+        assert target_witness["parameter_count"] == expected_parameter_count, (
+            verified
+        )
+        lineage = verified["witness"]["declaration_lineage"]
+        assert lineage["status"] == "mapped", verified
+        assert lineage["declaration"]["method"] == method, verified
+        assert len(lineage["declaration"]["parameter_types"]) == (
+            expected_parameter_count
+        ), verified
+
+
+def check_java_lpl_historical_successors() -> None:
+    # Constructor targets stay inside the constructor family when their
+    # parameter boundary migrates to an options object.
+    _check_java_lpl_historical_successor(
+        case_name="constructor-options",
+        relative="src/main/java/fixture/Widget.java",
+        owner="fixture.Widget",
+        method="Widget",
+        target_marker="Widget(int left, int top, int width, int height,",
+        baseline_parameter_count=6,
+        expected_parameter_count=1,
+        baseline_source="""\
+package fixture;
+class Widget {
+  Widget(int left, int top, int width, int height,
+      boolean visible, String label) {}
+}
+""",
+        current_source="""\
+package fixture;
+class Widget {
+  record Options(int left, int top, int width, int height,
+      boolean visible, String label) {}
+
+  Widget(Options options) {}
+}
+""",
+    )
+
+    # Mindustry #35: the six-parameter target is migrated into a PlacementPos
+    # overload family.  The semantic successor is the middle, four-parameter
+    # overload, not the three-parameter convenience overload or five-parameter
+    # implementation overload.
+    _check_java_lpl_historical_successor(
+        case_name="35-valid-place",
+        relative="src/main/java/fixture/Build.java",
+        owner="fixture.Build",
+        method="validPlace",
+        target_marker="boolean validPlace(Block type, Team team, int x, int y, int rotation,",
+        baseline_parameter_count=6,
+        expected_parameter_count=4,
+        baseline_source="""\
+package fixture;
+class Block {}
+class Team {}
+class Build {
+  static boolean validPlace(Block type, Team team, int x, int y, int rotation) {
+    return validPlace(type, team, x, y, rotation, true);
+  }
+  static boolean validPlace(Block type, Team team, int x, int y, int rotation,
+                            boolean checkVisible) {
+    return validPlace(type, team, x, y, rotation, checkVisible, true);
+  }
+  static boolean validPlace(Block type, Team team, int x, int y, int rotation,
+                            boolean checkVisible, boolean checkCoreRadius) {
+    return checkVisible && checkCoreRadius && x + y + rotation >= 0;
+  }
+}
+""",
+        current_source="""\
+package fixture;
+class Block {}
+class Team {}
+class Build {
+  record PlacementPos(int x, int y, int rotation) {}
+
+  static boolean validPlace(Block type, Team team, PlacementPos pos) {
+    return validPlace(type, team, pos, true);
+  }
+  static boolean validPlace(Block type, Team team, PlacementPos pos,
+                            boolean checkVisible) {
+    return validPlace(type, team, pos, checkVisible, true);
+  }
+  static boolean validPlace(Block type, Team team, PlacementPos pos,
+                            boolean checkVisible, boolean checkCoreRadius) {
+    return checkVisible && checkCoreRadius
+        && pos.x() + pos.y() + pos.rotation() >= 0;
+  }
+}
+""",
+    )
+
+    # Mindustry #42: GumTree descendants include the new ParticleOptions
+    # constructor, but the tracked declaration remains drawParticles with
+    # seven parameters.  Seven is still an LPL finding under the >=6 profile.
+    _check_java_lpl_historical_successor(
+        case_name="42-draw-particles",
+        relative="src/main/java/fixture/Weather.java",
+        owner="fixture.Weather",
+        method="drawParticles",
+        target_marker="static void drawParticles(TextureRegion region, Color color,",
+        baseline_parameter_count=16,
+        expected_parameter_count=7,
+        baseline_source="""\
+package fixture;
+class TextureRegion {}
+class Color {}
+class Weather {
+  static void drawParticles(TextureRegion region, Color color,
+      float sizeMin, float sizeMax, float density, float intensity, float opacity,
+      float windx, float windy, float minAlpha, float maxAlpha,
+      float sinSclMin, float sinSclMax, float sinMagMin, float sinMagMax,
+      boolean randomParticleRotation) {
+    sink(region, color, sizeMin, sizeMax, density, intensity, opacity,
+        windx, windy, minAlpha, maxAlpha, sinSclMin, sinSclMax,
+        sinMagMin, sinMagMax, randomParticleRotation);
+  }
+  static void sink(Object... values) {}
+}
+""",
+        current_source="""\
+package fixture;
+class TextureRegion {}
+class Color {}
+class Weather {
+  static class ParticleOptions {
+    TextureRegion region;
+    Color color;
+    float sizeMin, sizeMax, density, intensity, opacity, minAlpha, maxAlpha;
+    boolean randomParticleRotation;
+
+    ParticleOptions(TextureRegion region, Color color, float sizeMin, float sizeMax,
+        float density, float intensity, float opacity,
+        float minAlpha, float maxAlpha, boolean randomParticleRotation) {
+      this.region = region;
+      this.color = color;
+      this.sizeMin = sizeMin;
+      this.sizeMax = sizeMax;
+      this.density = density;
+      this.intensity = intensity;
+      this.opacity = opacity;
+      this.minAlpha = minAlpha;
+      this.maxAlpha = maxAlpha;
+      this.randomParticleRotation = randomParticleRotation;
+    }
+  }
+
+  static void drawParticles(ParticleOptions opts, float windx, float windy,
+      float sinSclMin, float sinSclMax, float sinMagMin, float sinMagMax) {
+    sink(opts.region, opts.color, opts.sizeMin, opts.sizeMax, opts.density,
+        opts.intensity, opts.opacity, windx, windy, opts.minAlpha, opts.maxAlpha,
+        sinSclMin, sinSclMax, sinMagMin, sinMagMax,
+        opts.randomParticleRotation);
+  }
+  static void sink(Object... values) {}
+}
+""",
+    )
+
+    # Mindustry #95: a baseline create sibling survives while the tracked
+    # ten-parameter overload is split into a BulletParams core and a new
+    # eight-parameter compatibility overload.  Baseline-existing siblings are
+    # not successors; the new eight-parameter overload is the LPL residue.
+    _check_java_lpl_historical_successor(
+        case_name="95-bullet-create",
+        relative="src/main/java/fixture/BulletType.java",
+        owner="fixture.BulletType",
+        method="create",
+        target_marker="Bullet create(Entityc owner, Team team, float x, float y, float angle,",
+        baseline_parameter_count=10,
+        expected_parameter_count=8,
+        baseline_source="""\
+package fixture;
+class Bullet {}
+class Entityc {}
+class Teamc extends Entityc { Team team() { return new Team(); } }
+class Team {}
+class Mover {}
+class BulletType {
+  Bullet create(Teamc owner, float x, float y, float angle) {
+    return create(owner, owner.team(), x, y, angle, -1f, 1f, 1f, null, null);
+  }
+
+  Bullet create(Entityc owner, Team team, float x, float y, float angle,
+      float damage, float velocityScl, float lifetimeScl, Object data, Mover mover) {
+    return create(owner, team, x, y, angle, damage, velocityScl, lifetimeScl,
+        data, mover, -1f, -1f);
+  }
+
+  Bullet create(Entityc owner, Team team, float x, float y, float angle,
+      float damage, float velocityScl, float lifetimeScl, Object data, Mover mover,
+      float aimX, float aimY) {
+    return new Bullet();
+  }
+}
+""",
+        current_source="""\
+package fixture;
+class Bullet {}
+class Entityc {}
+class Teamc extends Entityc { Team team() { return new Team(); } }
+class Team {}
+class Mover {}
+class BulletType {
+  record BulletParams(Entityc owner, Team team, float x, float y, float angle,
+      float damage, float velocityScl, float lifetimeScl, Object data, Mover mover) {}
+
+  Bullet create(Teamc owner, float x, float y, float angle) {
+    return create(new BulletParams(owner, owner.team(), x, y, angle,
+        -1f, 1f, 1f, null, null));
+  }
+
+  Bullet create(Entityc owner, Team team, float x, float y, float angle,
+      float velocityScl, float lifetimeScl, Object data) {
+    return create(new BulletParams(owner, team, x, y, angle,
+        -1f, velocityScl, lifetimeScl, data, null));
+  }
+
+  Bullet create(BulletParams params) {
+    return new Bullet();
+  }
+}
+""",
+    )
+
+    print("  ok   Java LPL historical successor selection (#35/#42/#95)")
+
+
+def check_lpl_selector_rejects_unmapped_same_patch_overload() -> None:
+    frozen = DeclarationIdentity(
+        language="java",
+        path="src/main/java/fixture/Processor.java",
+        name="process",
+        owner="fixture.Processor",
+        parameter_fingerprints=("int",) * 6,
+        begin_line=3,
+        end_line=5,
+    )
+
+    def callable_at(
+        parameter_types: tuple[str, ...],
+        parameter_names: tuple[str, ...],
+        begin_line: int,
+    ):
+        return relational._JavaCallable(
+            file=frozen.path,
+            owner=frozen.owner,
+            method=frozen.name,
+            signature="process()",
+            parameter_types=parameter_types,
+            parameter_names=parameter_names,
+            owner_fields=(),
+            body_text="",
+            is_constructor=False,
+            begin_line=begin_line,
+            end_line=begin_line + 1,
+        )
+
+    mapped = callable_at(("fixture.Request",), ("request",), 10)
+    unrelated = callable_at((), (), 20)
+    callables = (mapped, unrelated)
+    current = tuple(
+        DeclarationIdentity(
+            language="java",
+            path=item.file,
+            name=item.method,
+            owner=item.owner,
+            parameter_fingerprints=item.parameter_types,
+            begin_line=item.begin_line,
+            end_line=item.end_line,
+        )
+        for item in callables
+    )
+    mapping = MappedDeclaration(
+        path=mapped.file,
+        name=mapped.method,
+        owner=mapped.owner,
+        parameter_fingerprints=mapped.parameter_types,
+        begin_line=mapped.begin_line,
+        end_line=mapped.end_line,
+    )
+    selector = relational._lpl_successor_selector(
+        frozen,
+        callables,
+        {
+            "parameter_names": [f"value{index}" for index in range(6)],
+            "baseline_same_name_sibling_parameter_types": [],
+            "is_constructor": False,
+        },
+    )
+    assert selector(frozen, mapping, current) == (current[0],)
+    print("  ok   LPL selector ignores unmapped same-patch overloads")
+
+
+def check_lpl_selector_follows_one_baseline_peer_bridge() -> None:
+    """A baseline overload may lead to, but may not become, the successor."""
+
+    frozen = DeclarationIdentity(
+        language="java",
+        path="src/main/java/fixture/Drawf.java",
+        name="construct",
+        owner="fixture.Drawf",
+        parameter_fingerprints=(
+            "float",
+            "float",
+            "fixture.TextureRegion",
+            "float",
+            "float",
+            "float",
+            "float",
+        ),
+        begin_line=10,
+        end_line=12,
+    )
+    bridge_types = (
+        "float",
+        "float",
+        "fixture.TextureRegion",
+        "fixture.Color",
+        "float",
+        "float",
+        "float",
+        "float",
+    )
+    bridge = relational._JavaCallable(
+        file=frozen.path,
+        owner=frozen.owner,
+        method=frozen.name,
+        signature="construct(float, float, TextureRegion, Color, float, float, float, float)",
+        parameter_types=bridge_types,
+        parameter_names=(
+            "x",
+            "y",
+            "region",
+            "color",
+            "rotation",
+            "progress",
+            "alpha",
+            "time",
+        ),
+        owner_fields=(),
+        body_text="{ construct(new ConstructDrawParams(x, y, region, color, rotation, progress, alpha, time)); }",
+        is_constructor=False,
+        begin_line=20,
+        end_line=22,
+    )
+    endpoint = relational._JavaCallable(
+        file=frozen.path,
+        owner=frozen.owner,
+        method=frozen.name,
+        signature="construct(ConstructDrawParams)",
+        parameter_types=("fixture.Drawf.ConstructDrawParams",),
+        parameter_names=("params",),
+        owner_fields=(),
+        body_text="{ sink(params); }",
+        is_constructor=False,
+        begin_line=24,
+        end_line=26,
+    )
+    callables = (bridge, endpoint)
+    current = tuple(
+        DeclarationIdentity(
+            language="java",
+            path=item.file,
+            name=item.method,
+            owner=item.owner,
+            parameter_fingerprints=item.parameter_types,
+            begin_line=item.begin_line,
+            end_line=item.end_line,
+        )
+        for item in callables
+    )
+    mapping = MappedDeclaration(
+        path=bridge.file,
+        name=bridge.method,
+        owner=bridge.owner,
+        parameter_fingerprints=bridge.parameter_types,
+        begin_line=bridge.begin_line,
+        end_line=bridge.end_line,
+    )
+    selector = relational._lpl_successor_selector(
+        frozen,
+        callables,
+        {
+            "parameter_names": [
+                "x",
+                "y",
+                "region",
+                "rotation",
+                "progress",
+                "alpha",
+                "time",
+            ],
+            "baseline_same_name_sibling_parameter_types": [
+                list(bridge_types)
+            ],
+            "is_constructor": False,
+        },
+    )
+    assert selector(frozen, mapping, current) == (current[1],)
+    print("  ok   LPL selector follows one baseline-peer delegation bridge")
+
+
+def check_lpl_selector_accepts_direct_pull_up_mapping() -> None:
+    """A direct GumTree successor may move to a parent file and owner."""
+
+    frozen = DeclarationIdentity(
+        language="java",
+        path="src/main/java/fixture/Statements.java",
+        name="addOp",
+        owner="fixture.Statements.JumpStatement",
+        parameter_fingerprints=(
+            "fixture.Statement",
+            "fixture.Table",
+            "fixture.ConditionOp",
+            "fixture.Cons",
+            "java.lang.String",
+            "fixture.Cons",
+            "java.lang.String",
+            "fixture.Cons",
+        ),
+        begin_line=30,
+        end_line=34,
+    )
+    moved = relational._JavaCallable(
+        file="src/main/java/fixture/Statement.java",
+        owner="fixture.Statement",
+        method="addOp",
+        signature="addOp(Table, ConditionOp, Cons, FieldPair, FieldPair)",
+        parameter_types=(
+            "fixture.Table",
+            "fixture.ConditionOp",
+            "fixture.Cons",
+            "fixture.Statement.FieldPair",
+            "fixture.Statement.FieldPair",
+        ),
+        parameter_names=("table", "op", "getter", "left", "right"),
+        owner_fields=(),
+        body_text="{ sink(table, op, getter, left, right); }",
+        is_constructor=False,
+        begin_line=12,
+        end_line=14,
+    )
+    current = (
+        DeclarationIdentity(
+            language="java",
+            path=moved.file,
+            name=moved.method,
+            owner=moved.owner,
+            parameter_fingerprints=moved.parameter_types,
+            begin_line=moved.begin_line,
+            end_line=moved.end_line,
+        ),
+    )
+    mapping = MappedDeclaration(
+        path=moved.file,
+        name=moved.method,
+        owner=moved.owner,
+        parameter_fingerprints=moved.parameter_types,
+        begin_line=moved.begin_line,
+        end_line=moved.end_line,
+    )
+    selector = relational._lpl_successor_selector(
+        frozen,
+        (moved,),
+        {
+            "parameter_names": [
+                "statement",
+                "table",
+                "op",
+                "getter",
+                "left",
+                "setLeft",
+                "right",
+                "setRight",
+            ],
+            "baseline_same_name_sibling_parameter_types": [],
+            "is_constructor": False,
+        },
+    )
+    assert selector(frozen, mapping, current) == current
+    print("  ok   LPL selector accepts one direct pull-up mapping")
+
+
+def check_lpl_selector_uses_frozen_constructor_descendant() -> None:
+    frozen = DeclarationIdentity(
+        language="java",
+        path="src/main/java/fixture/EntityProcess.java",
+        name="GroupDefinition",
+        owner="fixture.EntityProcess.GroupDefinition",
+        parameter_fingerprints=(
+            "java.lang.String",
+            "fixture.ClassName",
+            "fixture.Seq",
+            "boolean",
+            "boolean",
+            "boolean",
+        ),
+        begin_line=30,
+        end_line=36,
+    )
+    holder = relational._JavaCallable(
+        file=frozen.path,
+        owner="fixture.EntityProcess.GroupDefinition.GroupFlags",
+        method="GroupFlags",
+        signature="GroupFlags(boolean, boolean, boolean)",
+        parameter_types=("boolean", "boolean", "boolean"),
+        parameter_names=("spatial", "mapping", "collides"),
+        owner_fields=(),
+        body_text="{ sink(spatial, mapping, collides); }",
+        is_constructor=True,
+        begin_line=34,
+        end_line=36,
+    )
+    endpoint = relational._JavaCallable(
+        file=frozen.path,
+        owner=frozen.owner,
+        method=frozen.name,
+        signature="GroupDefinition(String, ClassName, Seq, GroupFlags)",
+        parameter_types=(
+            "java.lang.String",
+            "fixture.ClassName",
+            "fixture.Seq",
+            "fixture.EntityProcess.GroupDefinition.GroupFlags",
+        ),
+        parameter_names=("name", "bestType", "components", "flags"),
+        owner_fields=(),
+        body_text="{ sink(name, bestType, components, flags); }",
+        is_constructor=True,
+        begin_line=39,
+        end_line=42,
+    )
+    callables = (holder, endpoint)
+    current = tuple(
+        DeclarationIdentity(
+            language="java",
+            path=item.file,
+            name=item.method,
+            owner=item.owner,
+            parameter_fingerprints=item.parameter_types,
+            begin_line=item.begin_line,
+            end_line=item.end_line,
+        )
+        for item in callables
+    )
+    mapping = MappedDeclaration(
+        path=holder.file,
+        name=holder.method,
+        owner=holder.owner,
+        parameter_fingerprints=holder.parameter_types,
+        begin_line=holder.begin_line,
+        end_line=holder.end_line,
+        descendant_declarations=(
+            f"{endpoint.file}:{endpoint.begin_line}:{endpoint.end_line}",
+        ),
+    )
+    selector = relational._lpl_successor_selector(
+        frozen,
+        callables,
+        {
+            "parameter_names": [
+                "name",
+                "bestType",
+                "components",
+                "spatial",
+                "mapping",
+                "collides",
+            ],
+            "baseline_same_name_sibling_parameter_types": [],
+            "is_constructor": True,
+        },
+    )
+    assert selector(frozen, mapping, current) == (current[1],)
+    print("  ok   LPL selector keeps the frozen constructor family")
+
+
+def check_lpl_selector_keeps_ambiguous_bridge_unresolved() -> None:
+    frozen = DeclarationIdentity(
+        language="java",
+        path="src/main/java/fixture/Service.java",
+        name="process",
+        owner="fixture.Service",
+        parameter_fingerprints=("int",) * 6,
+        begin_line=3,
+        end_line=5,
+    )
+    bridge_types = ("int",) * 7
+    bridge = relational._JavaCallable(
+        file=frozen.path,
+        owner=frozen.owner,
+        method=frozen.name,
+        signature="process(int, int, int, int, int, int, int)",
+        parameter_types=bridge_types,
+        parameter_names=("a", "b", "c", "d", "e", "f", "g"),
+        owner_fields=(),
+        body_text="{ process(new RequestA(a, b, c, d, e, f, g)); }",
+        is_constructor=False,
+        begin_line=10,
+        end_line=12,
+    )
+    endpoints = tuple(
+        relational._JavaCallable(
+            file=frozen.path,
+            owner=frozen.owner,
+            method=frozen.name,
+            signature=f"process({kind})",
+            parameter_types=(f"fixture.{kind}",),
+            parameter_names=("request",),
+            owner_fields=(),
+            body_text="{ sink(request); }",
+            is_constructor=False,
+            begin_line=line,
+            end_line=line + 1,
+        )
+        for kind, line in (("RequestA", 14), ("RequestB", 17))
+    )
+    callables = (bridge, *endpoints)
+    current = tuple(
+        DeclarationIdentity(
+            language="java",
+            path=item.file,
+            name=item.method,
+            owner=item.owner,
+            parameter_fingerprints=item.parameter_types,
+            begin_line=item.begin_line,
+            end_line=item.end_line,
+        )
+        for item in callables
+    )
+    mapping = MappedDeclaration(
+        path=bridge.file,
+        name=bridge.method,
+        owner=bridge.owner,
+        parameter_fingerprints=bridge.parameter_types,
+        begin_line=bridge.begin_line,
+        end_line=bridge.end_line,
+    )
+    selector = relational._lpl_successor_selector(
+        frozen,
+        callables,
+        {
+            "parameter_names": ["a", "b", "c", "d", "e", "f"],
+            "baseline_same_name_sibling_parameter_types": [
+                list(bridge_types)
+            ],
+            "is_constructor": False,
+        },
+    )
+    assert selector(frozen, mapping, current) == current[1:]
+    print("  ok   LPL selector preserves ambiguous bridge endpoints")
+
+
+def check_java_lpl_pull_up_ignores_same_file_decoy() -> None:
+    """Formal LPL verification must inspect a moved file after a weak local map."""
+
+    relative = "src/main/java/fixture/LStatements.java"
+    moved_relative = "src/main/java/fixture/LStatement.java"
+    baseline_source = """\
+package fixture;
+class Table {}
+class ConditionOp {}
+class Cons {}
+class LStatement { static void sink(Object... values) {} }
+class LStatements {
+  static class JumpStatement extends LStatement {
+    static void addOp(LStatement statement, Table table, ConditionOp op,
+        Cons getter, String left, Cons setLeft, String right, Cons setRight) {
+      sink(table, op, getter, left, right);
+    }
+  }
+}
+"""
+    current_source = """\
+package fixture;
+class Table {}
+class ConditionOp {}
+class Cons {}
+class LStatements {
+  static class JumpStatement extends LStatement {
+    static void unrelated(Table table, ConditionOp op, Cons getter,
+        String left, String right) {
+      LStatement.sink(table, op, getter, left, right);
+    }
+  }
+}
+"""
+    moved_source = """\
+package fixture;
+class LStatement {
+  record FieldPair(String value, Cons setter) {}
+  static void addOp(Table table, ConditionOp op, Cons getter,
+      FieldPair left, FieldPair right) {
+    sink(table, op, getter, left, right);
+  }
+  static void sink(Object... values) {}
+}
+"""
+    with tempfile.TemporaryDirectory(prefix="java-lpl-pull-up-") as raw:
+        project = Path(raw) / "project"
+        project.mkdir()
+        target = _write(project, relative, baseline_source)
+        target_line = next(
+            index
+            for index, line in enumerate(baseline_source.splitlines(), start=1)
+            if "static void addOp" in line
+        )
+        location = f"{relative}:method=addOp|line={target_line}"
+        captured = evaluate_long_parameter_list_guard(
+            project,
+            location,
+            {"target_class": "fixture.LStatements.JumpStatement"},
+        )
+        assert captured["ok"] is True, captured
+        _commit_lpl_fixture(project)
+        target.write_text(current_source, encoding="utf-8")
+        _write(project, moved_relative, moved_source)
+
+        verified = evaluate_long_parameter_list_guard(
+            project,
+            location,
+            {"entity_identity": captured["entity_identity"]},
+            analysis_files=(relative,),
+            lineage_candidate_files=(relative, moved_relative),
+            baseline_commit="HEAD",
+        )
+        assert verified["ok"] is True, verified
+        assert verified["objectives"] == {"parameter_count": 5}, verified
+        target_witness = verified["witness"]["target"]
+        assert target_witness["file"] == moved_relative, verified
+        assert target_witness["class"] == "fixture.LStatement", verified
+    print("  ok   Java LPL formal pull-up ignores a same-file decoy mapping")
+
+
+def check_java_lpl_prefers_same_file_successor_over_cross_file_decoy() -> None:
+    """A valid local successor remains authoritative over a new peer elsewhere."""
+
+    relative = "src/main/java/fixture/Sub.java"
+    decoy_relative = "src/main/java/fixture/Other.java"
+    baseline_source = """\
+package fixture;
+class Sub {
+  static void create(int a, int b, int c, int d, int e, int f) {
+    sink(a, b, c, d, e, f);
+  }
+  static void sink(Object... values) {}
+}
+"""
+    current_source = """\
+package fixture;
+class Sub {
+  record Request(int a, int b, int c, int d) {}
+  static void create(Request request, int e) {
+    sink(request, e);
+  }
+  static void sink(Object... values) {}
+}
+"""
+    decoy_source = """\
+package fixture;
+class Other {
+  record Request(int a, int b, int c, int d) {}
+  static void create(Request request, int e) {
+    sink(request, e);
+  }
+  static void sink(Object... values) {}
+}
+"""
+    with tempfile.TemporaryDirectory(prefix="java-lpl-local-first-") as raw:
+        project = Path(raw) / "project"
+        project.mkdir()
+        target = _write(project, relative, baseline_source)
+        captured = evaluate_long_parameter_list_guard(
+            project,
+            f"{relative}:method=create|line=3",
+            {"target_class": "fixture.Sub"},
+        )
+        assert captured["ok"] is True, captured
+        _commit_lpl_fixture(project)
+        target.write_text(current_source, encoding="utf-8")
+        _write(project, decoy_relative, decoy_source)
+
+        verified = evaluate_long_parameter_list_guard(
+            project,
+            f"{relative}:method=create|line=3",
+            {"entity_identity": captured["entity_identity"]},
+            analysis_files=(relative,),
+            lineage_candidate_files=(relative, decoy_relative),
+            baseline_commit="HEAD",
+        )
+        assert verified["ok"] is True, verified
+        target_witness = verified["witness"]["target"]
+        assert target_witness["file"] == relative, verified
+        assert target_witness["class"] == "fixture.Sub", verified
+        assert verified["objectives"] == {"parameter_count": 2}, verified
+    print("  ok   Java LPL prefers one same-file successor over cross-file decoys")
+
+
+def check_java_lpl_parse_invalid_is_precise() -> None:
+    relative = "src/main/java/fixture/Damage.java"
+    baseline_source = """\
+package fixture;
+class Damage {
+  static void collideLine(int a, int b, int c, int d, int e, int f) {}
+}
+"""
+    current_source = """\
+package fixture;
+class Damage {
+  record Line(int a, int b, int c, int d) {}
+  static void collideLine(Line line, int e, int f) {}
+}
+}
+"""
+    with tempfile.TemporaryDirectory(prefix="java-lpl-parse-invalid-") as raw:
+        project = Path(raw) / "project"
+        project.mkdir()
+        target = _write(project, relative, baseline_source)
+        captured = evaluate_long_parameter_list_guard(
+            project,
+            f"{relative}:method=collideLine|line=3",
+            {"target_class": "fixture.Damage"},
+        )
+        assert captured["ok"] is True, captured
+        _commit_lpl_fixture(project)
+        target.write_text(current_source, encoding="utf-8")
+        verified = evaluate_long_parameter_list_guard(
+            project,
+            f"{relative}:method=collideLine|line=3",
+            {"entity_identity": captured["entity_identity"]},
+            analysis_files=(relative,),
+            lineage_candidate_files=(relative,),
+            baseline_commit="HEAD",
+        )
+        assert verified["ok"] is False, verified
+        assert (
+            verified["guard_failure_reason"]
+            == "CURRENT_SOURCE_PARSE_UNRESOLVED"
+        ), verified
+        assert (
+            verified["witness"]["declaration_lineage"]["reason"]
+            == "parse_invalid"
+        ), verified
+    print("  ok   Java LPL parse-invalid lineage has precise attribution")
 
 
 def _data_clump_source(class_name: str, method_name: str, *, secure: str = "secure") -> str:
@@ -1115,9 +2049,18 @@ def main() -> int:
         project = Path(raw) / "project"
         project.mkdir()
         check_long_parameter_list(project)
-        check_lpl_overload_capture_has_no_peer_quota(project)
+        check_lpl_overload_capture_freezes_peer_signatures(project)
         check_lpl_verification_requires_frozen_lineage(project)
         check_data_clumps(project)
+    check_java_lpl_historical_successors()
+    check_lpl_selector_rejects_unmapped_same_patch_overload()
+    check_lpl_selector_follows_one_baseline_peer_bridge()
+    check_lpl_selector_accepts_direct_pull_up_mapping()
+    check_lpl_selector_uses_frozen_constructor_descendant()
+    check_lpl_selector_keeps_ambiguous_bridge_unresolved()
+    check_java_lpl_pull_up_ignores_same_file_decoy()
+    check_java_lpl_prefers_same_file_successor_over_cross_file_decoy()
+    check_java_lpl_parse_invalid_is_precise()
     print(
         "target-relational-guards-self-check PASS "
         "scope=explicit detector=unused score=ignored"

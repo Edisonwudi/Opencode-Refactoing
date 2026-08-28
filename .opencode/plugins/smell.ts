@@ -2874,6 +2874,15 @@ function checkpointTargetIdentityPrompt(smell: string, payload: Record<string, u
   const plan = recordValue(payload?.resolution_plan)
   const guardContract = recordValue(payload?.guard_contract) || recordValue(payload?.finding_contract)
   const findingIdentity = recordValue(guardContract?.entity_identity) || recordValue(metrics.entity_identity) || recordValue(metrics.finding_identity)
+  const guardProfile = recordValue(metrics.guard_profile) || recordValue(metrics.detector_profile)
+  const targetWitness = (Array.isArray(metrics.witness) ? metrics.witness : [])
+    .map((value) => recordValue(value))
+    .find((value) => value?.role === "target")
+  const enviedField = String(targetWitness?.envied_field || metrics.envied_field || "").trim().slice(0, 256)
+  const enviedType = String(targetWitness?.envied_type || metrics.envied_type || "").trim().slice(0, 256)
+  const javaFeatureEnvyReceiver = smell === "feature_envy"
+    && String(guardProfile?.language || "").trim().toLowerCase() === "java"
+    && Boolean(enviedField && enviedType)
   const identity = Object.entries(findingIdentity || {})
     .filter(([, value]) => ["string", "number", "boolean"].includes(typeof value) && String(value).trim())
     .slice(0, 10)
@@ -2888,6 +2897,11 @@ function checkpointTargetIdentityPrompt(smell: string, payload: Record<string, u
     `- Frozen target: ${identity || String(guardContract?.target_id || guardContract?.finding_id || "the unique target at the supplied location")}.`,
     `- Route family: ${String(plan?.route_family || "close-frozen-finding")}.`,
   ]
+  if (javaFeatureEnvyReceiver) {
+    lines.push(
+      `- Immutable envied receiver identity: field=${enviedField}, type=${enviedType}. The Guard counts direct member accesses to this field in the frozen method, not accesses to nested collaborators.`,
+    )
+  }
   if (forbidden.length) {
     lines.push("- Forbidden pseudo-fixes:")
     for (const item of forbidden) lines.push(`  - ${item}`)

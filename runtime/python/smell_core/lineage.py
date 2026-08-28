@@ -72,6 +72,14 @@ class DeclarationLineage:
 
 
 SuccessorPredicate = Callable[[DeclarationIdentity, DeclarationIdentity], bool]
+SuccessorSelector = Callable[
+    [
+        DeclarationIdentity,
+        MappedDeclaration,
+        tuple[DeclarationIdentity, ...],
+    ],
+    tuple[DeclarationIdentity, ...],
+]
 
 
 def resolve_declaration_lineage(
@@ -80,6 +88,7 @@ def resolve_declaration_lineage(
     current_declarations: tuple[DeclarationIdentity, ...],
     report: GumTreeReport,
     successor_predicate: SuccessorPredicate | None = None,
+    successor_selector: SuccessorSelector | None = None,
 ) -> DeclarationLineage:
     """Resolve one frozen declaration without heuristic fallbacks.
 
@@ -136,6 +145,31 @@ def resolve_declaration_lineage(
         return DeclarationLineage(
             status="unresolved",
             reason="duplicate_successor",
+        )
+    if successor_selector is not None:
+        selected = tuple(
+            declaration
+            for declaration in successor_selector(
+                frozen,
+                mapping,
+                current_declarations,
+            )
+            if declaration in current_declarations
+        )
+        selected = tuple(dict.fromkeys(selected))
+        if len(selected) == 1:
+            return DeclarationLineage(
+                status="mapped",
+                reason="gumtree_identity_transition",
+                declaration=selected[0],
+            )
+        return DeclarationLineage(
+            status="unresolved",
+            reason=(
+                "multiple_eligible_successors"
+                if selected
+                else "identity_transition_no_successor"
+            ),
         )
     if successor_predicate is not None:
         mapped_spans = {
@@ -194,6 +228,7 @@ def resolve_declaration_lineage_from_sources(
     jar_path: str | Path | None = None,
     timeout_seconds: float = 30.0,
     successor_predicate: SuccessorPredicate | None = None,
+    successor_selector: SuccessorSelector | None = None,
 ) -> DeclarationLineage:
     """Run the pinned GumTree adapter and resolve one declaration lineage."""
 
@@ -221,6 +256,7 @@ def resolve_declaration_lineage_from_sources(
         current_declarations=current_declarations,
         report=report,
         successor_predicate=successor_predicate,
+        successor_selector=successor_selector,
     )
 
 
@@ -232,6 +268,7 @@ def resolve_project_declaration_lineage(
     candidate_paths: tuple[str, ...],
     current_declarations: tuple[DeclarationIdentity, ...],
     successor_predicate: SuccessorPredicate | None = None,
+    successor_selector: SuccessorSelector | None = None,
 ) -> DeclarationLineage:
     """Read one baseline blob and an explicit current scope, then resolve."""
 
@@ -268,6 +305,7 @@ def resolve_project_declaration_lineage(
         current_sources=current_sources,
         current_declarations=current_declarations,
         successor_predicate=successor_predicate,
+        successor_selector=successor_selector,
     )
 
 

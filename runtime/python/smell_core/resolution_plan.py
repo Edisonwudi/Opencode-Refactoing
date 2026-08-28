@@ -8,12 +8,15 @@ or tests, and it never provides a weaker fallback verdict.
 from __future__ import annotations
 
 import math
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 
 
 RESOLUTION_PLAN_VERSION = 4
 SOURCE_GUARD_FEEDBACK_SCHEMA = "smell.source-guard-feedback/v1"
 _SOURCE_GUARD_FEEDBACK_TEXT_LIMIT = 512
+_JAVA_FEATURE_ENVY_FEEDBACK_TEXT_LIMIT = 1400
+_JAVA_FEATURE_ENVY_ACCESS_PREVIEW_LIMIT = 8
+_JAVA_FEATURE_ENVY_EXPRESSION_LIMIT = 80
 _SOURCE_GUARD_BLOCKER_CODE_LIMIT = 8
 
 
@@ -159,6 +162,9 @@ def build_resolution_plan(
         }
         and language in {"python", "c", "cpp"}
     )
+    targeted_java_feature_envy_plan = (
+        smell == "feature_envy" and language == "java"
+    )
     minimum_metric_budget = (
         smell == "feature_envy"
         and language in {"python", "c", "cpp"}
@@ -198,7 +204,11 @@ def build_resolution_plan(
         "route_family": _ROUTE_FAMILIES.get(smell, "close-frozen-finding"),
         "objective_deficits": objectives,
         "metric_budget": metric_budget,
-        **({"language": language} if targeted_nonjava_plan else {}),
+        **(
+            {"language": language}
+            if targeted_nonjava_plan or targeted_java_feature_envy_plan
+            else {}
+        ),
         **(
             {"metric_budget_aggregation": "minimum"}
             if minimum_metric_budget
@@ -316,7 +326,18 @@ def build_source_guard_feedback(
         )
     )
     if pending_budget and not typed_structural_blocker:
-        planned_action = _source_guard_text(plan.get("next_action"))
+        java_feature_envy = (
+            str(plan.get("language") or "") == "java"
+            and str(plan.get("smell") or "") == "feature_envy"
+        )
+        planned_action = _source_guard_text(
+            plan.get("next_action"),
+            limit=(
+                _JAVA_FEATURE_ENVY_FEEDBACK_TEXT_LIMIT
+                if java_feature_envy
+                else _SOURCE_GUARD_FEEDBACK_TEXT_LIMIT
+            ),
+        )
         return {
             "schema_version": SOURCE_GUARD_FEEDBACK_SCHEMA,
             "passed": False,
@@ -331,6 +352,10 @@ def build_source_guard_feedback(
                 planned_action
                 if (
                     str(plan.get("smell") or "") in {"data_clumps", "god_class"}
+                    or (
+                        str(plan.get("language") or "") == "java"
+                        and str(plan.get("smell") or "") == "feature_envy"
+                    )
                     or (
                         str(plan.get("language") or "")
                         in {"python", "c", "cpp"}
@@ -625,7 +650,14 @@ def _metric_budget(
     remain authoritative.
     """
     if smell == "feature_envy":
-        return _feature_envy_metric_budget(current)
+        profile = current.get("guard_profile") or current.get("detector_profile")
+        language = (
+            str(profile.get("language") or "").lower()
+            if isinstance(profile, Mapping)
+            else ""
+        )
+        if language != "java":
+            return _feature_envy_metric_budget(current)
     if smell == "god_class":
         return _god_class_metric_budget(current)
 
@@ -749,6 +781,10 @@ def _worklist(
     if smell == "feature_envy":
         receiver = str(current.get("expected_receiver_type") or current.get("envied_type") or "")
         field = str(current.get("envied_field") or "")
+        if _guard_language(current) == "java":
+            witness = _java_feature_envy_target_witness(current)
+            receiver = receiver or str(witness.get("envied_type") or "")
+            field = field or str(witness.get("envied_field") or "")
         accesses = current.get("receiver_access_worklist")
         if isinstance(accesses, list):
             items.extend(_mapping_items("receiver_access", accesses))
@@ -937,6 +973,12 @@ def _next_action(
         return _with_priority_item(action, worklist, preferred)
     if smell == "feature_envy":
         receiver = str(current.get("expected_receiver_type") or current.get("envied_type") or "frozen receiver")
+        language = _guard_language(current)
+        field = str(current.get("envied_field") or "")
+        if language == "java":
+            witness = _java_feature_envy_target_witness(current)
+            receiver = str(witness.get("envied_type") or receiver)
+            field = str(witness.get("envied_field") or field)
         diff = _objective_current(objectives, "envy_access_diff")
         boundary = next(
             (
@@ -946,6 +988,28 @@ def _next_action(
             ),
             "the product boundary",
         )
+        if language == "java":
+            accesses = [
+                item
+                for item in worklist
+                if str(item.get("kind") or "") == "receiver_access"
+            ]
+            if not field and accesses:
+                field = str(accesses[0].get("field") or "")
+            access_summary = _java_feature_envy_access_summary(accesses)
+            receiver_label = f"`{receiver}`" if receiver else "the frozen receiver type"
+            field_label = f"`{field}`" if field else "the frozen receiver field"
+            action = (
+                f"Java Feature Envy receiver: field {field_label}, type {receiver_label}. "
+                "The Guard counts direct member accesses to this field in the frozen method, not nested-collaborator accesses. "
+                "Reduce envy_access_diff "
+                f"{_compact_number(diff) if diff is not None else 'from its current value'} -> <= {boundary}: "
+                "replace the whole cluster with one cohesive receiver/workflow call, leaving at most one direct member access in the frozen method. "
+                "Per-access wrappers, nested-receiver moves, and uninvoked dispatchers do not reduce this metric. "
+                "Do not manufacture self-accesses or force raw receiver access to zero"
+                f"{access_summary}"
+            )
+            return action
         action = (
             f"reduce the frozen envy_access_diff from {_compact_number(diff) if diff is not None else 'its current value'} "
             f"to <= {boundary} by closing the {receiver} collaboration as one receiver-owned operation or one independent workflow; "
@@ -1050,6 +1114,57 @@ def _next_action(
         name = str(current.get("target_name") or "the frozen declaration")
         return f"remove {name} and any private declarations reachable only from it, then run fresh project tests"
     return "complete the remaining frozen-finding worklist and call smell_verify again"
+
+
+def _guard_language(current: Mapping[str, Any]) -> str:
+    profile = current.get("guard_profile") or current.get("detector_profile")
+    return (
+        str(profile.get("language") or "").lower()
+        if isinstance(profile, Mapping)
+        else ""
+    )
+
+
+def _java_feature_envy_target_witness(
+    current: Mapping[str, Any],
+) -> Mapping[str, Any]:
+    witnesses = current.get("witness")
+    if not isinstance(witnesses, list):
+        return {}
+    return next(
+        (
+            witness
+            for witness in witnesses
+            if isinstance(witness, Mapping)
+            and str(witness.get("role") or "") == "target"
+        ),
+        {},
+    )
+
+
+def _java_feature_envy_access_summary(
+    accesses: Sequence[Mapping[str, Any]],
+) -> str:
+    if not accesses:
+        return ""
+    rendered: list[str] = []
+    for item in accesses[:_JAVA_FEATURE_ENVY_ACCESS_PREVIEW_LIMIT]:
+        expression = " ".join(
+            str(item.get("expression") or item.get("member") or "").split()
+        )
+        if len(expression) > _JAVA_FEATURE_ENVY_EXPRESSION_LIMIT:
+            expression = expression[: _JAVA_FEATURE_ENVY_EXPRESSION_LIMIT - 3] + "..."
+        line = item.get("line")
+        location = f"L{line} " if isinstance(line, int) else ""
+        rendered.append(f"{location}`{expression}`" if expression else location.strip())
+    rendered = [item for item in rendered if item]
+    omitted = len(accesses) - len(rendered)
+    suffix = f", plus {omitted} more" if omitted > 0 else ""
+    return (
+        f"; residual counted accesses ({len(accesses)}): "
+        + ", ".join(rendered)
+        + suffix
+    )
 
 
 def _semantic_regressions(delta: Mapping[str, Any] | None) -> list[str]:

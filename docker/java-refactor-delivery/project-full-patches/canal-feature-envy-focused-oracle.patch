@@ -1,0 +1,104 @@
+diff --git a/meta/src/test/java/com/alibaba/otter/canal/meta/MixedMetaManagerStart_ESTest.java b/meta/src/test/java/com/alibaba/otter/canal/meta/MixedMetaManagerStart_ESTest.java
+new file mode 100644
+index 0000000..caf5c27
+--- /dev/null
++++ b/meta/src/test/java/com/alibaba/otter/canal/meta/MixedMetaManagerStart_ESTest.java
+@@ -0,0 +1,98 @@
++package com.alibaba.otter.canal.meta;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertSame;
++import static org.junit.Assert.assertTrue;
++
++import java.util.Collections;
++import java.util.HashMap;
++import java.util.List;
++import java.util.Map;
++
++import org.junit.Test;
++
++import com.alibaba.otter.canal.protocol.ClientIdentity;
++import com.alibaba.otter.canal.protocol.position.Position;
++import com.alibaba.otter.canal.protocol.position.PositionRange;
++import com.alibaba.otter.canal.protocol.position.TimePosition;
++
++public class MixedMetaManagerStart_ESTest {
++
++    @Test
++    public void startInitializesLazyCachesFromDelegateWithoutZooKeeper() {
++        ClientIdentity clientIdentity = new ClientIdentity("fixture-destination", (short) 7);
++        TimePosition cursor = new TimePosition(123456789L);
++        PositionRange<TimePosition> range = new PositionRange<>(
++                new TimePosition(123L), new TimePosition(456L));
++        StubZooKeeperMetaManager delegate = new StubZooKeeperMetaManager(
++                clientIdentity, cursor, range);
++        MixedMetaManager manager = new MixedMetaManager();
++        manager.setZooKeeperMetaManager(delegate);
++
++        manager.start();
++        try {
++            assertTrue(manager.isStart());
++            assertTrue(delegate.isStart());
++            assertEquals(1, delegate.startCalls);
++            assertEquals(Collections.singletonList(clientIdentity),
++                    manager.listAllSubscribeInfo(clientIdentity.getDestination()));
++            assertSame(cursor, manager.getCursor(clientIdentity));
++            assertSame(range, manager.getBatch(clientIdentity, 7L));
++        } finally {
++            manager.stop();
++        }
++
++        assertFalse(manager.isStart());
++        assertFalse(delegate.isStart());
++        assertEquals(1, delegate.stopCalls);
++    }
++
++    private static final class StubZooKeeperMetaManager extends ZooKeeperMetaManager {
++        private final ClientIdentity clientIdentity;
++        private final Position cursor;
++        private final PositionRange<TimePosition> range;
++        private int startCalls;
++        private int stopCalls;
++
++        private StubZooKeeperMetaManager(ClientIdentity clientIdentity,
++                                         Position cursor,
++                                         PositionRange<TimePosition> range) {
++            this.clientIdentity = clientIdentity;
++            this.cursor = cursor;
++            this.range = range;
++        }
++
++        @Override
++        public void start() {
++            startCalls++;
++            running = true;
++        }
++
++        @Override
++        public void stop() {
++            stopCalls++;
++            running = false;
++        }
++
++        @Override
++        public List<ClientIdentity> listAllSubscribeInfo(String destination) {
++            assertEquals(clientIdentity.getDestination(), destination);
++            return Collections.singletonList(clientIdentity);
++        }
++
++        @Override
++        public Position getCursor(ClientIdentity requested) {
++            assertEquals(clientIdentity, requested);
++            return cursor;
++        }
++
++        @Override
++        public Map<Long, PositionRange> listAllBatchs(ClientIdentity requested) {
++            assertEquals(clientIdentity, requested);
++            Map<Long, PositionRange> ranges = new HashMap<>();
++            ranges.put(7L, range);
++            return ranges;
++        }
++    }
++}
