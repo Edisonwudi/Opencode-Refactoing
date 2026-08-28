@@ -13,6 +13,8 @@ RUN apt-get update \
        ccache=4.9.1-1 \
        openjdk-17-jre-headless \
        libdbi-dev=0.9.0-6.1build1 \
+       ripgrep \
+    && rg --version \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=gumtree_lineage /src/target/gumtree-lineage.jar \
