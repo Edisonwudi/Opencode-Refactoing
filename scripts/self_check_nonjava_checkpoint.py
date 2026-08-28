@@ -125,6 +125,9 @@ def _check_syntactic_exact_body_peer_contract() -> None:
             assert current["error"] == (
                 "GUMTREE_LINEAGE_ISOMORPHIC_BASELINE_PEER_MAPPING"
             ), (smell, current)
+            assert ambiguous_peer["checkpoint"]["delta"]["reason"] == (
+                "TARGET_AMBIGUOUS"
+            ), (smell, ambiguous_peer)
             identity = baseline["metrics"]["finding_identity"]
             peers = identity.get("baseline_exact_body_peers") or []
             assert (
@@ -159,6 +162,9 @@ def _check_syntactic_exact_body_peer_contract() -> None:
             assert target_current["error"] == (
                 "GUMTREE_LINEAGE_ISOMORPHIC_BASELINE_PEER_MAPPING"
             ), (smell, target_current)
+            assert ambiguous_target["checkpoint"]["delta"]["reason"] == (
+                "TARGET_AMBIGUOUS"
+            ), (smell, ambiguous_target)
 
         with tempfile.TemporaryDirectory(prefix=f"nonjava-{smell}-relocation-") as raw:
             project = Path(raw)
@@ -239,6 +245,159 @@ def _check_cpp_same_name_overloads_are_not_targets() -> None:
             assert current["finding_present"] is False, (smell, current)
 
 
+def _check_c_long_method_extraction_worklist() -> None:
+    large_block = "\n".join(
+        f"        value += {index};" for index in range(48)
+    )
+    tail = "\n".join(
+        f"    value += {index};" for index in range(48, 72)
+    )
+    source_text = (
+        "int process(int value, int enabled) {\n"
+        "    if (enabled) {\n"
+        f"{large_block}\n"
+        "    }\n"
+        f"{tail}\n"
+        "    return value;\n"
+        "}\n"
+    )
+    with tempfile.TemporaryDirectory(prefix="c-long-method-worklist-") as raw:
+        project = Path(raw)
+        target = _init_repo(project, "demo.c", source_text)
+        common = (
+            "--project-root", str(project),
+            "--language", "c",
+            "--smell", "long_method",
+            "--location", f"{target}:method=process|line=1",
+        )
+        baseline = run(project, "capture-baseline", *common)
+        assert baseline["success"] is True, baseline
+        metrics = baseline["metrics"]
+        worklist = metrics.get("extraction_worklist")
+        assert isinstance(worklist, list) and worklist, metrics
+        first = worklist[0]
+        assert first["kind"] == "if_statement", first
+        assert int(first["ast_ncss"]) >= 48, first
+        plan = baseline["resolution_plan"]
+        assert plan["language"] == "c", plan
+        assert "start with demo.c:" in plan["next_action"], plan
+
+        # The worklist is intentionally C-only.  Existing Python output must
+        # remain unchanged so this optimization cannot widen to Java either.
+        with tempfile.TemporaryDirectory(prefix="python-long-method-control-") as control_raw:
+            control = Path(control_raw)
+            control_target = _init_repo(control, "demo.py", source(65))
+            python_baseline = run(
+                control,
+                "capture-baseline",
+                "--project-root", str(control),
+                "--language", "python",
+                "--smell", "long_method",
+                "--location", f"{control_target}:method=target|line=1",
+            )
+            assert "extraction_worklist" not in python_baseline["metrics"], (
+                python_baseline
+            )
+
+
+def _nested_source(language: str, depth: int = 21) -> str:
+    if language == "python":
+        lines = ["def target(value):"]
+        for level in range(depth):
+            lines.append("    " * (level + 1) + "if value > 0:")
+        lines.append("    " * (depth + 1) + "value -= 1")
+        lines.append("    return value")
+        return "\n".join(lines) + "\n"
+    lines = ["int target(int value) {"]
+    for level in range(depth):
+        lines.append("    " * (level + 1) + "if (value > 0) {")
+    lines.append("    " * (depth + 1) + "value -= 1;")
+    for level in reversed(range(depth)):
+        lines.append("    " * (level + 1) + "}")
+    lines.extend(("    return value;", "}"))
+    return "\n".join(lines) + "\n"
+
+
+def _check_nested_complexity_branch_worklist() -> None:
+    suffix = {"python": "py", "c": "c", "cpp": "cpp"}
+    for language in ("python", "c", "cpp"):
+        with tempfile.TemporaryDirectory(
+            prefix=f"{language}-nested-complexity-worklist-"
+        ) as raw:
+            project = Path(raw)
+            file_name = f"demo.{suffix[language]}"
+            target = _init_repo(project, file_name, _nested_source(language))
+            baseline = run(
+                project,
+                "capture-baseline",
+                "--project-root", str(project),
+                "--language", language,
+                "--smell", "nested_complexity",
+                "--location", f"{target}:method=target|line=1",
+            )
+            assert baseline["success"] is True, (language, baseline)
+            worklist = baseline["metrics"].get("complexity_worklist")
+            assert isinstance(worklist, list) and worklist, (
+                language,
+                baseline,
+            )
+            assert int(worklist[0]["nesting_depth"]) >= 20, (
+                language,
+                worklist,
+            )
+            plan = baseline["resolution_plan"]
+            assert plan["language"] == language, (language, plan)
+            assert f"start with {file_name}:" in plan["next_action"], (
+                language,
+                plan,
+            )
+
+
+def _nested_else_if_ladder_source(language: str, branches: int = 8) -> str:
+    suffix = ";" if language in {"c", "cpp"} else ""
+    lines = ["int target(int value) {"]
+    for index in range(branches):
+        keyword = "if" if index == 0 else "else if"
+        lines.extend((
+            f"    {keyword} (value == {index}) {{",
+            f"        return {index}{suffix}",
+            "    }",
+        ))
+    lines.extend(("    return -1;", "}"))
+    return "\n".join(lines) + "\n"
+
+
+def _check_nested_else_if_ladder_route() -> None:
+    for language, suffix in (("c", "c"), ("cpp", "cpp")):
+        with tempfile.TemporaryDirectory(
+            prefix=f"{language}-nested-ladder-route-"
+        ) as raw:
+            project = Path(raw)
+            file_name = f"ladder.{suffix}"
+            target = _init_repo(
+                project,
+                file_name,
+                _nested_else_if_ladder_source(language),
+            )
+            baseline = run(
+                project,
+                "capture-baseline",
+                "--project-root", str(project),
+                "--language", language,
+                "--smell", "nested_complexity",
+                "--location", f"{target}:method=target|line=1",
+            )
+            assert baseline["success"] is True, (language, baseline)
+            worklist = baseline["metrics"].get("complexity_worklist")
+            assert isinstance(worklist, list) and worklist, baseline
+            assert worklist[0]["kind"] == "else_if_ladder", worklist
+            assert int(worklist[0]["branch_count"]) == 8, worklist[0]
+            plan = baseline["resolution_plan"]
+            assert "flatten the 8-branch else-if ladder" in plan["next_action"], plan
+            assert f"{file_name}:2" in plan["next_action"], plan
+            assert "leaving the ladder intact" in plan["next_action"], plan
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="nonjava-checkpoint-") as raw:
         project = Path(raw)
@@ -302,6 +461,9 @@ def main() -> int:
 
     _check_syntactic_exact_body_peer_contract()
     _check_cpp_same_name_overloads_are_not_targets()
+    _check_c_long_method_extraction_worklist()
+    _check_nested_complexity_branch_worklist()
+    _check_nested_else_if_ladder_route()
 
     print(
         "Non-Java checkpoint self-check passed: "

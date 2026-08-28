@@ -1260,7 +1260,7 @@ def _check_malformed_current_fails_closed(language: str) -> None:
         assert "target parse failed" in current["error"], current
         assert checkpoint["delta"]["metric_progress"] is False, checkpoint
         assert checkpoint["delta"]["reason"] == (
-            "CURRENT_DETECTOR_UNAVAILABLE"
+            "CURRENT_SOURCE_PARSE_UNRESOLVED"
         ), checkpoint
         ordinary = run_smell_guards(config, _guard_context(config, checkpoint))
         assert len(ordinary) == 1 and ordinary[0]["success"] is False, ordinary

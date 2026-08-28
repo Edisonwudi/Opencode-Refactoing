@@ -364,6 +364,31 @@ def check_god_class_requires_unique_definition() -> None:
         assert metrics["objectives"]["loc"] == baseline_loc, metrics
         assert current["checkpoint"]["delta"]["reason"] == "NO_STRUCTURAL_PROGRESS", current
 
+        malformed_duplicate = (
+            "class Big {\n"
+            "public:\n"
+            "    int broken int other;\n"
+            "};\n"
+        )
+        source.write_text(
+            original + "\n" + malformed_duplicate,
+            encoding="utf-8",
+        )
+        duplicated = run_bridge(project, "verify", *common, "--skip-build-test")
+        duplicated_metrics = duplicated["checkpoint"]["current_metrics"]
+        assert duplicated["success"] is False, duplicated
+        assert duplicated["status"] == "TARGET_AMBIGUOUS", duplicated
+        assert duplicated["checkpoint"]["delta"]["reason"] == "TARGET_AMBIGUOUS", (
+            duplicated
+        )
+        assert duplicated_metrics["error"] == "target_class_definition_ambiguous", (
+            duplicated_metrics
+        )
+        assert duplicated_metrics["target_match_count"] == 2, duplicated_metrics
+        assert duplicated_metrics["target_parseable_match_count"] == 1, (
+            duplicated_metrics
+        )
+
         source.write_text(
             "class Big {\npublic:\n    int value int other;\n};\n",
             encoding="utf-8",
@@ -372,9 +397,9 @@ def check_god_class_requires_unique_definition() -> None:
         malformed_metrics = malformed["checkpoint"]["current_metrics"]
         assert malformed["success"] is False, malformed
         assert malformed["checkpoint"]["delta"]["reason"] == (
-            "CURRENT_DETECTOR_UNAVAILABLE"
+            "CURRENT_SOURCE_PARSE_UNRESOLVED"
         ), malformed
-        assert malformed["status"] == "CURRENT_DETECTOR_UNAVAILABLE", malformed
+        assert malformed["status"] == "CURRENT_SOURCE_PARSE_UNRESOLVED", malformed
         assert malformed_metrics["target_match_count"] == 1, malformed_metrics
         assert malformed_metrics["target_parseable_match_count"] == 0, (
             malformed_metrics
@@ -484,8 +509,11 @@ def check_god_class_frozen_parser_recovery() -> None:
             rejected = run_bridge(project, "verify", *common, "--skip-build-test")
             assert rejected["success"] is False, rejected
             assert rejected["checkpoint"]["delta"]["reason"] == (
-                "CURRENT_DETECTOR_UNAVAILABLE"
+                "CURRENT_SOURCE_PARSE_UNRESOLVED"
             ), rejected
+            assert rejected["checkpoint"]["resolution_plan"][
+                "detector_blocker"
+            ] == "CURRENT_SOURCE_PARSE_UNRESOLVED", rejected
     print(
         "  scenario god-class-parser-recovery: frozen_c_cpp=accepted "
         "new_syntax_error=rejected"

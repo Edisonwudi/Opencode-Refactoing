@@ -195,6 +195,24 @@ def failed_test_diagnostic_signature(payload: dict[str, Any]) -> tuple[str, ...]
     )
 
 
+def failed_build_test_diagnostic_signature(
+    payload: dict[str, Any],
+) -> tuple[str, ...]:
+    """Return a stable signature for the current build/test failure frontier."""
+    items = set(failed_test_diagnostic_signature(payload))
+    for step_name, step in failed_build_test_steps(payload):
+        if step_name != "build":
+            continue
+        returncode = step.get("returncode")
+        exit_code = returncode if isinstance(returncode, int) else 1
+        fingerprint = normalized_test_failure_fingerprint(
+            exit_code,
+            step_diagnostic_text(step),
+        )[:600]
+        items.add(f"build|{exit_code}|{fingerprint}")
+    return tuple(sorted(items))
+
+
 def compact_test_diagnostic_signature(
     payload: dict[str, Any],
     *,

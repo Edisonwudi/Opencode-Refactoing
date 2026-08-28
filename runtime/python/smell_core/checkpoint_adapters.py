@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from .analysis import (
+    COMPLEXITY_NODE_TYPES,
+    FUNCTION_NODE_TYPES,
     callable_uses_in_file,
     clone_normalized_tokens,
     clone_normalized_token_score,
@@ -23,6 +25,7 @@ from .analysis import (
     function_signatures_in_text,
     method_basename,
     nonjava_finding_threshold,
+    parse_function_nodes,
     python_switch_metrics,
     source_snippet_boundary_complete,
     source_syntax_issue_witnesses,
@@ -66,8 +69,8 @@ from .lineage import (
     resolve_project_declaration_lineage,
 )
 from .god_class import (
-    nonjava_god_class_metrics,
     nonjava_god_class_product_profile,
+    nonjava_god_class_snapshot,
 )
 from .java.source_layout import standard_test_root
 from .java.catalog_identity import CATALOG_IDENTITY_SCHEMA
@@ -77,11 +80,11 @@ from .loop_policy import CHECKPOINT_SMELLS
 
 
 NONJAVA_TARGET_GUARD_PROFILE_VERSION = 6
-DATA_CLUMPS_TARGET_GUARD_PROFILE_VERSION = 7
-CODE_CLONE_TARGET_GUARD_PROFILE_VERSION = 8
-MYSTERIOUS_NAME_TARGET_GUARD_PROFILE_VERSION = 10
+DATA_CLUMPS_TARGET_GUARD_PROFILE_VERSION = 9
+CODE_CLONE_TARGET_GUARD_PROFILE_VERSION = 9
+MYSTERIOUS_NAME_TARGET_GUARD_PROFILE_VERSION = 11
 FEATURE_ENVY_TARGET_GUARD_PROFILE_VERSION = 9
-GOD_CLASS_TARGET_GUARD_PROFILE_VERSION = 7
+GOD_CLASS_TARGET_GUARD_PROFILE_VERSION = 8
 DEAD_CODE_TARGET_GUARD_PROFILE_VERSION = 5
 PRODUCT_THRESHOLDS = {
     "long_method": 60,
@@ -252,7 +255,43 @@ def capture_metric_snapshot(
     if snapshot.get("ok") is True and "candidate_count" not in snapshot:
         snapshot["ok"] = False
         snapshot.setdefault("error", "DETECTOR_CANDIDATE_COUNT_UNAVAILABLE")
+    failure_reason = _nonjava_guard_failure_reason(snapshot)
+    if failure_reason:
+        snapshot["guard_failure_reason"] = failure_reason
     return snapshot
+
+
+def _nonjava_guard_failure_reason(snapshot: Mapping[str, Any]) -> str:
+    """Classify a failed non-Java snapshot without weakening its verdict."""
+    if snapshot.get("ok") is True:
+        return ""
+    error = str(snapshot.get("error") or "").upper()
+    if (
+        "AMBIGUOUS" in error
+        or "NO UNIQUE" in error
+        or "MULTIPLE_GUMTREE_MAPPINGS" in error
+        or "MULTIPLE_ELIGIBLE_SUCCESSORS" in error
+        or "SPLIT_SUCCESSOR" in error
+        or "DUPLICATE_FROZEN_DECLARATION" in error
+        or "DUPLICATE_SUCCESSOR" in error
+        or "ISOMORPHIC_BASELINE_PEER_MAPPING" in error
+    ):
+        return "TARGET_AMBIGUOUS"
+    if (
+        "IDENTITY_TRANSITION_SPLIT_UNRESOLVED" in error
+        or "IDENTITY_TRANSITION_REJECTED" in error
+    ):
+        return "TARGET_LINEAGE_UNRESOLVED"
+    if (
+        snapshot.get("target_file_parseable") is False
+        or bool(snapshot.get("target_syntax_issue_witnesses"))
+        or "NOT_PARSEABLE" in error
+        or "PARSE_INVALID" in error
+        or "PARSE_FAILED" in error
+        or "SYNTAX_INVALID" in error
+    ):
+        return "CURRENT_SOURCE_PARSE_UNRESOLVED"
+    return ""
 
 
 def _explicit_nonjava_target_scope(config: Any) -> dict[str, Any]:
@@ -855,6 +894,11 @@ def _gumtree_syntactic_snippet(
         frozen,
         candidate_paths=candidate_paths,
         current_declarations=tuple(current_declarations),
+        successor_predicate=(
+            _long_parameter_list_successor
+            if str(config.smell) == "long_parameter_list"
+            else None
+        ),
     )
     if lineage.status == "unresolved":
         reason = re.sub(r"[^A-Za-z0-9]+", "_", lineage.reason).strip("_").upper()
@@ -874,7 +918,18 @@ def _gumtree_syntactic_snippet(
     snippet = extract_snippet(candidate, language)
     if snippet is None:
         return None, False, "GUMTREE_LINEAGE_MAPPED_DECLARATION_MISSING", {}
-    return snippet, lineage.reason == "gumtree_mapping", "", {}
+    return snippet, lineage.reason in {
+        "gumtree_mapping",
+        "gumtree_identity_transition",
+    }, "", {}
+
+
+def _long_parameter_list_successor(
+    frozen: DeclarationIdentity,
+    current: DeclarationIdentity,
+) -> bool:
+    """Admit only the declaration identity that Parameter Object preserves."""
+    return frozen.name == current.name and frozen.owner == current.owner
 
 
 
@@ -1120,7 +1175,7 @@ def _matching_syntactic(
     if not contract_identity:
         identity["declared_owner"] = str(snippet.owner_qualified_name or "")
         identity.update(baseline_identity)
-    return {
+    result = {
         "ok": True,
         "detector": "tree_sitter_generic",
         "objectives": {_objective_name(smell): float(score)},
@@ -1130,6 +1185,150 @@ def _matching_syntactic(
         "candidate_count": 1,
         "finding_identity": identity,
     }
+    if smell == "long_method" and str(config.language) == "c":
+        result["extraction_worklist"] = _c_long_method_extraction_worklist(
+            target.file_path,
+            file_name=str(target.project_path).replace("\\", "/"),
+            start_line=int(snippet.start_line),
+            end_line=int(snippet.end_line),
+        )
+    if smell == "nested_complexity":
+        result["complexity_worklist"] = _nested_complexity_worklist(
+            target.file_path,
+            language=str(config.language),
+            file_name=str(target.project_path).replace("\\", "/"),
+            start_line=int(snippet.start_line),
+            end_line=int(snippet.end_line),
+        )
+    return result
+
+
+def _c_long_method_extraction_worklist(
+    file_path: Path,
+    *,
+    file_name: str,
+    start_line: int,
+    end_line: int,
+) -> list[dict[str, Any]]:
+    """Rank direct C statement blocks as cohesive extraction candidates."""
+    candidates: list[dict[str, Any]] = []
+    for function, source_bytes in parse_function_nodes(file_path, "c"):
+        function_start = int(function.start_point.row) + 1
+        function_end = int(function.end_point.row) + 1
+        if (function_start, function_end) != (start_line, end_line):
+            continue
+        body = function.child_by_field_name("body")
+        if body is None:
+            return []
+        for child in body.named_children:
+            text = source_bytes[child.start_byte : child.end_byte].decode(
+                "utf-8",
+                errors="replace",
+            )
+            ast_ncss = count_meaningful_lines(text, "c")
+            if ast_ncss < 4:
+                continue
+            candidates.append({
+                "kind": str(child.type),
+                "file": file_name,
+                "begin_line": int(child.start_point.row) + 1,
+                "end_line": int(child.end_point.row) + 1,
+                "ast_ncss": int(ast_ncss),
+            })
+        break
+    candidates.sort(
+        key=lambda item: (-int(item["ast_ncss"]), int(item["begin_line"]))
+    )
+    return candidates[:32]
+
+
+def _nested_complexity_worklist(
+    file_path: Path,
+    *,
+    language: str,
+    file_name: str,
+    start_line: int,
+    end_line: int,
+) -> list[dict[str, Any]]:
+    """Return the deepest control nodes in the frozen non-Java function."""
+    controls = COMPLEXITY_NODE_TYPES.get(language, set())
+    callable_types = FUNCTION_NODE_TYPES.get(language, set())
+    candidates: list[dict[str, Any]] = []
+    for function, _source_bytes in parse_function_nodes(file_path, language):
+        function_start = int(function.start_point.row) + 1
+        function_end = int(function.end_point.row) + 1
+        if (function_start, function_end) != (start_line, end_line):
+            continue
+        body = function.child_by_field_name("body")
+        if body is None:
+            return []
+
+        def else_if_ladder(node: Any) -> tuple[int, Any]:
+            if language not in {"c", "cpp"} or node.type != "if_statement":
+                return 0, node
+            count = 1
+            last = node
+            alternative = node.child_by_field_name("alternative")
+            while alternative is not None:
+                if alternative.type == "else_clause":
+                    alternative = next(
+                        (
+                            child
+                            for child in alternative.named_children
+                            if child.type == "if_statement"
+                        ),
+                        None,
+                    )
+                if alternative is None or alternative.type != "if_statement":
+                    break
+                count += 1
+                last = alternative
+                alternative = alternative.child_by_field_name("alternative")
+            return count, last
+
+        def visit(node: Any, depth: int) -> None:
+            nested_depth = depth + (1 if node.type in controls else 0)
+            if node.type in controls:
+                ladder_count, ladder_last = else_if_ladder(node)
+                parent = node.parent
+                is_nested_else_if = (
+                    parent is not None
+                    and parent.type == "else_clause"
+                    and parent.parent is not None
+                    and parent.parent.type == "if_statement"
+                )
+                if ladder_count >= 3 and not is_nested_else_if:
+                    candidates.append({
+                        "kind": "else_if_ladder",
+                        "file": file_name,
+                        "begin_line": int(node.start_point.row) + 1,
+                        "end_line": int(ladder_last.end_point.row) + 1,
+                        "nesting_depth": nested_depth + ladder_count - 1,
+                        "branch_count": ladder_count,
+                    })
+                candidates.append({
+                    "kind": str(node.type),
+                    "file": file_name,
+                    "begin_line": int(node.start_point.row) + 1,
+                    "end_line": int(node.end_point.row) + 1,
+                    "nesting_depth": nested_depth,
+                })
+            for child in node.named_children:
+                if child.type in callable_types or child.type == "lambda_expression":
+                    continue
+                visit(child, nested_depth)
+
+        visit(body, 0)
+        break
+    candidates.sort(key=lambda item: (
+        -int(item["nesting_depth"]),
+        0 if item["kind"] == "else_if_ladder" else 1,
+        -(int(item["end_line"]) - int(item["begin_line"])),
+        int(item["begin_line"]),
+    ))
+    return candidates[:32]
+
+
 def _objective_name(smell: str) -> str:
     return {
         # Keep checkpoint objective keys stable for existing consumers. The
@@ -1687,6 +1886,7 @@ def _data_clumps(
             for target in config.locations
         ],
     }
+    unresolved_targets = list(analysis.get("unresolved_targets") or [])
     result = {
         "ok": bool(
             analysis.get("success")
@@ -1703,7 +1903,7 @@ def _data_clumps(
         "occurrence_contract": occurrence_contract,
         **closure,
         "target_missing": target_missing,
-        "unresolved_targets": list(analysis.get("unresolved_targets") or []),
+        "unresolved_targets": unresolved_targets,
         "scope_mode": analysis.get("scope_mode", "explicit_target_locations"),
         "scope_files": list(analysis.get("scope_files") or []),
         "parsed_file_count": len(analysis.get("scope_files") or []),
@@ -1714,6 +1914,15 @@ def _data_clumps(
             "checkpoint_contract_error", ""
         ),
     }
+    if result["ok"] is False and any(
+        item.get("reason") in {
+            "target_source_not_parseable",
+            "target_declaration_not_parseable",
+        }
+        for item in unresolved_targets
+        if isinstance(item, Mapping)
+    ):
+        result["guard_failure_reason"] = "CURRENT_SOURCE_PARSE_UNRESOLVED"
     if target_missing and result["ok"] is True:
         result["target_absence_allowed"] = True
     return result
@@ -1795,6 +2004,8 @@ def _clone_file_functions(
 def _clone_at_frozen_identity(
     functions: list[tuple[str, Any, Any]],
     frozen: Mapping[str, Any],
+    *,
+    language: str,
 ) -> tuple[Any | None, str]:
     file_name = str(frozen.get("file") or "")
     frozen_name = method_basename(str(
@@ -1815,6 +2026,18 @@ def _clone_at_frozen_identity(
     ]
     if not matches:
         return None, ""
+    frozen_body = tuple(frozen.get("body_tokens") or ())
+    if frozen_body:
+        exact_body_matches = [
+            snippet
+            for snippet in matches
+            if tuple(clone_normalized_tokens(snippet.body_text, language))
+            == frozen_body
+        ]
+        if len(exact_body_matches) == 1:
+            return exact_body_matches[0], ""
+        if len(exact_body_matches) > 1:
+            return None, "TARGET_IDENTITY_AMBIGUOUS"
     if len(matches) != 1:
         return None, "TARGET_IDENTITY_AMBIGUOUS"
     return matches[0], ""
@@ -2006,7 +2229,11 @@ def _code_clone(
                 "error": "BASELINE_CLONE_TARGETS_UNAVAILABLE",
             }
         for frozen in frozen_targets:
-            snippet, error = _clone_at_frozen_identity(functions, frozen)
+            snippet, error = _clone_at_frozen_identity(
+                functions,
+                frozen,
+                language=str(config.language),
+            )
             if error:
                 return {
                     "ok": False,
@@ -2236,17 +2463,27 @@ def _god_class(config: Any, evidence: str) -> dict[str, Any]:
             )
         except OSError:
             metric_text = None
-    metrics = (
-        nonjava_god_class_metrics(
+    analysis = (
+        nonjava_god_class_snapshot(
             metric_text,
             str(config.language),
             class_name=metric_class_name,
         )
         if metric_text is not None
-        else {}
+        else None
+    )
+    metrics = dict(analysis["metrics"]) if analysis is not None else {}
+    responsibility_clusters = (
+        list(analysis["responsibility_clusters"])
+        if analysis is not None
+        else []
     )
     metric_ready = text is not None and metric_text is not None
-    profile = nonjava_god_class_product_profile(metrics)
+    profile = (
+        dict(analysis["profile"])
+        if analysis is not None
+        else nonjava_god_class_product_profile(metrics)
+    )
     error = (
         ""
         if metric_ready
@@ -2266,6 +2503,7 @@ def _god_class(config: Any, evidence: str) -> dict[str, Any]:
         "detector": "tree_sitter_generic",
         "objectives": {name: float(value) for name, value in metrics.items()},
         "god_class_profile": profile,
+        "responsibility_clusters": responsibility_clusters,
         "unsupported_metrics": list(profile["unsupported_metrics"]),
         "target_missing": text is None,
         "target_match_count": len(candidates),

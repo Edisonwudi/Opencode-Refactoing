@@ -13,7 +13,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
-from typing import Mapping
+from typing import Callable, Mapping
 
 from .guard_scope import GuardScopeError, read_baseline_bytes, read_current_bytes
 
@@ -71,11 +71,15 @@ class DeclarationLineage:
     error: str = ""
 
 
+SuccessorPredicate = Callable[[DeclarationIdentity, DeclarationIdentity], bool]
+
+
 def resolve_declaration_lineage(
     frozen: DeclarationIdentity,
     *,
     current_declarations: tuple[DeclarationIdentity, ...],
     report: GumTreeReport,
+    successor_predicate: SuccessorPredicate | None = None,
 ) -> DeclarationLineage:
     """Resolve one frozen declaration without heuristic fallbacks.
 
@@ -128,15 +132,51 @@ def resolve_declaration_lineage(
         )
 
     mapping = report.mappings[0]
-    if len(set(mapping.descendant_declarations)) > 1:
-        return DeclarationLineage(
-            status="unresolved",
-            reason="split_successor",
-        )
     if mapping.identical_inserted_declarations:
         return DeclarationLineage(
             status="unresolved",
             reason="duplicate_successor",
+        )
+    if successor_predicate is not None:
+        mapped_spans = {
+            (mapping.path.replace("\\", "/"), mapping.begin_line, mapping.end_line),
+            *(
+                span
+                for raw in mapping.descendant_declarations
+                for span in [_declaration_span(raw)]
+                if span is not None
+            ),
+        }
+        eligible = tuple(
+            declaration
+            for declaration in current_declarations
+            if successor_predicate(frozen, declaration)
+            and (
+                declaration.path.replace("\\", "/"),
+                declaration.begin_line,
+                declaration.end_line,
+            )
+            in mapped_spans
+        )
+        if len(eligible) == 1:
+            return DeclarationLineage(
+                status="mapped",
+                reason="gumtree_identity_transition",
+                declaration=eligible[0],
+            )
+        if len(eligible) > 1:
+            return DeclarationLineage(
+                status="unresolved",
+                reason="multiple_eligible_successors",
+            )
+    if len(set(mapping.descendant_declarations)) > 1:
+        return DeclarationLineage(
+            status="unresolved",
+            reason=(
+                "identity_transition_split_unresolved"
+                if successor_predicate is not None
+                else "split_successor"
+            ),
         )
     return DeclarationLineage(
         status="mapped",
@@ -153,6 +193,7 @@ def resolve_declaration_lineage_from_sources(
     current_declarations: tuple[DeclarationIdentity, ...],
     jar_path: str | Path | None = None,
     timeout_seconds: float = 30.0,
+    successor_predicate: SuccessorPredicate | None = None,
 ) -> DeclarationLineage:
     """Run the pinned GumTree adapter and resolve one declaration lineage."""
 
@@ -179,6 +220,7 @@ def resolve_declaration_lineage_from_sources(
         frozen,
         current_declarations=current_declarations,
         report=report,
+        successor_predicate=successor_predicate,
     )
 
 
@@ -189,6 +231,7 @@ def resolve_project_declaration_lineage(
     *,
     candidate_paths: tuple[str, ...],
     current_declarations: tuple[DeclarationIdentity, ...],
+    successor_predicate: SuccessorPredicate | None = None,
 ) -> DeclarationLineage:
     """Read one baseline blob and an explicit current scope, then resolve."""
 
@@ -224,7 +267,21 @@ def resolve_project_declaration_lineage(
         baseline_source=baseline_source,
         current_sources=current_sources,
         current_declarations=current_declarations,
+        successor_predicate=successor_predicate,
     )
+
+
+def _declaration_span(raw: str) -> tuple[str, int, int] | None:
+    path, separator, tail = str(raw).rpartition(":")
+    if not separator:
+        return None
+    path, separator, begin = path.rpartition(":")
+    if not separator:
+        return None
+    try:
+        return path.replace("\\", "/"), int(begin), int(tail)
+    except ValueError:
+        return None
 
 
 def _invoke_gumtree(

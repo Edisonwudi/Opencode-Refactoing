@@ -231,7 +231,7 @@ def _check_other_local_guards(language: str) -> None:
         assert snapshot["finding_present"] is True, snapshot
         assert snapshot["guard_scope"]["files"] == [f"target{extension}"], snapshot
         assert snapshot["detector_profile"]["version"] == (
-            f"nonjava-target-guard/{language}/mysterious_name/v10"
+            f"nonjava-target-guard/{language}/mysterious_name/v11"
         ), snapshot
         assert snapshot["detector_profile"]["elimination_contract"] == (
             "old-symbol-declaration-absent-v1"

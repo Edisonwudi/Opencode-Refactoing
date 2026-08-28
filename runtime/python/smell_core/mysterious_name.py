@@ -548,60 +548,99 @@ def _evaluate_gumtree_container(
         begin_line=begin,
         end_line=end,
     )
-    declarations = tuple(
-        DeclarationIdentity(
-            language=language,
-            path=path,
-            name=function.name,
-            owner=function.owner,
-            parameter_fingerprints=function.parameter_fingerprints,
-            begin_line=function.start_line,
-            end_line=function.end_line,
+    frozen_siblings = {
+        (
+            str(item.get("file") or "").replace("\\", "/"),
+            str(item.get("declared_name") or ""),
+            str(item.get("declared_owner") or ""),
+            tuple(
+                str(value)
+                for value in list(item.get("parameter_fingerprints") or ())
+            ),
         )
-        for path, function in functions
-    )
-    lineage = resolve_project_declaration_lineage(
-        root,
-        baseline_commit,
-        frozen,
-        candidate_paths=candidate_paths,
-        current_declarations=declarations,
-    )
-    if lineage.status == "unresolved":
-        reason = re.sub(r"[^A-Za-z0-9]+", "_", lineage.reason).strip("_").upper()
-        return _snapshot_error(
-            f"GUMTREE_LINEAGE_{reason or 'UNRESOLVED'}",
-            target=target,
-            kind=kind,
-            name=name,
-            identity=identity,
-        )
-    if lineage.status == "deleted":
-        return _absent_snapshot(
-            target,
-            kind=kind,
-            name=name,
-            identity=identity,
-            file_exists=(root / frozen_file).is_file(),
-        )
-    declaration = lineage.declaration
-    matches = [
+        for item in list(identity.get("baseline_same_name_sibling_identities") or ())
+        if isinstance(item, Mapping)
+    }
+    stable_matches = [
         (path, function)
         for path, function in functions
-        if declaration is not None
-        and path == declaration.path
-        and function.start_line == declaration.begin_line
-        and function.end_line == declaration.end_line
+        if path == frozen.path
+        and function.name == frozen.name
+        and function.owner == frozen.owner
+        and (
+            path,
+            function.name,
+            function.owner,
+            tuple(function.parameter_fingerprints),
+        ) not in frozen_siblings
     ]
-    if len(matches) != 1:
-        return _snapshot_error(
-            "GUMTREE_LINEAGE_MAPPED_DECLARATION_MISSING",
-            target=target,
-            kind=kind,
-            name=name,
-            identity=identity,
+    if len(stable_matches) == 1:
+        path, container = stable_matches[0]
+        declaration = DeclarationIdentity(
+            language=language,
+            path=path,
+            name=container.name,
+            owner=container.owner,
+            parameter_fingerprints=container.parameter_fingerprints,
+            begin_line=container.start_line,
+            end_line=container.end_line,
         )
-    path, container = matches[0]
+    else:
+        declarations = tuple(
+            DeclarationIdentity(
+                language=language,
+                path=path,
+                name=function.name,
+                owner=function.owner,
+                parameter_fingerprints=function.parameter_fingerprints,
+                begin_line=function.start_line,
+                end_line=function.end_line,
+            )
+            for path, function in functions
+        )
+        lineage = resolve_project_declaration_lineage(
+            root,
+            baseline_commit,
+            frozen,
+            candidate_paths=candidate_paths,
+            current_declarations=declarations,
+        )
+        if lineage.status == "unresolved":
+            reason = re.sub(r"[^A-Za-z0-9]+", "_", lineage.reason).strip("_").upper()
+            return _snapshot_error(
+                f"GUMTREE_LINEAGE_{reason or 'UNRESOLVED'}",
+                target=target,
+                kind=kind,
+                name=name,
+                identity=identity,
+            )
+        if lineage.status == "deleted":
+            return _absent_snapshot(
+                target,
+                kind=kind,
+                name=name,
+                identity=identity,
+                file_exists=(root / frozen_file).is_file(),
+            )
+        declaration = lineage.declaration
+        matches = [
+            (path, function)
+            for path, function in functions
+            if declaration is not None
+            and path == declaration.path
+            and function.start_line == declaration.begin_line
+            and function.end_line == declaration.end_line
+        ]
+        if len(matches) != 1:
+            return _snapshot_error(
+                "GUMTREE_LINEAGE_MAPPED_DECLARATION_MISSING",
+                target=target,
+                kind=kind,
+                name=name,
+                identity=identity,
+            )
+        path, container = matches[0]
+    assert declaration is not None
     declaration_count = len(_matching_declarations(container, kind, name))
     current_target = replace(
         target,

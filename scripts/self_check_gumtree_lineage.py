@@ -22,6 +22,9 @@ from smell_core.lineage import (  # noqa: E402
     resolve_declaration_lineage_from_sources,
 )
 from smell_core.guard_scope import GuardVerificationScope  # noqa: E402
+from smell_core.checkpoint_adapters import (  # noqa: E402
+    _nonjava_guard_failure_reason,
+)
 from smell_core.java.target_guard import (  # noqa: E402
     capture_java_target_guard,
     evaluate_java_target_guard,
@@ -46,6 +49,7 @@ def _mapped(
     *,
     path: str,
     name: str,
+    owner: str = "Calculator",
     begin_line: int,
     end_line: int,
     parameter_fingerprints: tuple[str, ...] = ("Request",),
@@ -55,13 +59,155 @@ def _mapped(
     return MappedDeclaration(
         path=path,
         name=name,
-        owner="Calculator",
+        owner=owner,
         parameter_fingerprints=parameter_fingerprints,
         begin_line=begin_line,
         end_line=end_line,
         descendant_declarations=descendant_declarations,
         identical_inserted_declarations=identical_inserted_declarations,
     )
+
+
+def _same_name_owner(
+    frozen: DeclarationIdentity,
+    current: DeclarationIdentity,
+) -> bool:
+    return frozen.name == current.name and frozen.owner == current.owner
+
+
+def check_lpl_identity_transition() -> None:
+    frozen = _identity("cpp")
+    successor = DeclarationIdentity(
+        **{
+            **frozen.__dict__,
+            "parameter_fingerprints": ("Request",),
+            "begin_line": 40,
+            "end_line": 48,
+        }
+    )
+    helper = DeclarationIdentity(
+        language="cpp",
+        path=frozen.path,
+        name="Request",
+        owner="",
+        parameter_fingerprints=("int", "int", "int", "int", "int", "int"),
+        begin_line=30,
+        end_line=37,
+    )
+
+    # Parameter Object may insert a helper declaration inside GumTree's mapped
+    # region.  The helper is evidence, not a competing successor.
+    mapped_helper = _mapped(
+        path=helper.path,
+        name=helper.name,
+        owner=helper.owner,
+        begin_line=helper.begin_line,
+        end_line=helper.end_line,
+        parameter_fingerprints=helper.parameter_fingerprints,
+        descendant_declarations=(
+            f"{helper.path}:{helper.begin_line}:{helper.end_line}",
+            f"{successor.path}:{successor.begin_line}:{successor.end_line}",
+        ),
+    )
+    result = resolve_declaration_lineage(
+        frozen,
+        current_declarations=(helper, successor),
+        report=GumTreeReport(valid=True, mappings=(mapped_helper,)),
+        successor_predicate=_same_name_owner,
+    )
+    assert result.status == "mapped" and result.declaration == successor, result
+    assert result.reason == "gumtree_identity_transition", result
+
+    # A same-name declaration under another owner is also not a competing
+    # successor for Long Parameter List.
+    callback = DeclarationIdentity(
+        **{
+            **successor.__dict__,
+            "owner": "",
+            "begin_line": 12,
+            "end_line": 20,
+        }
+    )
+    mapped_target = _mapped(
+        path=successor.path,
+        name=successor.name,
+        owner=successor.owner,
+        begin_line=successor.begin_line,
+        end_line=successor.end_line,
+        parameter_fingerprints=successor.parameter_fingerprints,
+        descendant_declarations=(
+            f"{callback.path}:{callback.begin_line}:{callback.end_line}",
+            f"{successor.path}:{successor.begin_line}:{successor.end_line}",
+        ),
+    )
+    result = resolve_declaration_lineage(
+        frozen,
+        current_declarations=(callback, successor),
+        report=GumTreeReport(valid=True, mappings=(mapped_target,)),
+        successor_predicate=_same_name_owner,
+    )
+    assert result.status == "mapped" and result.declaration == successor, result
+
+    # Two eligible declarations remain a real ambiguity and must fail closed.
+    duplicate = DeclarationIdentity(
+        **{
+            **successor.__dict__,
+            "begin_line": 60,
+            "end_line": 68,
+        }
+    )
+    ambiguous_mapping = _mapped(
+        path=successor.path,
+        name=successor.name,
+        owner=successor.owner,
+        begin_line=successor.begin_line,
+        end_line=successor.end_line,
+        parameter_fingerprints=successor.parameter_fingerprints,
+        descendant_declarations=(
+            f"{successor.path}:{successor.begin_line}:{successor.end_line}",
+            f"{duplicate.path}:{duplicate.begin_line}:{duplicate.end_line}",
+        ),
+    )
+    result = resolve_declaration_lineage(
+        frozen,
+        current_declarations=(successor, duplicate),
+        report=GumTreeReport(valid=True, mappings=(ambiguous_mapping,)),
+        successor_predicate=_same_name_owner,
+    )
+    assert result.status == "unresolved", result
+    assert result.reason == "multiple_eligible_successors", result
+
+    duplicate_evidence = _mapped(
+        path=successor.path,
+        name=successor.name,
+        owner=successor.owner,
+        begin_line=successor.begin_line,
+        end_line=successor.end_line,
+        parameter_fingerprints=successor.parameter_fingerprints,
+        descendant_declarations=(
+            f"{helper.path}:{helper.begin_line}:{helper.end_line}",
+            f"{successor.path}:{successor.begin_line}:{successor.end_line}",
+        ),
+        identical_inserted_declarations=(
+            f"{successor.path}:80:88",
+        ),
+    )
+    result = resolve_declaration_lineage(
+        frozen,
+        current_declarations=(helper, successor),
+        report=GumTreeReport(True, (duplicate_evidence,)),
+        successor_predicate=_same_name_owner,
+    )
+    assert result.status == "unresolved", result
+    assert result.reason == "duplicate_successor", result
+    assert _nonjava_guard_failure_reason({
+        "ok": False,
+        "error": "GUMTREE_LINEAGE_MULTIPLE_ELIGIBLE_SUCCESSORS",
+    }) == "TARGET_AMBIGUOUS"
+    assert _nonjava_guard_failure_reason({
+        "ok": False,
+        "error": "GUMTREE_LINEAGE_IDENTITY_TRANSITION_SPLIT_UNRESOLVED",
+    }) == "TARGET_LINEAGE_UNRESOLVED"
 
 
 def check_language(language: str) -> None:
@@ -528,13 +674,15 @@ def main() -> None:
         check_language(language)
         check_wrapper(language)
     check_missing_token_rejected()
+    check_lpl_identity_transition()
     check_java_lpl_overload_deletion()
     check_java_lpl_parameter_object_migration()
     check_java_local_method_rename()
     check_image_contracts()
     print(
         "gumtree-lineage self-check PASS "
-        "languages=4 contracts=34 lpl_overload=1 lpl_parameter_object=1 "
+        "languages=4 contracts=38 lpl_identity_transition=4 "
+        "lpl_overload=1 lpl_parameter_object=1 "
         "java_local_rename=1 images=4"
     )
 

@@ -46,6 +46,8 @@ NONJAVA_GOD_CLASS_UNSUPPORTED_METRICS = (
 
 def nonjava_god_class_product_profile(
     metrics: Mapping[str, Any] | None = None,
+    *,
+    responsibility_clusters: list[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Describe and evaluate the one non-Java God Class predicate."""
     values = {
@@ -80,7 +82,7 @@ def nonjava_god_class_product_profile(
         all(item["matched"] for item in mandatory)
         and len(triggered) >= thresholds["min_signals"]
     )
-    return {
+    profile = {
         "id": NONJAVA_GOD_CLASS_PROFILE_ID,
         "metric_definitions": {
             "nom": "direct target methods or C module function definitions",
@@ -99,6 +101,11 @@ def nonjava_god_class_product_profile(
         "finding_present": finding_present,
         "pass": not finding_present,
     }
+    if responsibility_clusters is not None:
+        profile["responsibility_clusters"] = [
+            dict(item) for item in responsibility_clusters
+        ]
+    return profile
 
 
 def nonjava_god_class_metrics(
@@ -108,6 +115,22 @@ def nonjava_god_class_metrics(
     class_name: str = "",
 ) -> dict[str, int]:
     """Extract NOM, NOF, WMC and meaningful LOC from one frozen target."""
+    return dict(
+        nonjava_god_class_snapshot(
+            source_text,
+            language,
+            class_name=class_name,
+        )["metrics"]
+    )
+
+
+def nonjava_god_class_snapshot(
+    source_text: str,
+    language: str,
+    *,
+    class_name: str = "",
+) -> dict[str, Any]:
+    """Return the product metrics plus source-derived extraction clusters."""
     if language not in {"python", "c", "cpp"}:
         raise ValueError(f"unsupported non-Java God Class language: {language}")
     source_bytes = source_text.encode("utf-8", errors="surrogateescape")
@@ -160,12 +183,418 @@ def nonjava_god_class_metrics(
             _node_text(source_bytes, owner),
             *(_node_text(source_bytes, method) for method in external_methods),
         ])
-    return {
+    metrics = {
         "nom": len(methods) + len(declarations),
         "nof": nof,
         "wmc": wmc,
         "loc": count_meaningful_lines(loc_text, language),
     }
+    fields = _owner_field_names(root, owner, language, source_bytes)
+    clusters = _responsibility_clusters(
+        [*methods, *external_methods],
+        fields=fields,
+        owner=owner,
+        source_bytes=source_bytes,
+        language=language,
+        metrics=metrics,
+    )
+    return {
+        "metrics": metrics,
+        "responsibility_clusters": clusters,
+        "profile": nonjava_god_class_product_profile(
+            metrics,
+            responsibility_clusters=clusters,
+        ),
+    }
+
+
+def _owner_field_names(
+    root: Any,
+    owner: Any,
+    language: str,
+    source_bytes: bytes,
+) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    if language == "python":
+        for node in _iter_nodes(root):
+            if node.type != "attribute":
+                continue
+            receiver = node.child_by_field_name("object")
+            attribute = node.child_by_field_name("attribute")
+            if (
+                receiver is None
+                or attribute is None
+                or _node_text(source_bytes, receiver).strip()
+                not in {"self", "cls"}
+                or _nearest_ancestor(node, {"class_definition"}) != owner
+            ):
+                continue
+            name = _node_text(source_bytes, attribute).strip()
+            if name:
+                fields[name] = ""
+        return fields
+
+    declarations = (
+        [
+            node
+            for node in _iter_nodes(root)
+            if node.type in {"field_declaration", "declaration"}
+            and _is_direct_class_member(node, owner, "cpp")
+        ]
+        if language == "cpp"
+        else [
+            node
+            for node in root.named_children
+            if node.type == "declaration"
+        ]
+    )
+    for declaration in declarations:
+        for declarator in _declarators(declaration):
+            if _is_callable_declarator(declarator):
+                continue
+            name_node = _find_declarator_name_node(declarator)
+            name = (
+                _node_text(source_bytes, name_node).strip()
+                if name_node is not None
+                else ""
+            )
+            if name:
+                fields[name] = ""
+    return fields
+
+
+def _responsibility_clusters(
+    methods: list[Any],
+    *,
+    fields: Mapping[str, str],
+    owner: Any,
+    source_bytes: bytes,
+    language: str,
+    metrics: Mapping[str, int],
+    limit: int = 3,
+) -> list[dict[str, Any]]:
+    """Rank connected owner-field/call components as extraction candidates."""
+    records: list[dict[str, Any]] = []
+    for method in sorted(
+        methods,
+        key=lambda node: (int(node.start_point.row), int(node.start_byte)),
+    ):
+        name = str(
+            _extract_declared_name(method, language, source_bytes) or ""
+        ).strip().rsplit("::", 1)[-1]
+        if not name or _is_constructor_name(name, owner, source_bytes, language):
+            continue
+        body = method.child_by_field_name("body")
+        if body is None:
+            continue
+        used_fields = _direct_owner_field_uses(
+            body,
+            fields=set(fields),
+            source_bytes=source_bytes,
+            language=language,
+        )
+        records.append({
+            "node": method,
+            "name": name,
+            "signature": _method_signature(method, name, source_bytes),
+            "begin_line": int(method.start_point.row) + 1,
+            "end_line": int(method.end_point.row) + 1,
+            "wmc": _method_complexity(method, language),
+            "loc": count_meaningful_lines(
+                _node_text(source_bytes, method),
+                language,
+            ),
+            "fields": used_fields,
+            "retained_reason": _retained_declaration_reason(
+                method,
+                name=name,
+                source_bytes=source_bytes,
+                language=language,
+            ),
+        })
+    if not records or limit <= 0:
+        return []
+
+    users_by_field: dict[str, set[int]] = {
+        name: set() for name in fields
+    }
+    for index, record in enumerate(records):
+        for name in record["fields"]:
+            users_by_field.setdefault(name, set()).add(index)
+    shared_fields = {
+        name
+        for name, users in users_by_field.items()
+        if len(users) > len(records) / 2
+    }
+    adjacency = [set() for _ in records]
+    for name, users in users_by_field.items():
+        if name in shared_fields:
+            continue
+        for left in users:
+            adjacency[left].update(right for right in users if right != left)
+
+    methods_by_name: dict[str, list[int]] = {}
+    for index, record in enumerate(records):
+        methods_by_name.setdefault(str(record["name"]), []).append(index)
+    for index, record in enumerate(records):
+        for called in _direct_owner_calls(
+            record["node"],
+            source_bytes=source_bytes,
+            language=language,
+        ):
+            for peer in methods_by_name.get(called, ()):
+                if peer != index:
+                    adjacency[index].add(peer)
+                    adjacency[peer].add(index)
+
+    coordinators = {
+        index
+        for index, peers in enumerate(adjacency)
+        if len(peers) > len(records) / 2
+    }
+    for index in coordinators:
+        for peer in tuple(adjacency[index]):
+            adjacency[peer].discard(index)
+        adjacency[index].clear()
+
+    components: list[list[int]] = []
+    unseen = set(range(len(records)))
+    while unseen:
+        seed = min(unseen)
+        stack = [seed]
+        component: set[int] = set()
+        while stack:
+            current = stack.pop()
+            if current not in unseen:
+                continue
+            unseen.remove(current)
+            component.add(current)
+            stack.extend(sorted(adjacency[current] & unseen, reverse=True))
+        components.append(sorted(component))
+
+    nom_needed = max(
+        1,
+        int(metrics.get("nom") or 0)
+        - int(NONJAVA_GOD_CLASS_THRESHOLDS["min_nom"])
+        + 1,
+    )
+    wmc_needed = max(
+        1,
+        int(metrics.get("wmc") or 0)
+        - int(NONJAVA_GOD_CLASS_THRESHOLDS["min_wmc"])
+        + 1,
+    )
+    candidates: list[dict[str, Any]] = []
+    for component in components:
+        member_records = [records[index] for index in component]
+        member_fields = sorted(
+            name
+            for name in set().union(
+                *(record["fields"] for record in member_records)
+            )
+            - shared_fields
+            if users_by_field.get(name)
+            and users_by_field[name].issubset(component)
+        )
+        context_fields = sorted(
+            set().union(*(record["fields"] for record in member_records))
+            - set(member_fields)
+        )
+        retained = [
+            record for record in member_records if record["retained_reason"]
+        ]
+        removable = [
+            record for record in member_records if not record["retained_reason"]
+        ]
+        nom_reduction = len(removable)
+        wmc_reduction = sum(int(record["wmc"]) for record in removable) + sum(
+            max(0, int(record["wmc"]) - 1) for record in retained
+        )
+        loc_reduction = sum(int(record["loc"]) for record in removable) + sum(
+            max(0, int(record["loc"]) - 1) for record in retained
+        )
+        nof_reduction = len(member_fields)
+        if not any((nom_reduction, wmc_reduction, nof_reduction)):
+            continue
+        crosses_route = bool(
+            int(metrics.get("nom") or 0) - nom_reduction
+            < int(NONJAVA_GOD_CLASS_THRESHOLDS["min_nom"])
+            or int(metrics.get("wmc") or 0) - wmc_reduction
+            < int(NONJAVA_GOD_CLASS_THRESHOLDS["min_wmc"])
+        )
+        route_completion = max(
+            nom_reduction / nom_needed,
+            wmc_reduction / wmc_needed,
+        )
+        candidates.append({
+            "cluster_id": (
+                f"lines-{member_records[0]['begin_line']}-"
+                f"{member_records[-1]['end_line']}"
+            ),
+            "kind": "owner-field-and-call-component",
+            "method_count": len(member_records),
+            "field_count": len(member_fields),
+            "nom_reduction": nom_reduction,
+            "nof_reduction": nof_reduction,
+            "wmc_reduction": wmc_reduction,
+            "loc_reduction": loc_reduction,
+            "cohesion": round(
+                sum(
+                    len(record["fields"] & set(member_fields))
+                    for record in member_records
+                ) / (len(member_records) * len(member_fields)),
+                3,
+            ) if member_fields else 1.0,
+            "retained_declaration_count": len(retained),
+            "retained_declarations": [
+                {
+                    "signature": str(record["signature"])[:180],
+                    "reason": str(record["retained_reason"]),
+                }
+                for record in retained[:6]
+            ],
+            "crosses_mandatory_route": crosses_route,
+            "route_completion": round(route_completion, 3),
+            "fields": [
+                {"name": name, "type": str(fields.get(name) or "")[:120]}
+                for name in member_fields[:6]
+            ],
+            "shared_context_fields": [
+                {"name": name, "type": str(fields.get(name) or "")[:120]}
+                for name in context_fields[:6]
+            ],
+            "methods": [
+                {
+                    "signature": str(record["signature"])[:180],
+                    "begin_line": int(record["begin_line"]),
+                    "wmc": int(record["wmc"]),
+                    "loc": int(record["loc"]),
+                    "retain_declaration": bool(record["retained_reason"]),
+                }
+                for record in member_records[:6]
+            ],
+            "omitted_field_count": max(0, len(member_fields) - 6),
+            "omitted_shared_context_field_count": max(
+                0, len(context_fields) - 6
+            ),
+            "omitted_method_count": max(0, len(member_records) - 6),
+            "omitted_retained_declaration_count": max(0, len(retained) - 6),
+        })
+    candidates.sort(key=lambda item: (
+        0 if item["crosses_mandatory_route"] else 1,
+        -float(item["route_completion"]),
+        -float(item["cohesion"]),
+        -int(item["wmc_reduction"]),
+        str(item["cluster_id"]),
+    ))
+    selected = candidates[:limit]
+    for rank, item in enumerate(selected, start=1):
+        item["rank"] = rank
+    return selected
+
+
+def _direct_owner_field_uses(
+    body: Any,
+    *,
+    fields: set[str],
+    source_bytes: bytes,
+    language: str,
+) -> set[str]:
+    if not fields:
+        return set()
+    used: set[str] = set()
+    for node in _iter_nodes(body):
+        if language == "python" and node.type == "attribute":
+            receiver = node.child_by_field_name("object")
+            attribute = node.child_by_field_name("attribute")
+            if (
+                receiver is not None
+                and attribute is not None
+                and _node_text(source_bytes, receiver).strip()
+                in {"self", "cls"}
+            ):
+                name = _node_text(source_bytes, attribute).strip()
+                if name in fields:
+                    used.add(name)
+        elif language in {"c", "cpp"} and node.type in {
+            "identifier",
+            "field_identifier",
+        }:
+            name = _node_text(source_bytes, node).strip()
+            if name in fields:
+                used.add(name)
+    return used
+
+
+def _direct_owner_calls(
+    method: Any,
+    *,
+    source_bytes: bytes,
+    language: str,
+) -> set[str]:
+    body = method.child_by_field_name("body")
+    if body is None:
+        return set()
+    call_types = {"call"} if language == "python" else {"call_expression"}
+    called: set[str] = set()
+    for node in _iter_nodes(body):
+        if node.type not in call_types:
+            continue
+        function = node.child_by_field_name("function")
+        if function is None:
+            continue
+        names = [
+            _node_text(source_bytes, child).strip()
+            for child in _iter_nodes(function)
+            if child.type in {"identifier", "field_identifier", "attribute"}
+        ]
+        if names:
+            called.add(names[-1].rsplit(".", 1)[-1].rsplit("::", 1)[-1])
+    return called
+
+
+def _method_signature(method: Any, name: str, source_bytes: bytes) -> str:
+    declarator = method.child_by_field_name("declarator")
+    parameters = method.child_by_field_name("parameters")
+    value = (
+        _node_text(source_bytes, declarator).strip()
+        if declarator is not None
+        else ""
+    )
+    if value:
+        return value
+    if parameters is not None:
+        return f"{name}{_node_text(source_bytes, parameters).strip()}"
+    return name
+
+
+def _is_constructor_name(
+    name: str,
+    owner: Any,
+    source_bytes: bytes,
+    language: str,
+) -> bool:
+    if language == "python":
+        return name in {"__init__", "__new__"}
+    if language != "cpp" or owner is None:
+        return False
+    owner_name = _cpp_class_qualified_name(owner, source_bytes).rsplit("::", 1)[-1]
+    return name in {owner_name, f"~{owner_name}"}
+
+
+def _retained_declaration_reason(
+    method: Any,
+    *,
+    name: str,
+    source_bytes: bytes,
+    language: str,
+) -> str:
+    if language == "python":
+        return "public_api" if not name.startswith("_") else ""
+    if language == "cpp":
+        return "declared_api"
+    prefix = _node_text(source_bytes, method).split("{", 1)[0]
+    return "external_api" if "static" not in prefix.split() else ""
 
 
 def _condition(name: str, value: int, boundary: int) -> dict[str, Any]:

@@ -80,6 +80,11 @@ def _assert_cmake_contract(script: str, test_script: str) -> None:
     assert "--version" not in test_script
 
 
+def _assert_catch2_contract(script: str) -> None:
+    assert 'extras/catch_amalgamated.cpp' in script
+    assert 'catch_amalgamated.refactoragent.o' in script
+
+
 def _assert_aria2_contract(script: str, test_script: str) -> None:
     assert "autoreconf -fi" in script
     assert "--disable-bittorrent" in script
@@ -130,6 +135,18 @@ def _assert_yaml_cpp_contract(
     assert "--no-tests=error" in test_script
     assert "--output-junit" in test_script
     assert "TEST-yaml-cpp-ctest.xml" in test_script
+
+
+def _assert_poco_contract(script: str) -> None:
+    fixture = ROOT / "test-fixtures" / "poco" / "cmake_uninstall.cmake.in"
+    assert fixture.is_file(), fixture
+    assert (
+        "/agent-src/test-fixtures/poco/cmake_uninstall.cmake.in" in script
+    ), script
+    assert (
+        "/opt/projects/cpp/poco-poco-1.14.2-release/cmake/"
+        "cmake_uninstall.cmake.in" not in script
+    ), script
 
 
 def _assert_aria2_runner(temp: Path) -> None:
@@ -271,6 +288,12 @@ def main() -> int:
             "    language: cpp\n"
             "    test:\n"
             "      command: cmake --version\n"
+            "  - root: /opt/projects/cpp/Catch2\n"
+            "    language: cpp\n"
+            "    build:\n"
+            "      command: old-catch2-build\n"
+            "    test:\n"
+            "      command: old-catch2-test\n"
             "  - root: /opt/projects/cpp/aria2\n"
             "    language: cpp\n"
             "    test:\n"
@@ -286,22 +309,34 @@ def main() -> int:
             "    build:\n"
             "      command: old-yaml-build\n"
             "    test:\n"
-            "      command: yaml-cpp --version\n",
+            "      command: yaml-cpp --version\n"
+            "  - root: /opt/projects/cpp/poco-poco-1.14.2-release\n"
+            "    language: cpp\n"
+            "    build:\n"
+            "      command: old-poco-build\n"
+            "    test:\n"
+            "      command: poco --version\n",
             encoding="utf-8",
         )
         overrides = load_project_overrides(str(projects))
-        assert len(overrides) == 8
+        assert len(overrides) == 10
         duckdb = next(item for item in overrides if item.root.name == "duckdb")
         rocksdb = next(item for item in overrides if item.root.name == "rocksdb")
         other = next(item for item in overrides if item.root.name == "other")
         openttd = next(item for item in overrides if item.root.name == "OpenTTD")
         cmake = next(item for item in overrides if item.root.name == "CMake")
+        catch2 = next(item for item in overrides if item.root.name == "Catch2")
         aria2 = next(item for item in overrides if item.root.name == "aria2")
         protobuf = next(
             item for item in overrides if item.root.name == "protobuf-29.3"
         )
         yaml_cpp = next(
             item for item in overrides if item.root.name == "yaml-cpp"
+        )
+        poco = next(
+            item
+            for item in overrides
+            if item.root.name == "poco-poco-1.14.2-release"
         )
 
         assert duckdb.build.command is None
@@ -326,6 +361,10 @@ def main() -> int:
         assert cmake.test.command is None
         assert cmake.shell_timeout == 1500
         _assert_cmake_contract(cmake.build.script or "", cmake.test.script or "")
+        assert catch2.build.command is None
+        assert catch2.test.command is None
+        assert catch2.shell_timeout == 1500
+        _assert_catch2_contract(catch2.build.script or "")
         assert aria2.build.command is None
         assert aria2.test.command is None
         assert aria2.shell_timeout == 1500
@@ -345,6 +384,7 @@ def main() -> int:
             yaml_cpp.build.script or "",
             yaml_cpp.test.script or "",
         )
+        _assert_poco_contract(poco.build.script or "")
         _assert_aria2_runner(temp)
         _assert_fresh_junit_evidence(temp / "junit-fixture")
 

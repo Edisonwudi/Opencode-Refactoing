@@ -580,6 +580,90 @@ def main() -> int:
         first_generic_failure["formal_verification_receipt"]["diagnostic_signature"]
         != second_generic_failure["formal_verification_receipt"]["diagnostic_signature"]
     ), (first_generic_failure, second_generic_failure)
+
+    def repair_failure_fingerprint(
+        diagnostic: str,
+        *,
+        language: str = "cpp",
+        smell: str = "data_clumps",
+        step_name: str = "build",
+        production_diff: str = "same-production-diff-id",
+    ) -> str:
+        category = (
+            "BUILD_COMPILE_ERROR"
+            if step_name == "build"
+            else "TEST_BEHAVIOR_REGRESSION"
+        )
+        group = "compile" if step_name == "build" else "test"
+        payload = {
+            "status": "BUILD_FAILED" if step_name == "build" else "TEST_FAILED",
+            "resolution": "unresolved",
+            "build_test_guard": {
+                "success": False,
+                "details": {
+                    step_name: {
+                        "success": False,
+                        "status": "failed",
+                        "returncode": 1,
+                        "summary_text": diagnostic,
+                    },
+                },
+            },
+            "checkpoint": {
+                "production_diff_hash": production_diff,
+                "resolution_plan": {
+                    "language": language,
+                    "smell": smell,
+                },
+            },
+        }
+        pack = {
+            "failure_category": category,
+            "failure_group": group,
+            "next_action": "repair the reported frontier",
+        }
+        return smell_bridge._failure_fingerprint(payload, pack)
+
+    cpp_dc_build_a = repair_failure_fingerprint(
+        "src/a.cc:10: error: no matching function for call to migrated target"
+    )
+    cpp_dc_build_a_repeat = repair_failure_fingerprint(
+        "src/a.cc:10: error: no matching function for call to migrated target"
+    )
+    cpp_dc_build_b = repair_failure_fingerprint(
+        "src/b.cc:20: error: cannot convert argument 2 to DataClumpParams"
+    )
+    assert cpp_dc_build_a == cpp_dc_build_a_repeat
+    assert cpp_dc_build_a != cpp_dc_build_b, (
+        cpp_dc_build_a,
+        cpp_dc_build_b,
+    )
+    assert repair_failure_fingerprint(
+        "src/a.cc:10: error: first compile frontier",
+        language="c",
+    ) == repair_failure_fingerprint(
+        "src/b.cc:20: error: second compile frontier",
+        language="c",
+    )
+    assert repair_failure_fingerprint(
+        "src/a.cc:10: error: first compile frontier",
+        smell="long_parameter_list",
+    ) == repair_failure_fingerprint(
+        "src/b.cc:20: error: second compile frontier",
+        smell="long_parameter_list",
+    )
+    assert repair_failure_fingerprint(
+        "Unexpected mock function call - returning directly. Expected: OnMapStart",
+        step_name="test",
+    ) != repair_failure_fingerprint(
+        "Unexpected mock function call - returning directly. Expected: OnSequenceStart",
+        step_name="test",
+    )
+    assert cpp_dc_build_a != repair_failure_fingerprint(
+        "src/a.cc:10: error: no matching function for call to migrated target",
+        production_diff="changed-production-diff-id",
+    )
+
     changed_test_tree_payload = smell_bridge._verify_decision_payload(
         {
             "success": True,

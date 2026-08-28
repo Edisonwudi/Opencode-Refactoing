@@ -43,6 +43,7 @@ from smell_core.checkpoint_adapters import CHECKPOINT_SMELLS  # noqa: E402
 from smell_core.checkpoint_contract import checkpoint_feedback_highlights  # noqa: E402
 from smell_core.resolution_plan import (  # noqa: E402
     build_source_guard_feedback,
+    resolution_plan_next_action,
 )
 from smell_core.guards import (  # noqa: E402
     GuardRunContext,
@@ -59,6 +60,7 @@ from smell_core.loop_policy import (  # noqa: E402
 from smell_core.target_context import parse_target_context_json  # noqa: E402
 from smell_core.test_diagnostics import (  # noqa: E402
     compact_test_diagnostic_signature,
+    failed_build_test_diagnostic_signature,
 )
 from smell_core.verification_slots import (  # noqa: E402
     VerificationSlotError,
@@ -701,6 +703,17 @@ def _failure_fingerprint(payload: dict[str, Any], failure_pack: Any) -> str:
     delta = checkpoint.get("delta") if isinstance(checkpoint, dict) else None
     pack = failure_pack if isinstance(failure_pack, dict) else {}
     guard = _compact_smell_guard(payload.get("smell_guard"))
+    resolution_plan = (
+        checkpoint.get("resolution_plan")
+        if isinstance(checkpoint, dict)
+        and isinstance(checkpoint.get("resolution_plan"), dict)
+        else {}
+    )
+    cpp_data_clumps_repair = bool(
+        resolution_plan.get("language") == "cpp"
+        and resolution_plan.get("smell") == "data_clumps"
+        and pack.get("failure_group") in {"compile", "test"}
+    )
     source = {
         "status": payload.get("status") or "",
         "resolution": payload.get("resolution") or "",
@@ -719,6 +732,10 @@ def _failure_fingerprint(payload: dict[str, Any], failure_pack: Any) -> str:
             else ""
         ),
     }
+    if cpp_data_clumps_repair:
+        source["failure_diagnostics"] = failed_build_test_diagnostic_signature(
+            payload
+        )
     rendered = json.dumps(source, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(rendered.encode("utf-8")).hexdigest()
 
@@ -4193,6 +4210,67 @@ def _failure_text_bundle(payload: Optional[dict[str, Any]], paths: dict[str, str
     return "\n".join(chunks)
 
 
+def _cpp_data_clumps_gtest_gmock_highlight(
+    paths: dict[str, str],
+) -> str:
+    """Extract the first actionable GTest/GMock mismatch without loading its log."""
+    raw_path = paths.get("test_log")
+    if not raw_path:
+        return ""
+    path = Path(raw_path)
+    if not path.is_file():
+        return ""
+    selected: dict[str, str] = {}
+    remaining = 0
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as handle:
+            for raw_line in handle:
+                line = " ".join(raw_line.split())
+                if not line:
+                    continue
+                if not remaining:
+                    if "Unexpected mock function call" in line:
+                        selected["event"] = line
+                        remaining = 60
+                    elif line.startswith("Expected:") or line.startswith(
+                        "Expected equality of these values:"
+                    ):
+                        selected["expected"] = line
+                        remaining = 30
+                    else:
+                        continue
+                elif "Unexpected mock function call" in line:
+                    selected.setdefault("event", line)
+                if "Function call:" in line:
+                    selected.setdefault("call", line)
+                if "EXPECT_CALL" in line:
+                    selected.setdefault("expectation", line)
+                if line.startswith("Expected"):
+                    selected.setdefault("expected", line)
+                if line.startswith("Actual:"):
+                    selected.setdefault("actual", line)
+                if (
+                    "expected" in selected
+                    and "actual" in selected
+                    and ("event" in selected or "expectation" in selected)
+                ):
+                    break
+                remaining -= 1
+                if remaining <= 0:
+                    selected = {}
+    except OSError:
+        return ""
+    if not selected or not ({"event", "expectation", "expected"} & selected.keys()):
+        return ""
+    ordered = [
+        selected[key]
+        for key in ("event", "call", "expectation", "expected", "actual")
+        if key in selected
+    ]
+    compact = " | ".join(_bounded_text(line, limit=92) for line in ordered)
+    return _bounded_text(f"GTEST_GMOCK {compact}")
+
+
 def _highlight_patterns(
     text: str,
     patterns: list[str],
@@ -4530,6 +4608,25 @@ def _build_failure_pack(
     failure_group = REPAIRABLE_CATEGORY_GROUPS.get(category, "")
     repairable = bool(failure_group)
     failure_owner = _failure_owner(category, repairable=repairable)
+    checkpoint = payload.get("checkpoint") if isinstance(payload, dict) else None
+    resolution_plan = (
+        checkpoint.get("resolution_plan")
+        if isinstance(checkpoint, dict)
+        and isinstance(checkpoint.get("resolution_plan"), dict)
+        else None
+    )
+    plan_language = str(
+        resolution_plan.get("language")
+        if isinstance(resolution_plan, dict)
+        else ""
+    ).lower()
+    cpp_data_clumps_test_failure = (
+        plan_language == "cpp"
+        and smell == "data_clumps"
+        and isinstance(resolution_plan, dict)
+        and resolution_plan.get("smell") == "data_clumps"
+        and category == "TEST_BEHAVIOR_REGRESSION"
+    )
     patterns = [
         "DependencyResolutionException",
         "Could not resolve dependencies",
@@ -4552,21 +4649,18 @@ def _build_failure_pack(
         "timeout",
         "modal",
     ]
-    checkpoint = payload.get("checkpoint") if isinstance(payload, dict) else None
     tests_may_change = True
     highlights = _smell_guard_failure_highlights(payload)
+    if cpp_data_clumps_test_failure:
+        gtest_gmock_highlight = _cpp_data_clumps_gtest_gmock_highlight(paths)
+        if gtest_gmock_highlight:
+            highlights.append(gtest_gmock_highlight)
     highlights.extend(checkpoint_feedback_highlights(checkpoint))
     highlights.extend(_highlight_patterns(bundle, patterns))
     highlights = _bounded_strings(
         highlights,
         count=DECISION_HIGHLIGHT_LIMIT,
         limit=DECISION_TEXT_LIMIT,
-    )
-    resolution_plan = (
-        checkpoint.get("resolution_plan")
-        if isinstance(checkpoint, dict)
-        and isinstance(checkpoint.get("resolution_plan"), dict)
-        else None
     )
     smell_guard = payload.get("smell_guard") if isinstance(payload, dict) else None
     guard_results = (
@@ -4592,10 +4686,55 @@ def _build_failure_pack(
         resolution_plan=resolution_plan,
         source_guard_passed=guard_passed,
     )
-    next_action = (
-        recommendations[0]
-        if not repairable
-        else source_guard_feedback["next_action"]
+    targeted_nonjava_repair = (
+        plan_language in {"python", "c", "cpp"}
+        and smell in {
+            "data_clumps",
+            "feature_envy",
+            "god_class",
+            "long_method",
+            "long_parameter_list",
+            "nested_complexity",
+        }
+    )
+    cpp_data_clumps_compile_closure = (
+        targeted_nonjava_repair
+        and plan_language == "cpp"
+        and smell == "data_clumps"
+        and category == "BUILD_COMPILE_ERROR"
+        and guard_passed is True
+    )
+    nonjava_lpl_compile_closure = (
+        targeted_nonjava_repair
+        and plan_language in {"c", "cpp"}
+        and smell == "long_parameter_list"
+        and category == "BUILD_COMPILE_ERROR"
+        and guard_passed is True
+    )
+    if not repairable:
+        next_action = recommendations[0]
+    elif source_guard_feedback["next_action"]:
+        next_action = source_guard_feedback["next_action"]
+    elif cpp_data_clumps_compile_closure or nonjava_lpl_compile_closure:
+        next_action = resolution_plan_next_action(resolution_plan)
+    else:
+        next_action = ""
+    coherent_structural_repair = (
+        targeted_nonjava_repair
+        and (
+            cpp_data_clumps_compile_closure
+            or nonjava_lpl_compile_closure
+            or (
+                smell in {
+                    "feature_envy",
+                    "god_class",
+                    "long_method",
+                    "long_parameter_list",
+                    "nested_complexity",
+                }
+                and guard_passed is False
+            )
+        )
     )
     return {
         "failure_category": category,
@@ -4611,7 +4750,7 @@ def _build_failure_pack(
         "recommendations": _bounded_strings(recommendations),
         "repair_contract": {
             "repair_agent_may_edit": repairable,
-            "prefer_narrow_fix": repairable,
+            "prefer_narrow_fix": repairable and not coherent_structural_repair,
             "must_rerun_smell_verify": repairable,
             "tests_may_change": tests_may_change,
         },

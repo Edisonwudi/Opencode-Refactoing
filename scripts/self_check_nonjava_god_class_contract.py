@@ -17,6 +17,7 @@ from smell_core.checkpoint_adapters import (  # noqa: E402
 )
 from smell_core.god_class import (  # noqa: E402
     NONJAVA_GOD_CLASS_PROFILE_ID,
+    nonjava_god_class_snapshot,
     nonjava_god_class_metrics,
     nonjava_god_class_product_profile,
 )
@@ -28,7 +29,7 @@ def _python_candidate(methods: int) -> str:
     for index in range(methods):
         lines.extend([
             f"    def method_{index}(self, value):",
-            f"        self.field_{index} = value",
+            f"        self.group_{index // 5} = value",
             "        if value > 0:",
             "            value -= 1",
             "        if value > 1:",
@@ -46,6 +47,7 @@ def _c_candidate(methods: int) -> str:
         padding = "\n".join(f"    value += {n};" for n in range(7))
         bodies.append(
             f"int method_{index}(int value) {{\n"
+            f"    value += {'first' if index < 5 else 'second'};\n"
             "    if (value > 0) value--;\n"
             "    if (value > 1) value--;\n"
             f"{padding}\n"
@@ -61,6 +63,7 @@ def _cpp_candidate(methods: int) -> str:
         padding = "\n".join(f"        value += {n};" for n in range(7))
         bodies.append(
             f"    int method_{index}(int value) {{\n"
+            f"        value += {'first' if index < 5 else 'second'};\n"
             "        if (value > 0) value--;\n"
             "        if (value > 1) value--;\n"
             f"{padding}\n"
@@ -141,7 +144,7 @@ def main() -> int:
         "cpp": _cpp_candidate(10),
     }
     expected = {
-        "python": {"nom": 10, "nof": 11, "wmc": 20},
+        "python": {"nom": 10, "nof": 3, "wmc": 20},
         "c": {"nom": 10, "nof": 2, "wmc": 20},
         "cpp": {"nom": 11, "nof": 2, "wmc": 21},
     }
@@ -160,6 +163,17 @@ def main() -> int:
             "participates_in_finding": False,
             "reason": "nonjava_foreign_owner_resolution_unavailable",
         }], profile
+
+        snapshot = nonjava_god_class_snapshot(source, language)
+        assert snapshot["metrics"] == metrics, (language, snapshot)
+        clusters = snapshot["responsibility_clusters"]
+        assert isinstance(clusters, list) and clusters, (language, snapshot)
+        assert int(clusters[0]["method_count"]) >= 5, (language, clusters)
+        assert clusters[0]["methods"], (language, clusters)
+        assert snapshot["profile"]["responsibility_clusters"] == clusters, (
+            language,
+            snapshot,
+        )
 
         static_profile = detector_profile_for(SimpleNamespace(
             smell="god_class",
@@ -292,6 +306,10 @@ def main() -> int:
         assert snapshot["ok"] is True, snapshot
         assert snapshot["objectives"]["wmc"] == inline_cpp["wmc"], snapshot
         assert snapshot["finding_present"] is True, snapshot
+        assert snapshot["responsibility_clusters"], snapshot
+        assert snapshot["god_class_profile"]["responsibility_clusters"] == (
+            snapshot["responsibility_clusters"]
+        ), snapshot
 
     reduced = nonjava_god_class_product_profile({
         "nom": 5,

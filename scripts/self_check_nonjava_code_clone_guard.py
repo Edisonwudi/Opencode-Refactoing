@@ -1015,11 +1015,13 @@ def _assert_parse_failure_closed() -> None:
                 snapshot,
                 {
                     "metric_progress": False,
-                    "reason": "CURRENT_DETECTOR_UNAVAILABLE",
+                    "reason": "CURRENT_SOURCE_PARSE_UNRESOLVED",
                 },
             )
             assert gate is not None, gate
-            assert gate["details"]["reason"] == "CURRENT_DETECTOR_UNAVAILABLE", gate
+            assert gate["details"]["reason"] == (
+                "CURRENT_SOURCE_PARSE_UNRESOLVED"
+            ), gate
 
 
 def _assert_exact_shared_declaration_consolidation() -> None:
@@ -1312,7 +1314,54 @@ def _assert_decorator_reassignment_rejected() -> None:
         assert current.get("target_absence_allowed") is not True, current
 
 
+def _assert_same_signature_fallback_does_not_hide_consolidation() -> None:
+    body = "\n".join(["    use(value)"] * 8 + ["    return value"])
+    clone = f"def active(value):\n{body}\n"
+    fallback = "def active(value):\n    return None\n"
+    before = f"{clone}\n{clone}\n{fallback}"
+    second_line = len(clone.splitlines()) + 2
+    after = f"{clone}\n{fallback}"
+    with tempfile.TemporaryDirectory(prefix="clone-signature-fallback-") as raw:
+        project = Path(raw)
+        source_path = project / "sample.py"
+        source_path.write_text(before, encoding="utf-8")
+        config = SimpleNamespace(
+            language="python",
+            smell="code_clone_type1",
+            project_root=project,
+            finding_contract={},
+            target_context={},
+            locations=[
+                parse_location_descriptor(
+                    "sample.py:method=active|line=1",
+                    project,
+                ),
+                parse_location_descriptor(
+                    f"sample.py:method=active|line={second_line}",
+                    project,
+                ),
+            ],
+        )
+        baseline = capture_metric_snapshot(config, "")
+        assert baseline["finding_present"] is True, baseline
+        config.finding_contract = _finding_contract(
+            "code_clone_type1",
+            baseline,
+            {},
+        )
+        source_path.write_text(after, encoding="utf-8")
+        current = capture_metric_snapshot(
+            config,
+            "",
+            changed_patch=_patch(before, after, "sample.py"),
+        )
+        assert current.get("error") != "TARGET_IDENTITY_AMBIGUOUS", current
+        assert current["finding_present"] is False, current
+        assert current["target_absence_allowed"] is True, current
+
+
 def main() -> int:
+    _assert_same_signature_fallback_does_not_hide_consolidation()
     body = _python_body(calls=10)
     before, second_line = _source("python", body, body)
 

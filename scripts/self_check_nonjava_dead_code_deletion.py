@@ -390,7 +390,9 @@ def _check_parse_failure(workspace: Path, fixture: Fixture) -> None:
     if fixture.language == "python":
         assert current.get("ok") is False, checkpoint
         assert evidence.get("reason") == "DEAD_CODE_CURRENT_TARGET_UNAVAILABLE", checkpoint
-        assert checkpoint["delta"]["reason"] == "CURRENT_DETECTOR_UNAVAILABLE", checkpoint
+        assert checkpoint["delta"]["reason"] == (
+            "CURRENT_SOURCE_PARSE_UNRESOLVED"
+        ), checkpoint
     else:
         assert current.get("ok") is True, checkpoint
         assert evidence.get("reason") == (
@@ -950,7 +952,7 @@ def main() -> int:
             assert current.get("ok") is False, unresolved
             assert current.get("target_absence_allowed") is not True, unresolved
             assert unresolved["delta"]["reason"] == (
-                "CURRENT_DETECTOR_UNAVAILABLE"
+                "CURRENT_SOURCE_PARSE_UNRESOLVED"
             ), unresolved
             assert checkpoint_gate_result(
                 "dead_code",

@@ -576,6 +576,9 @@ projects:
           -DCATCH_ENABLE_WERROR=OFF \
           -DCMAKE_BUILD_TYPE=Release
         cmake --build "${build_dir}" --parallel "${SMELL_BUILD_JOBS:-1}"
+        c++ -std=c++14 -I"${project_root}/extras" \
+          -c "${project_root}/extras/catch_amalgamated.cpp" \
+          -o "${build_dir}/catch_amalgamated.refactoragent.o"
     test:
       command: null
       script: |
@@ -684,7 +687,7 @@ projects:
         if [ ! -f "${project_root}/cmake/cmake_uninstall.cmake.in" ]; then
           mkdir -p "${project_root}/cmake"
           cp \
-            /opt/projects/cpp/poco-poco-1.14.2-release/cmake/cmake_uninstall.cmake.in \
+            /agent-src/test-fixtures/poco/cmake_uninstall.cmake.in \
             "${project_root}/cmake/cmake_uninstall.cmake.in"
         fi
         if [ -d "${fixture_cache}" ]; then

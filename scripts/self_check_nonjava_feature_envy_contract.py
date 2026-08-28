@@ -22,6 +22,10 @@ from smell_core.guards.context import GuardRunContext  # noqa: E402
 from smell_core.checkpoint_contract import checkpoint_gate_result  # noqa: E402
 from smell_core.feature_envy import feature_envy_metric_budget  # noqa: E402
 from smell_core.location import parse_locations  # noqa: E402
+from smell_core.resolution_plan import (  # noqa: E402
+    build_resolution_plan,
+    build_source_guard_feedback,
+)
 
 
 PYTHON_BEFORE = """\
@@ -673,6 +677,67 @@ def _exact_budget_and_denominator_contract() -> None:
         assert budget["finding_present"] is False, budget
 
 
+def _nonjava_feedback_uses_best_receiver_route() -> None:
+    metrics = {
+        "ok": True,
+        "finding_present": True,
+        "objectives": {"expected_receiver_access": 8},
+        "detector_profile": {"language": "cpp"},
+        "guard_receiver_access": 8,
+        "guard_receiver_access_passing_max": 3,
+        "guard_receiver_access_required_reduction": 5,
+        "guard_receiver_ratio": 0.8,
+        "guard_receiver_ratio_finding_min": 0.6,
+        "guard_receiver_ratio_required_access_reduction": 3,
+    }
+    plan = build_resolution_plan(
+        "feature_envy",
+        finding_contract={"finding_id": "nonjava-feature-envy"},
+        baseline_metrics=metrics,
+    )
+    feedback = build_source_guard_feedback(
+        guard_results=[{
+            "success": False,
+            "type": "feature_envy",
+            "details": {"reason": "FINDING_REMAINS"},
+        }],
+        resolution_plan=plan,
+        source_guard_passed=False,
+    )
+    assert plan["metric_budget_aggregation"] == "minimum", plan
+    assert feedback["progress_observation"]["metric_deficit"] == 3, feedback
+    assert plan["language"] == "cpp", plan
+    assert "closing the" in plan["next_action"], plan
+    assert feedback["next_action"] == plan["next_action"], feedback
+
+    java_metrics = {
+        **metrics,
+        "detector_profile": {"language": "java"},
+    }
+    java_plan = build_resolution_plan(
+        "feature_envy",
+        finding_contract={"finding_id": "java-feature-envy-control"},
+        baseline_metrics=java_metrics,
+    )
+    java_feedback = build_source_guard_feedback(
+        guard_results=[{
+            "success": False,
+            "type": "feature_envy",
+            "details": {"reason": "FINDING_REMAINS"},
+        }],
+        resolution_plan=java_plan,
+        source_guard_passed=False,
+    )
+    assert "metric_budget_aggregation" not in java_plan, java_plan
+    assert "language" not in java_plan, java_plan
+    assert java_feedback["progress_observation"]["metric_deficit"] == 8, (
+        java_feedback
+    )
+    assert java_feedback["next_action"].startswith(
+        "make one narrow production edit"
+    ), java_feedback
+
+
 def _explicit_receiver_must_own_baseline_finding() -> None:
     with tempfile.TemporaryDirectory(prefix="feature-envy-selector-") as temp:
         project = Path(temp)
@@ -884,6 +949,7 @@ static int total_price(Order *order, int mode) {
 def main() -> int:
     _baseline_exact_body_peer_is_not_relocation()
     _cpp_same_name_overload_is_not_target()
+    _nonjava_feedback_uses_best_receiver_route()
     c_eliminated = """\
 struct Order { int unit_price, quantity, tax_rate, shipping_fee, discount; };
 
@@ -928,6 +994,18 @@ static int total_price(struct Order *order) {
                 receiver="order",
             )
             assert baseline["success"] is True, (language, baseline)
+            access_worklist = baseline["metrics"].get("receiver_access_worklist")
+            assert isinstance(access_worklist, list) and access_worklist, (
+                language,
+                baseline,
+            )
+            assert sum(
+                int(item.get("access_count") or 0)
+                for item in access_worklist
+            ) == int(baseline["metrics"]["expected_receiver_access"]), (
+                language,
+                access_worklist,
+            )
             profile = baseline["metrics"]["detector_profile"]
             assert profile["version"].endswith("/feature_envy/v9"), profile
             assert profile["elimination_contract"].endswith(

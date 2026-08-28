@@ -2776,6 +2776,88 @@ grouped_sample = Sample(
 grouped_prompt = R._task_prompt(grouped_sample)
 check_true("grouped_prompt_uses_target_locations", "listed target locations" in grouped_prompt)
 check("grouped_prompt_avoids_java_method_wording", "target methods" in grouped_prompt, False)
+cpp_data_clumps_sample = Sample(
+    sample_id="cpp-data-clumps-grouped",
+    language="cpp",
+    smell="data_clumps",
+    project_name="p",
+    project_root=Path("/tmp/p"),
+    location=(
+        "src/a.cc:method=alpha|line=10;"
+        "src/b.cc:method=beta|line=20;"
+        "src/c.cc:method=gamma|line=30"
+    ),
+    evidence="",
+    raw={},
+)
+cpp_data_clumps_body = (
+    "Repair this grouped cpp data_clumps smell by migrating only the smallest set of "
+    "complete signature families needed to reach the Guard's passing_max. Within each "
+    "selected signature family, migrate every related declaration, definition, and caller "
+    "together; partial family migration is not accepted."
+)
+cpp_data_clumps_prefix = (
+    "Project root: /tmp/p\n"
+    "Language: cpp\n"
+    "Smell type: data_clumps\n"
+    f"Target location: {cpp_data_clumps_sample.location}\n\n"
+)
+check(
+    "cpp_data_clumps_grouped_prompt",
+    R._task_prompt(cpp_data_clumps_sample),
+    cpp_data_clumps_prefix
+    + cpp_data_clumps_body
+    + " Preserve behavior. Call smell_verify as the final acceptance gate.",
+)
+check(
+    "cpp_data_clumps_grouped_builtin_prompt",
+    R._task_prompt(cpp_data_clumps_sample, agent=R.BUILTIN_AGENT),
+    cpp_data_clumps_prefix
+    + cpp_data_clumps_body
+    + " Preserve behavior. Make the code changes directly, then stop; the runner evaluates "
+    "the final checkout independently.",
+)
+for control_language, control_smell in (
+    ("java", "data_clumps"),
+    ("python", "data_clumps"),
+    ("c", "data_clumps"),
+    ("cpp", "long_parameter_list"),
+):
+    control_sample = Sample(
+        sample_id=f"control-{control_language}-{control_smell}",
+        language=control_language,
+        smell=control_smell,
+        project_name="p",
+        project_root=Path("/tmp/p"),
+        location=cpp_data_clumps_sample.location,
+        evidence="",
+        raw={},
+    )
+    generic_body = (
+        f"Repair this grouped {control_language} smell across all 3 listed target locations "
+        "in one cohesive refactoring. Partial target removal is not accepted."
+    )
+    control_prefix = (
+        "Project root: /tmp/p\n"
+        f"Language: {control_language}\n"
+        f"Smell type: {control_smell}\n"
+        f"Target location: {control_sample.location}\n\n"
+    )
+    check(
+        f"cpp_data_clumps_prompt_control_{control_language}_{control_smell}",
+        R._task_prompt(control_sample),
+        control_prefix
+        + generic_body
+        + " Preserve behavior. Call smell_verify as the final acceptance gate.",
+    )
+    check(
+        f"cpp_data_clumps_builtin_prompt_control_{control_language}_{control_smell}",
+        R._task_prompt(control_sample, agent=R.BUILTIN_AGENT),
+        control_prefix
+        + generic_body
+        + " Preserve behavior. Make the code changes directly, then stop; the runner evaluates "
+        "the final checkout independently.",
+    )
 initial_controller_state = R._initial_command_loop_state(
     sample,
     args,

@@ -946,6 +946,45 @@ def main() -> int:
         parse_gate
     )
 
+    lineage_unresolved_current = {
+        **detector_unavailable_current,
+        "guard_failure_reason": "TARGET_LINEAGE_UNRESOLVED",
+    }
+    lineage_unresolved = evaluate_checkpoint_contract(
+        baseline,
+        lineage_unresolved_current,
+        has_production_diff=True,
+    )
+    assert lineage_unresolved.reason == "TARGET_LINEAGE_UNRESOLVED", (
+        lineage_unresolved
+    )
+    lineage_plan = build_resolution_plan(
+        "long_parameter_list",
+        finding_contract={
+            "finding_id": "lineage-unresolved",
+            "entity_identity": {"method": "target"},
+        },
+        baseline_metrics=baseline,
+        current_metrics=lineage_unresolved_current,
+        delta=lineage_unresolved.to_dict(),
+    )
+    assert lineage_plan["detector_blocker"] == "TARGET_LINEAGE_UNRESOLVED", (
+        lineage_plan
+    )
+    assert "unique GumTree successor" in lineage_plan["next_action"], lineage_plan
+    lineage_gate = checkpoint_gate_result(
+        "long_parameter_list",
+        {
+            "required": True,
+            "current_metrics": lineage_unresolved_current,
+            "delta": lineage_unresolved.to_dict(),
+        },
+    )
+    assert lineage_gate is not None, lineage_gate
+    assert lineage_gate["details"]["reason"] == "TARGET_LINEAGE_UNRESOLVED", (
+        lineage_gate
+    )
+
     ambiguous_current = {
         "ok": True,
         "candidate_count": 2,
@@ -1539,6 +1578,240 @@ def main() -> int:
         "GUARD_TARGET refused_bequest guard:"
     ), structural_pack
     assert "continue the refactoring" in structural_pack["recommendations"][0], structural_pack
+
+    cpp_data_clumps_build_pack = _build_failure_pack({
+        "status": "BUILD_FAILED",
+        "smell_guard": {
+            "success": True,
+            "outcome": "passed",
+            "results": [{
+                "type": "data_clumps",
+                "success": True,
+                "outcome": "passed",
+                "message": "the frozen data-clumps finding is absent",
+            }],
+        },
+        "build_test_guard": {
+            "success": False,
+            "details": {
+                "build": {
+                    "success": False,
+                    "status": "fail",
+                    "summary_text": "too many arguments to migrated callable",
+                },
+            },
+        },
+        "checkpoint": {
+            "required": True,
+            "resolution_plan": {
+                "smell": "data_clumps",
+                "language": "cpp",
+                "finding_present": False,
+                "metric_budget": [],
+                "next_action": (
+                    "preserve the resolved parameter-object declarations and "
+                    "migrate every compiler-reported old-argument caller"
+                ),
+            },
+        },
+    }, {}, smell="data_clumps")
+    assert cpp_data_clumps_build_pack["failure_category"] == (
+        "BUILD_COMPILE_ERROR"
+    ), cpp_data_clumps_build_pack
+    assert "old-argument caller" in cpp_data_clumps_build_pack["next_action"], (
+        cpp_data_clumps_build_pack
+    )
+    assert cpp_data_clumps_build_pack["repair_contract"][
+        "prefer_narrow_fix"
+    ] is False, cpp_data_clumps_build_pack
+
+    with tempfile.TemporaryDirectory(prefix="cpp-data-clumps-gmock-") as temp_dir:
+        test_log = Path(temp_dir) / "test.log"
+        gmock_block = """unknown file: Failure
+Unexpected mock function call - returning directly.
+    Function call: OnSequenceStart(NodeInfo{\"?\", 0, EmitterStyle::Block})
+Google Mock tried the following 1 expectation, but it didn't match:
+src/singledocparser_test.cpp:39: EXPECT_CALL(handler, OnSequenceStart(_, NodeInfo{\"?\", 0, EmitterStyle::Block}))
+  Expected arg #1: is equal to NodeInfo{\"?\", 0, EmitterStyle::Block}
+           Actual: NodeInfo{\"?\", 0, EmitterStyle::Flow}
+"""
+        test_log.write_text(
+            "runner prelude\n"
+            + gmock_block
+            + ("unrelated trailing test output\n" * 2000),
+            encoding="utf-8",
+        )
+
+        def gmock_failure_pack(language: str, smell: str) -> dict[str, object]:
+            return _build_failure_pack({
+                "status": "TEST_FAILED",
+                "smell_guard": {
+                    "success": True,
+                    "outcome": "passed",
+                    "results": [],
+                },
+                "build_test_guard": {
+                    "success": False,
+                    "details": {
+                        "build": {"success": True, "status": "passed"},
+                        "test": {
+                            "success": False,
+                            "status": "fail",
+                            "returncode": 1,
+                            "summary_text": "test suite failed",
+                        },
+                    },
+                },
+                "checkpoint": {
+                    "required": True,
+                    "resolution_plan": {
+                        "smell": smell,
+                        "language": language,
+                        "finding_present": False,
+                        "metric_budget": [],
+                    },
+                },
+            }, {"test_log": str(test_log)}, smell=smell)
+
+        cpp_data_clumps_gmock_pack = gmock_failure_pack("cpp", "data_clumps")
+        gmock_highlights = [
+            item
+            for item in cpp_data_clumps_gmock_pack["highlights"]
+            if item.startswith("GTEST_GMOCK ")
+        ]
+        assert len(gmock_highlights) == 1, cpp_data_clumps_gmock_pack
+        assert "Unexpected mock function call" in gmock_highlights[0], gmock_highlights
+        assert "EXPECT_CALL" in gmock_highlights[0], gmock_highlights
+        assert "Expected arg #1" in gmock_highlights[0], gmock_highlights
+        assert "Actual:" in gmock_highlights[0], gmock_highlights
+        assert len(cpp_data_clumps_gmock_pack["highlights"]) <= _MAX_FAILURE_HIGHLIGHTS
+        assert all(
+            len(item) <= _MAX_FAILURE_HIGHLIGHT_CHARS
+            for item in cpp_data_clumps_gmock_pack["highlights"]
+        ), cpp_data_clumps_gmock_pack
+        for control_language, control_smell in (
+            ("cpp", "feature_envy"),
+            ("c", "data_clumps"),
+            ("java", "data_clumps"),
+        ):
+            control_pack = gmock_failure_pack(control_language, control_smell)
+            assert not any(
+                item.startswith("GTEST_GMOCK ")
+                for item in control_pack["highlights"]
+            ), (control_language, control_smell, control_pack)
+
+    java_data_clumps_build_pack = _build_failure_pack({
+        "status": "BUILD_FAILED",
+        "smell_guard": {
+            "success": True,
+            "outcome": "passed",
+            "results": [],
+        },
+        "build_test_guard": {
+            "success": False,
+            "details": {
+                "build": {
+                    "success": False,
+                    "status": "fail",
+                    "summary_text": "cannot find symbol",
+                },
+            },
+        },
+        "checkpoint": {
+            "required": True,
+            "resolution_plan": {
+                "smell": "data_clumps",
+                "finding_present": False,
+                "metric_budget": [],
+                "next_action": "java control action",
+            },
+            "finding_contract": {
+                "detector_profile": {"language": "java"},
+            },
+        },
+    }, {}, smell="data_clumps")
+    assert java_data_clumps_build_pack["next_action"] == "", (
+        java_data_clumps_build_pack
+    )
+    assert java_data_clumps_build_pack["repair_contract"][
+        "prefer_narrow_fix"
+    ] is True, java_data_clumps_build_pack
+
+    c_lpl_build_pack = _build_failure_pack({
+        "status": "BUILD_FAILED",
+        "smell_guard": {
+            "success": True,
+            "outcome": "passed",
+            "results": [],
+        },
+        "build_test_guard": {
+            "success": False,
+            "details": {
+                "build": {
+                    "success": False,
+                    "status": "fail",
+                    "summary_text": "too many arguments to migrated function",
+                },
+            },
+        },
+        "checkpoint": {
+            "required": True,
+            "resolution_plan": {
+                "smell": "long_parameter_list",
+                "language": "c",
+                "finding_present": False,
+                "metric_budget": [],
+                "next_action": (
+                    "preserve the parameter object and migrate every "
+                    "compiler-reported old-argument caller"
+                ),
+            },
+        },
+    }, {}, smell="long_parameter_list")
+    assert c_lpl_build_pack["failure_category"] == "BUILD_COMPILE_ERROR", (
+        c_lpl_build_pack
+    )
+    assert "old-argument caller" in c_lpl_build_pack["next_action"], (
+        c_lpl_build_pack
+    )
+    assert c_lpl_build_pack["repair_contract"]["prefer_narrow_fix"] is False, (
+        c_lpl_build_pack
+    )
+
+    java_lpl_build_pack = _build_failure_pack({
+        "status": "BUILD_FAILED",
+        "smell_guard": {
+            "success": True,
+            "outcome": "passed",
+            "results": [],
+        },
+        "build_test_guard": {
+            "success": False,
+            "details": {
+                "build": {
+                    "success": False,
+                    "status": "fail",
+                    "summary_text": "cannot find symbol",
+                },
+            },
+        },
+        "checkpoint": {
+            "required": True,
+            "resolution_plan": {
+                "smell": "long_parameter_list",
+                "finding_present": False,
+                "metric_budget": [],
+                "next_action": "java control action",
+            },
+            "finding_contract": {
+                "detector_profile": {"language": "java"},
+            },
+        },
+    }, {}, smell="long_parameter_list")
+    assert java_lpl_build_pack["next_action"] == "", java_lpl_build_pack
+    assert java_lpl_build_pack["repair_contract"][
+        "prefer_narrow_fix"
+    ] is True, java_lpl_build_pack
 
     unavailable_contract_pack = _build_failure_pack({
         "status": "GUARD_CONTRACT_UNAVAILABLE",

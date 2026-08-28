@@ -232,20 +232,34 @@ def analyze_feature_envy_target(
         if count > dominant_count:
             dominant_receiver, dominant_count = receiver, count
     raw_ratio = dominant_count / total if total else 0.0
+    expected_receiver_names: set[str]
     if exact_receiver_selector:
         # Product target_context freezes a receiver *root name*.  Do not let a
         # missing root silently turn into a same-spelled type or alias match.
         # Type/evidence resolution remains available only to offline dataset
         # migration callers that have not yet materialized the selector.
-        expected_access = foreign_by_receiver.get(str(expected_receiver).strip(), 0)
+        selected_receiver = str(expected_receiver).strip()
+        expected_receiver_names = (
+            {selected_receiver}
+            if selected_receiver in foreign_by_receiver
+            else set()
+        )
+        expected_access = sum(
+            foreign_by_receiver.get(name, 0)
+            for name in expected_receiver_names
+        )
         expected_resolved = ""
     else:
-        expected_access, expected_resolved = _expected_receiver_access(
+        expected_receiver_names, expected_resolved = _expected_receiver_matches(
             foreign_by_receiver,
             snippet.signature_text,
             language,
             expected_receiver,
             aliases=(extract_simple_aliases(target, language) or {}) if fold_aliases else {},
+        )
+        expected_access = sum(
+            foreign_by_receiver.get(name, 0)
+            for name in expected_receiver_names
         )
     raw_expected_ratio = expected_access / total if total else 0.0
     dominant_budget = feature_envy_metric_budget(
@@ -297,6 +311,11 @@ def analyze_feature_envy_target(
         "expected_receiver_type": expected_receiver,
         "expected_receiver_name": expected_receiver if exact_receiver_selector else "",
         "expected_receiver_access": expected_access,
+        "receiver_access_worklist": _receiver_access_worklist(
+            accesses,
+            receiver_names=expected_receiver_names,
+            file_name=project_path.as_posix(),
+        ),
         "raw_expected_receiver_ratio": round(raw_expected_ratio, 6),
         "expected_receiver_ratio": expected_ratio,
         "expected_receiver_budget": {
@@ -317,9 +336,27 @@ def _expected_receiver_access(
     *,
     aliases: Optional[dict[str, str]] = None,
 ) -> tuple[int, str]:
+    matching, resolved = _expected_receiver_matches(
+        foreign_by_receiver,
+        signature_text,
+        language,
+        expected_receiver,
+        aliases=aliases,
+    )
+    return sum(foreign_by_receiver.get(name, 0) for name in matching), resolved
+
+
+def _expected_receiver_matches(
+    foreign_by_receiver: dict[str, int],
+    signature_text: str,
+    language: str,
+    expected_receiver: str,
+    *,
+    aliases: Optional[dict[str, str]] = None,
+) -> tuple[set[str], str]:
     expected = str(expected_receiver or "").strip()
     if not expected:
-        return 0, ""
+        return set(), ""
     matching = {expected} if expected in foreign_by_receiver else set()
     # The evidence receiver may itself be a local alias of a parameter field
     # (``struct win32op *win32op = base->evbase;``): folding attributes its
@@ -334,8 +371,46 @@ def _expected_receiver_access(
         for name, type_text in _parameter_type_map(signature_text, language).items():
             if name in foreign_by_receiver and _simple_type_name(type_text) == expected_simple:
                 matching.add(name)
-    access = sum(foreign_by_receiver.get(name, 0) for name in matching)
-    return access, resolved if resolved != expected else ""
+    return matching, resolved if resolved != expected else ""
+
+
+def _receiver_access_worklist(
+    accesses: list[Any],
+    *,
+    receiver_names: set[str],
+    file_name: str,
+) -> list[dict[str, Any]]:
+    """Group exact receiver accesses into compact, source-located edit units."""
+    by_line: dict[int, dict[str, Any]] = {}
+    for access in accesses:
+        if access.receiver not in receiver_names:
+            continue
+        line = int(access.line)
+        item = by_line.setdefault(line, {"access_count": 0, "members": set()})
+        item["access_count"] += 1
+        if access.member:
+            item["members"].add(str(access.member))
+    clusters: list[dict[str, Any]] = []
+    for line in sorted(by_line):
+        line_item = by_line[line]
+        if clusters and line <= int(clusters[-1]["end_line"]) + 1:
+            cluster = clusters[-1]
+            cluster["end_line"] = line
+            cluster["access_count"] += int(line_item["access_count"])
+            cluster["members"].update(line_item["members"])
+            continue
+        clusters.append({
+            "file": file_name,
+            "begin_line": line,
+            "end_line": line,
+            "receiver": sorted(receiver_names)[0] if receiver_names else "",
+            "access_count": int(line_item["access_count"]),
+            "members": set(line_item["members"]),
+        })
+    for cluster in clusters:
+        cluster["members"] = sorted(cluster["members"])
+    clusters.sort(key=lambda item: (-int(item["access_count"]), int(item["begin_line"])))
+    return clusters
 
 
 def _resolve_alias_name(name: str, aliases: dict[str, str]) -> str:

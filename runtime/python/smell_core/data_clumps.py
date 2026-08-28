@@ -9,6 +9,7 @@ from .analysis import (
     function_signatures_in_text,
     signature_parameter_fingerprints,
     source_syntax_issue_witnesses,
+    syntax_issue_witness_additions,
 )
 from .detector_utils import normalize_group, parse_group_from_evidence
 from .location import LocationTarget
@@ -19,6 +20,20 @@ from .target_patch_identity import (
 
 
 DEFAULT_DATA_CLUMPS_OCCURRENCES = 3
+
+
+def _syntax_recovery_shapes(value: object) -> list[dict[str, object]]:
+    """Keep parser-recovery shape and multiplicity, not unstable node text."""
+    return [
+        {
+            "node_type": item.get("node_type"),
+            "is_missing": item.get("is_missing"),
+            "node_text_sha256": "",
+            "ancestor_types": item.get("ancestor_types"),
+        }
+        for item in (value if isinstance(value, list) else [])
+        if isinstance(item, Mapping)
+    ]
 
 
 def data_clump_group_from_evidence(evidence: str) -> str:
@@ -39,7 +54,7 @@ def evaluate_data_clump_targets(
     changed_patch: str | None = None,
 ) -> dict[str, Any]:
     """Evaluate the frozen group only at caller-selected declarations."""
-    del baseline_occurrence_contract, changed_patch
+    del changed_patch
     normalized_group = normalize_group(group)
     if not normalized_group:
         return _analysis_failure("missing target_context.group", normalized_group)
@@ -48,6 +63,13 @@ def evaluate_data_clump_targets(
     occurrences: list[dict[str, Any]] = []
     target_snapshots: list[dict[str, Any]] = []
     scope_files: set[str] = set()
+    syntax_witnesses_by_file: dict[Path, list[dict[str, object]]] = {}
+    frozen_targets = {
+        int(item.get("target_index")): item
+        for item in list(baseline_occurrence_contract or [])
+        if isinstance(item, Mapping)
+        and isinstance(item.get("target_index"), int)
+    }
     for target_index, target in enumerate(targets):
         try:
             relative = target.file_path.resolve().relative_to(root).as_posix()
@@ -71,6 +93,15 @@ def evaluate_data_clump_targets(
                 "parameter_fingerprints": [],
             })
             continue
+
+        def current_syntax_witnesses() -> list[dict[str, object]]:
+            resolved_path = target.file_path.resolve()
+            if resolved_path not in syntax_witnesses_by_file:
+                syntax_witnesses_by_file[resolved_path] = (
+                    source_syntax_issue_witnesses(target.file_path, language)
+                )
+            return syntax_witnesses_by_file[resolved_path]
+
         try:
             candidates = extract_snippet_candidates(target, language)
         except Exception as exc:
@@ -82,11 +113,15 @@ def evaluate_data_clump_targets(
                 unresolved_targets=[base_snapshot],
             )
         if not candidates:
-            syntax_witnesses = source_syntax_issue_witnesses(
-                target.file_path,
-                language,
+            frozen_target = frozen_targets.get(target_index) or {}
+            syntax_witnesses = current_syntax_witnesses()
+            new_syntax_witnesses = syntax_issue_witness_additions(
+                _syntax_recovery_shapes(
+                    frozen_target.get("baseline_syntax_issue_witnesses")
+                ),
+                _syntax_recovery_shapes(syntax_witnesses),
             )
-            if syntax_witnesses:
+            if new_syntax_witnesses:
                 return _analysis_failure(
                     "explicit data-clumps target parse failed",
                     normalized_group,
@@ -94,6 +129,7 @@ def evaluate_data_clump_targets(
                     unresolved_targets=[{
                         **base_snapshot,
                         "reason": "target_source_not_parseable",
+                        "new_syntax_issue_witnesses": new_syntax_witnesses,
                     }],
                 )
             target_snapshots.append({
@@ -103,7 +139,22 @@ def evaluate_data_clump_targets(
                 "parameter_fingerprints": [],
             })
             continue
-        selected = _select_target_candidate(candidates, target.line)
+        selected, frozen_group_absent = _resolve_target_candidate(
+            candidates,
+            target.line,
+            frozen_target=frozen_targets.get(target_index),
+            frozen_group=normalized_group,
+            language=language,
+        )
+        if frozen_group_absent:
+            target_snapshots.append({
+                **base_snapshot,
+                "resolved": False,
+                "absence_proven": False,
+                "frozen_group_absence_proven": True,
+                "parameter_fingerprints": [],
+            })
+            continue
         if selected is None:
             return _analysis_failure(
                 "explicit data-clumps target is ambiguous",
@@ -136,6 +187,7 @@ def evaluate_data_clump_targets(
             name=snippet.declared_name or str(target.method or ""),
             signature_text=snippet.signature_text,
             parameter_fingerprints=parameter_fingerprints,
+            owner_qualified_name=str(snippet.owner_qualified_name or ""),
         )
         occurrence = (
             _occurrence_payload(root, signature, normalized_group)
@@ -152,6 +204,8 @@ def evaluate_data_clump_targets(
             "begin_line": snippet.start_line,
             "end_line": snippet.end_line,
             "signature_text": snippet.signature_text,
+            "declared_owner": str(snippet.owner_qualified_name or ""),
+            "baseline_syntax_issue_witnesses": current_syntax_witnesses(),
             "parameter_fingerprints": parameter_fingerprints,
             "occurrence": occurrence,
         })
@@ -231,6 +285,11 @@ def evaluate_data_clump_checkpoint_contract(
     )
     continuity = {_occurrence_key(item): item for item in current_occurrences}
     absent_targets = list(analysis.get("absent_targets") or [])
+    relocation_check_required = bool(absent_targets) or any(
+        item.get("frozen_group_absence_proven") is True
+        for item in list(analysis.get("target_snapshots") or [])
+        if isinstance(item, Mapping)
+    )
     patch_error = ""
     if relocation_patch is not None and relocation_patch.strip():
         changed_units, patch_error = current_target_hunk_units(relocation_patch)
@@ -242,7 +301,7 @@ def evaluate_data_clump_checkpoint_contract(
             )
             for occurrence in added:
                 continuity[_occurrence_key(occurrence)] = occurrence
-    elif absent_targets and relocation_patch is None:
+    elif relocation_check_required:
         patch_error = "changed_target_hunks_unavailable"
 
     continuity_occurrences = [continuity[key] for key in sorted(continuity)]
@@ -258,32 +317,108 @@ def evaluate_data_clump_checkpoint_contract(
 
 
 def signature_contains_group(signature: FunctionSignature, group: str) -> bool:
+    return _parameter_fingerprints_contain_group(
+        signature.parameter_fingerprints,
+        group,
+    )
+
+
+def _parameter_fingerprints_contain_group(
+    parameter_fingerprints: Iterable[str],
+    group: str,
+) -> bool:
     required = set(normalize_group(group).split("|"))
     actual = {
         normalized
-        for fingerprint in signature.parameter_fingerprints
+        for fingerprint in parameter_fingerprints
         if (normalized := normalize_group(fingerprint))
     }
     return bool(required) and required.issubset(actual)
 
 
-def _select_target_candidate(
+def _resolve_target_candidate(
     candidates: list[tuple[Any, bool]],
     line: int | None,
-) -> tuple[Any, bool] | None:
+    *,
+    frozen_target: Mapping[str, Any] | None = None,
+    frozen_group: str,
+    language: str,
+) -> tuple[tuple[Any, bool] | None, bool]:
+    """Resolve one frozen target or prove its parameter group is absent.
+
+    A unique successor is unnecessary for Data Clumps elimination.  When all
+    same-name, same-owner declarations can be enumerated and none contains the
+    frozen group, the smell is absent at that target even if a refactoring
+    introduced several overloads.  Conversely, a retained compatibility
+    overload is selected as direct evidence that the old group remains.
+    """
+    if frozen_target is not None and "declared_owner" in frozen_target:
+        frozen_method = str(frozen_target.get("method") or "")
+        frozen_owner = str(frozen_target.get("declared_owner") or "")
+        stable_identity = [
+            item
+            for item in candidates
+            if str(item[0].declared_name or "") == frozen_method
+            and str(item[0].owner_qualified_name or "") == frozen_owner
+        ]
+        if not stable_identity:
+            return None, True
+        if len(stable_identity) == 1:
+            return stable_identity[0], False
+        if len(stable_identity) > 1:
+            unparseable = [
+                item for item in stable_identity if item[1] is not True
+            ]
+            if unparseable:
+                return unparseable[0], False
+            frozen_fingerprints = tuple(
+                str(value)
+                for value in list(
+                    frozen_target.get("parameter_fingerprints") or []
+                )
+            )
+            exact_signature = [
+                item
+                for item in stable_identity
+                if frozen_fingerprints
+                and tuple(signature_parameter_fingerprints(
+                    item[0].signature_text,
+                    language,
+                )) == frozen_fingerprints
+            ]
+            if len(exact_signature) == 1:
+                return exact_signature[0], False
+            if len(exact_signature) > 1:
+                return None, False
+            group_matches = [
+                item
+                for item in stable_identity
+                if _parameter_fingerprints_contain_group(
+                    signature_parameter_fingerprints(
+                        item[0].signature_text,
+                        language,
+                    ),
+                    frozen_group,
+                )
+            ]
+            if len(group_matches) == 1:
+                return group_matches[0], False
+            if not group_matches:
+                return None, True
+            return None, False
     if len(candidates) == 1:
-        return candidates[0]
+        return candidates[0], False
     if line is None:
-        return None
+        return None, False
     containing = [
         item
         for item in candidates
         if item[0].start_line <= int(line) <= item[0].end_line
     ]
     if len(containing) == 1:
-        return containing[0]
+        return containing[0], False
     exact = [item for item in candidates if item[0].start_line == int(line)]
-    return exact[0] if len(exact) == 1 else None
+    return (exact[0], False) if len(exact) == 1 else (None, False)
 
 
 def _build_occurrence_contract(
@@ -295,6 +430,13 @@ def _build_occurrence_contract(
             "target_index": int(snapshot["target_index"]),
             "file": str(snapshot.get("file") or ""),
             "method": str(snapshot.get("method") or ""),
+            "declared_owner": str(snapshot.get("declared_owner") or ""),
+            "baseline_syntax_issue_witnesses": list(
+                snapshot.get("baseline_syntax_issue_witnesses") or []
+            ),
+            "parameter_fingerprints": list(
+                snapshot.get("parameter_fingerprints") or []
+            ),
             "begin_line": int(snapshot.get("begin_line") or 0),
             "group": group,
         }

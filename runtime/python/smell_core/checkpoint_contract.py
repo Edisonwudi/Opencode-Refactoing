@@ -195,6 +195,9 @@ def checkpoint_gate_result(smell: str, checkpoint: Mapping[str, Any]) -> dict[st
         "CURRENT_SOURCE_PARSE_UNRESOLVED": (
             "the latest production edit is not parseable by the target Guard"
         ),
+        "TARGET_LINEAGE_UNRESOLVED": (
+            "GumTree could not identify one eligible successor for the frozen finding"
+        ),
         "CURRENT_DETECTOR_RESULT_INVALID": (
             "the target Guard returned an invalid current match count"
         ),
@@ -271,6 +274,13 @@ def _current_detector_failure(
     guard boundary requires the complete snapshot and fails closed.
     """
     if current.get("ok") is not True:
+        explicit_reason = str(current.get("guard_failure_reason") or "").strip()
+        if explicit_reason in {
+            "CURRENT_SOURCE_PARSE_UNRESOLVED",
+            "TARGET_LINEAGE_UNRESOLVED",
+            "TARGET_AMBIGUOUS",
+        }:
+            return explicit_reason
         if _current_analysis_error(current) == "SCOPED_SOURCE_PARSE_UNRESOLVED":
             return "CURRENT_SOURCE_PARSE_UNRESOLVED"
         return "CURRENT_DETECTOR_UNAVAILABLE"

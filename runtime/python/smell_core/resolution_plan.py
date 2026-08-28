@@ -42,6 +42,10 @@ _SOURCE_GUARD_CONTRACT_ACTIONS: dict[str, str] = {
         "repair the syntax error introduced by the latest production edit, "
         "preserve the intended extraction, and call smell_verify again"
     ),
+    "TARGET_LINEAGE_UNRESOLVED": (
+        "preserve one unique GumTree successor with the frozen declaration's "
+        "allowed identity transition, then call smell_verify again"
+    ),
     "MN_REFERENCE_CLOSURE_MISMATCH": (
         "complete the rename across the frozen symbol's full production "
         "reference closure so no stale old-name reference remains; preserve "
@@ -141,6 +145,24 @@ def build_resolution_plan(
         current=current,
         objectives=objectives,
     )
+    profile = current.get("guard_profile") or current.get("detector_profile")
+    profile = profile if isinstance(profile, Mapping) else {}
+    language = str(profile.get("language") or "").lower()
+    targeted_nonjava_plan = (
+        smell in {
+            "data_clumps",
+            "feature_envy",
+            "god_class",
+            "long_method",
+            "long_parameter_list",
+            "nested_complexity",
+        }
+        and language in {"python", "c", "cpp"}
+    )
+    minimum_metric_budget = (
+        smell == "feature_envy"
+        and language in {"python", "c", "cpp"}
+    )
     worklist, worklist_total = _worklist(smell, frozen=frozen, current=current)
     next_action = _next_action(smell, current=current, objectives=objectives, worklist=worklist)
     regressions = _semantic_regressions(delta)
@@ -176,6 +198,12 @@ def build_resolution_plan(
         "route_family": _ROUTE_FAMILIES.get(smell, "close-frozen-finding"),
         "objective_deficits": objectives,
         "metric_budget": metric_budget,
+        **({"language": language} if targeted_nonjava_plan else {}),
+        **(
+            {"metric_budget_aggregation": "minimum"}
+            if minimum_metric_budget
+            else {}
+        ),
         "worklist": worklist,
         # The prompt receives only a bounded priority batch, while this count
         # is computed from the complete target-Guard snapshot.  Large LPL/RB/DC
@@ -225,6 +253,9 @@ def build_source_guard_feedback(
     """
     plan = resolution_plan if isinstance(resolution_plan, Mapping) else {}
     metric_budget = _source_guard_metric_budget(plan.get("metric_budget"))
+    metric_budget_aggregation = str(
+        plan.get("metric_budget_aggregation") or "sum"
+    )
     if source_guard_passed is None:
         return {
             "schema_version": SOURCE_GUARD_FEEDBACK_SCHEMA,
@@ -233,7 +264,8 @@ def build_source_guard_feedback(
             "metric_budget": metric_budget,
             "next_action": "",
             "progress_observation": _source_guard_progress_observation(
-                metric_budget
+                metric_budget,
+                aggregation=metric_budget_aggregation,
             ),
         }
     if source_guard_passed:
@@ -244,7 +276,8 @@ def build_source_guard_feedback(
             "metric_budget": metric_budget,
             "next_action": "",
             "progress_observation": _source_guard_progress_observation(
-                metric_budget
+                metric_budget,
+                aggregation=metric_budget_aggregation,
             ),
         }
 
@@ -296,12 +329,26 @@ def build_source_guard_feedback(
             "metric_budget": metric_budget,
             "next_action": (
                 planned_action
-                if str(plan.get("smell") or "") in {"data_clumps", "god_class"}
+                if (
+                    str(plan.get("smell") or "") in {"data_clumps", "god_class"}
+                    or (
+                        str(plan.get("language") or "")
+                        in {"python", "c", "cpp"}
+                        and str(plan.get("smell") or "")
+                        in {
+                            "feature_envy",
+                            "long_method",
+                            "long_parameter_list",
+                            "nested_complexity",
+                        }
+                    )
+                )
                 and planned_action
                 else _source_guard_scalar_next_action(metric_budget)
             ),
             "progress_observation": _source_guard_progress_observation(
                 metric_budget,
+                aggregation=metric_budget_aggregation,
                 blocker_codes=["SCALAR_GUARD_THRESHOLD_NOT_MET"],
             ),
         }
@@ -350,6 +397,7 @@ def build_source_guard_feedback(
         "next_action": next_action,
         "progress_observation": _source_guard_progress_observation(
             metric_budget,
+            aggregation=metric_budget_aggregation,
             structural_failure_count=(
                 regression_count if regression_count else 1
             ),
@@ -384,12 +432,18 @@ def _source_guard_scalar_next_action(
 def _source_guard_progress_observation(
     metric_budget: list[dict[str, Any]],
     *,
+    aggregation: str = "sum",
     structural_failure_count: int = 0,
     blocker_codes: Iterable[str] = (),
 ) -> dict[str, Any]:
-    metric_deficit = sum(
+    reductions = [
         _source_guard_number(item.get("required_reduction")) or 0.0
         for item in metric_budget
+    ]
+    metric_deficit = (
+        min(reductions)
+        if aggregation == "minimum" and reductions
+        else sum(reductions)
     )
     return {
         "metric_deficit": _compact_number(metric_deficit),
@@ -700,6 +754,24 @@ def _worklist(
             items.extend(_mapping_items("receiver_access", accesses))
         elif receiver or field:
             items.append({"kind": "receiver_cluster", "receiver_type": receiver, "field": field})
+    elif smell == "long_method":
+        extraction_candidates = current.get("extraction_worklist")
+        if isinstance(extraction_candidates, list):
+            items.extend(
+                _mapping_items("extraction_candidate", extraction_candidates)
+            )
+    elif smell == "nested_complexity":
+        branches = current.get("complexity_worklist")
+        if isinstance(branches, list):
+            for branch in branches:
+                if not isinstance(branch, Mapping):
+                    continue
+                kind = (
+                    "else_if_ladder"
+                    if branch.get("kind") == "else_if_ladder"
+                    else "complexity_branch"
+                )
+                items.extend(_mapping_items(kind, [branch]))
     elif smell == "long_parameter_list":
         closure = current.get("migration_closure")
         if isinstance(closure, Mapping):
@@ -783,6 +855,8 @@ def _next_action(
     detector_blocker = _current_detector_blocker(current)
     if detector_blocker == "CURRENT_SOURCE_PARSE_UNRESOLVED":
         return _SOURCE_GUARD_CONTRACT_ACTIONS[detector_blocker]
+    if detector_blocker == "TARGET_LINEAGE_UNRESOLVED":
+        return _SOURCE_GUARD_CONTRACT_ACTIONS[detector_blocker]
     if detector_blocker == "CURRENT_DETECTOR_UNAVAILABLE":
         return "restore target Guard availability and obtain one valid current snapshot before making further source edits"
     if detector_blocker == "TARGET_AMBIGUOUS":
@@ -797,11 +871,54 @@ def _next_action(
     ):
         return "restore or re-anchor the frozen source entity; target disappearance is not a resolved finding"
     if current.get("target_smell_present", current.get("finding_present")) is not True:
+        profile = current.get("guard_profile") or current.get("detector_profile")
+        language = (
+            str(profile.get("language") or "").lower()
+            if isinstance(profile, Mapping)
+            else ""
+        )
+        if smell == "data_clumps" and language == "cpp":
+            return (
+                "preserve the resolved parameter-object declarations and "
+                "migrate every compiler-reported old-argument caller, mock, "
+                "generated test, and amalgamated copy; do not restore the "
+                "frozen old parameter group"
+            )
+        if smell == "long_parameter_list" and language in {"c", "cpp"}:
+            return (
+                "preserve the resolved parameter-object signature and migrate "
+                "every compiler-reported old-argument caller, override, mock, "
+                "generated test, and method reference; do not restore the "
+                "frozen old long signature"
+            )
         return "preserve the resolved source structure and repair only the reported semantic or build/test regression"
     if smell == "long_method":
-        return f"extract cohesive blocks totaling at least {remaining} AST-NCSS from the frozen method, then remove obsolete wrappers"
+        return _with_priority_item(
+            f"extract cohesive blocks totaling at least {remaining} AST-NCSS from the frozen method, then remove obsolete wrappers",
+            worklist,
+            {"extraction_candidate"},
+        )
     if smell == "nested_complexity":
-        return f"remove at least {remaining} complexity points from the highest-contributing nested branches using guard clauses or cohesive extraction"
+        ladder = next(
+            (
+                item
+                for item in worklist
+                if str(item.get("kind") or "") == "else_if_ladder"
+            ),
+            None,
+        )
+        if isinstance(ladder, Mapping):
+            branch_count = int(ladder.get("branch_count") or 0)
+            return _with_priority_item(
+                f"flatten the {branch_count}-branch else-if ladder into early-return handlers or one explicit dispatch so it no longer contributes nested if depth; do not merely extract branch bodies while leaving the ladder intact",
+                worklist,
+                {"else_if_ladder"},
+            )
+        return _with_priority_item(
+            f"remove at least {remaining} complexity points from the highest-contributing nested branches using guard clauses or cohesive extraction",
+            worklist,
+            {"complexity_branch"},
+        )
     if smell == "long_parameter_list":
         unresolved = _work_count(worklist, {"unresolved_site"})
         count = _work_count(worklist, {
@@ -1005,7 +1122,7 @@ def _god_class_cluster_item(value: Mapping[str, Any]) -> dict[str, Any]:
 def _compact_mapping(value: Mapping[str, Any]) -> dict[str, Any]:
     allowed = (
         "file", "class", "class_name", "owner", "method", "signature", "line",
-        "begin_line",
+        "begin_line", "end_line", "nesting_depth", "branch_count",
         "parameter_types", "group", "field", "envied_field", "envied_type",
         "receiver", "static_receiver_type", "expression", "role",
         "receiver_type", "member", "access_kind", "reason",
@@ -1075,6 +1192,23 @@ def _with_priority_item(
     expression = str(item.get("expression") or item.get("member") or "")
     if expression:
         parts.append(expression)
+    access_count = item.get("access_count")
+    if isinstance(access_count, int) and access_count > 0:
+        members = [
+            str(value)
+            for value in list(item.get("members") or ())[:4]
+            if str(value)
+        ]
+        detail = f"{access_count} receiver access(es)"
+        if members:
+            detail += f" via {', '.join(members)}"
+        parts.append(detail)
+    ast_ncss = item.get("ast_ncss")
+    if isinstance(ast_ncss, int) and ast_ncss > 0:
+        parts.append(f"candidate AST-NCSS {ast_ncss}")
+    nesting_depth = item.get("nesting_depth")
+    if isinstance(nesting_depth, int) and nesting_depth > 0:
+        parts.append(f"nesting depth {nesting_depth}")
     return action + (f"; start with {' | '.join(parts)}" if parts else "")
 
 
@@ -1164,6 +1298,13 @@ def _number(value: Any) -> float | None:
 
 def _current_detector_blocker(current: Mapping[str, Any]) -> str:
     if current.get("ok") is not True:
+        explicit_reason = str(current.get("guard_failure_reason") or "").strip()
+        if explicit_reason in {
+            "CURRENT_SOURCE_PARSE_UNRESOLVED",
+            "TARGET_LINEAGE_UNRESOLVED",
+            "TARGET_AMBIGUOUS",
+        }:
+            return explicit_reason
         witness = current.get("witness")
         items = witness if isinstance(witness, list) else [witness]
         if any(

@@ -159,7 +159,7 @@ def main() -> int:
         assert "baseline_peer_contract" not in profile, profile
     for smell, version in (
         ("feature_envy", 9),
-        ("mysterious_name", 10),
+        ("mysterious_name", 11),
     ):
         profile = detector_profile_for(SimpleNamespace(
             language="python",
@@ -172,7 +172,7 @@ def main() -> int:
         language="python",
         smell="code_clone_type1",
     ))
-    assert clone_nonjava["version"].endswith("/code_clone_type1/v8"), (
+    assert clone_nonjava["version"].endswith("/code_clone_type1/v9"), (
         clone_nonjava
     )
     assert "peer-quota" in clone_nonjava["baseline_peer_contract"], (

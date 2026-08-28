@@ -203,7 +203,7 @@ def _assert_syntax_fail(result: dict[str, object], label: str) -> None:
     delta = dict(checkpoint.get("delta") or {})
     current = dict(checkpoint.get("current_metrics") or {})
     if label.startswith("python/"):
-        assert delta.get("reason") == "CURRENT_DETECTOR_UNAVAILABLE", (
+        assert delta.get("reason") == "CURRENT_SOURCE_PARSE_UNRESOLVED", (
             label,
             delta,
         )
@@ -709,12 +709,52 @@ def _assert_cpp_same_name_overload_is_not_target() -> None:
         _assert_pass(deleted, "cpp/same-name-overload-not-target")
 
 
+def _assert_parameter_rename_keeps_unique_named_container() -> None:
+    before = (
+        "def retry(f):\n"
+        "    def inner():\n"
+        "        return f()\n"
+        "    return inner()\n"
+    )
+    after = (
+        "def retry(func):\n"
+        "    def inner():\n"
+        "        return func()\n"
+        "    return inner()\n"
+    )
+    with tempfile.TemporaryDirectory(prefix="mn-python-retry-param-") as temp_dir:
+        project = Path(temp_dir)
+        source = _init_project(project, "copy_files.py", before)
+        location = "copy_files.py:method=retry|line=1"
+        evidence = "kind=param; name=f; reason=too_short; len=1"
+        baseline = _bridge(
+            project,
+            "capture-baseline",
+            "python",
+            "mysterious_name",
+            location,
+            evidence,
+        )
+        assert baseline.get("success") is True, baseline
+        source.write_text(after, encoding="utf-8")
+        renamed = _bridge(
+            project,
+            "verify",
+            "python",
+            "mysterious_name",
+            location,
+            evidence,
+        )
+        _assert_pass(renamed, "python/unique-named-container-param-rename")
+
+
 def main() -> int:
     _assert_explicit_multi_declaration_cohort()
     _assert_preprocessor_container_cohort_is_line_anchored()
     _assert_dataset_aligned_declaration_cohorts()
     _assert_baseline_exact_body_peer_is_not_relocation()
     _assert_cpp_same_name_overload_is_not_target()
+    _assert_parameter_rename_keeps_unique_named_container()
     cases = {
         "python": (
             "demo.py",

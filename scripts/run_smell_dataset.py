@@ -1697,11 +1697,27 @@ def _task_prompt(sample: Sample, *, agent: str = "") -> str:
         f"Target location: {sample.location}",
     ]
     lines.append("")
+    cpp_data_clumps_group = (
+        target_count > 1
+        and sample.language == "cpp"
+        and sample.smell == "data_clumps"
+    )
+    cpp_data_clumps_instruction = (
+        "Repair this grouped cpp data_clumps smell by migrating only the smallest set of "
+        "complete signature families needed to reach the Guard's passing_max. Within each "
+        "selected signature family, migrate every related declaration, definition, and caller "
+        "together; partial family migration is not accepted."
+    )
     if agent == BUILTIN_AGENT:
         if target_count > 1:
+            instruction = (
+                cpp_data_clumps_instruction
+                if cpp_data_clumps_group
+                else f"Repair this grouped {sample.language} smell across all {target_count} listed "
+                "target locations in one cohesive refactoring. Partial target removal is not accepted."
+            )
             lines.append(
-                f"Repair this grouped {sample.language} smell across all {target_count} listed "
-                "target locations in one cohesive refactoring. Partial target removal is not accepted. "
+                instruction + " "
                 "Preserve behavior. Make the code changes directly, then stop; the runner evaluates "
                 "the final checkout independently."
             )
@@ -1713,10 +1729,15 @@ def _task_prompt(sample: Sample, *, agent: str = "") -> str:
             )
         return "\n".join(lines)
     if target_count > 1:
+        instruction = (
+            cpp_data_clumps_instruction
+            if cpp_data_clumps_group
+            else f"Repair this grouped {sample.language} smell across all {target_count} listed "
+            "target locations in one cohesive refactoring. Partial target removal is not accepted."
+        )
         lines.append(
-            f"Repair this grouped {sample.language} smell across all {target_count} listed "
-            "target locations in one cohesive refactoring. Partial target removal is not accepted. "
-            "Preserve behavior. Call smell_verify as the final acceptance gate."
+            instruction
+            + " Preserve behavior. Call smell_verify as the final acceptance gate."
         )
     else:
         lines.append(
