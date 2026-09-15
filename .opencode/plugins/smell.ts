@@ -72,7 +72,7 @@ type LoopPolicy = {
 
 type VerificationMode = "local" | "auto" | "sample_optimized" | "project_full"
 type RefactoringBackend = "direct" | "idea"
-const MAX_SMELL_VERIFY_CYCLES = 15
+const MAX_SMELL_VERIFY_CYCLES = 30
 
 // snake_case policy key, camelCase controller key, environment variable, CLI flag, CLI order.
 const COMMAND_IDENTITY_FIELDS = [
@@ -3477,6 +3477,19 @@ type ModelStreamHeartbeatState = {
 const modelStreamHeartbeatStates = new Map<string, ModelStreamHeartbeatState>()
 let modelStreamHeartbeatWriteSequence = 0
 
+const activeFormalVerifications = new Set<string>()
+
+function formalVerificationDeadline(
+  commandDeadline: number | undefined,
+  verificationMode: string | undefined,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): number | undefined {
+  const deadline = Number(env.SMELL_INFLIGHT_VERIFY_DEADLINE_EPOCH_MS)
+  return env.SMELL_BATCH_RUN === "1" && verificationMode === "project_full"
+    && commandDeadline !== undefined && Number.isFinite(deadline) && deadline > commandDeadline
+    ? deadline : commandDeadline
+}
+
 const activeToolCalls = new Map<string, Map<string, string>>()
 let toolActivityWriteSequence = 0
 
@@ -3493,10 +3506,14 @@ function recordToolActivity(
     calls.set(callID, toolName)
     activeToolCalls.set(sessionID, calls)
   } else {
-    calls.delete(callID)
+    if (!calls.delete(callID)) return
     if (calls.size > 0) activeToolCalls.set(sessionID, calls)
     else activeToolCalls.delete(sessionID)
   }
+  writeToolActivity(file)
+}
+
+function writeToolActivity(file: string): void {
   const allCalls = Array.from(activeToolCalls.values()).flatMap((items) => Array.from(items.entries()))
   const directory = path.dirname(file)
   mkdirSync(directory, { recursive: true, mode: 0o700 })
@@ -3507,6 +3524,7 @@ function recordToolActivity(
       schema_version: 1,
       source: "opencode_plugin_tool_lifecycle",
       tool_active: allCalls.length > 0,
+      formal_verification_active: activeFormalVerifications.size > 0,
       active_call_count: allCalls.length,
       active_tools: Array.from(new Set(allCalls.map(([, name]) => name))).sort(),
       updated_at_epoch_ms: Date.now(),
@@ -3740,21 +3758,29 @@ function nonNegativeInteger(value: unknown): number | null {
 
 function guardProgressObservation(payload: Record<string, unknown>): {
   metricDeficit: number
+  receiverAccess: number | null
   structuralFailureCount: number
   blockerCodes: string[]
   candidateRevision: string
 } {
   const feedback = recordValue(payload.source_guard_feedback)
   const observation = recordValue(feedback?.progress_observation)
+  const rawBudget = feedback?.metric_budget ?? payload.metric_budget
+  const budgets = Array.isArray(rawBudget) ? rawBudget : rawBudget ? [rawBudget] : []
   let metricDeficit = nonNegativeFinite(observation?.metric_deficit)
   if (metricDeficit === null) {
-    const rawBudget = feedback?.metric_budget ?? payload.metric_budget
-    const budgets = Array.isArray(rawBudget) ? rawBudget : rawBudget ? [rawBudget] : []
     metricDeficit = budgets.reduce((total, item) => {
       const budget = recordValue(item)
       return total + (nonNegativeFinite(budget?.required_reduction) ?? 0)
     }, 0)
   }
+  const receiverAccess = budgets.reduce<number | null>((found, item) => {
+    if (found !== null) return found
+    const budget = recordValue(item)
+    return budget?.metric === "receiver_access"
+      ? nonNegativeFinite(budget.current)
+      : null
+  }, null)
   let structuralFailureCount = nonNegativeInteger(
     observation?.structural_failure_count
       ?? payload.guard_failure_count,
@@ -3772,7 +3798,7 @@ function guardProgressObservation(payload: Record<string, unknown>): {
   const candidateRevision = typeof observation?.candidate_revision === "string"
     ? observation.candidate_revision.trim().slice(0, 128)
     : ""
-  return { metricDeficit, structuralFailureCount, blockerCodes, candidateRevision }
+  return { metricDeficit, receiverAccess, structuralFailureCount, blockerCodes, candidateRevision }
 }
 
 function failureFingerprint(payload: Record<string, unknown>): string {
@@ -3951,6 +3977,29 @@ function sameFormalCandidate(
   )
 }
 
+const C_FEATURE_ENVY_TEST_EDIT_INSTRUCTION = (
+  "The source Guard still passes, but this unchanged C Feature Envy candidate has repeated the same "
+  + "test failure. Do not spend another project_full run on it. Read the linked test source, test log "
+  + "and current production diff, then make one production edit that restores the original return, "
+  + "callback, output, state, storage-lifetime or cleanup behavior. Do not run a manual build/test or "
+  + "use git stash; call smell_verify only after the candidate changes."
+)
+
+function unchangedCFeatureEnvyTestRepairRequired(
+  state: CommandLoopState,
+  candidateRevision: string,
+): boolean {
+  return Boolean(
+    state.policy.identity.language === "c"
+    && state.policy.identity.smell === "feature_envy"
+    && state.formalCandidateState.outcome === "test_failed"
+    && state.formalCandidateState.confirmationRequired === false
+    && state.noProgressCount > 0
+    && candidateRevision
+    && state.formalCandidateState.candidateIdentity?.productionDiff === candidateRevision
+  )
+}
+
 function rejectInvalidFormalReceipt(payload: Record<string, unknown>): void {
   payload.success = false
   payload.accepted = false
@@ -4078,7 +4127,19 @@ function applyFormalVerificationConsistency(
     && prior.outcome === observation.outcome
     && prior.diagnosticSignature === observation.diagnosticSignature
   )
-  if (sameCandidate && !sameObservation) {
+  const { language, smell } = state.policy.identity
+  const scopedNativeRepair = (
+    (language === "c" && smell === "long_method")
+    || (language === "cpp" && ["feature_envy", "data_clumps"].includes(smell))
+  )
+  // A still-failing candidate with a new compiler diagnostic needs an edit,
+  // not a no-edit flaky-test confirmation. Never bypass pass/test conflicts.
+  const continuingCompileFailure = scopedNativeRepair
+    && prior.outcome === "failed"
+    && observation.outcome === "failed"
+    && payload.status === "BUILD_FAILED"
+    && recordValue(payload.failure_pack)?.failure_category === "BUILD_COMPILE_ERROR"
+  if (sameCandidate && !sameObservation && !continuingCompileFailure) {
     markFreshConfirmationRequired(payload, observation, prior)
     state.formalCandidateState = {
       candidateIdentity: observation.candidateIdentity,
@@ -4219,12 +4280,26 @@ function applyGuardProgressDecision(
     recordIdeaVerifyOutcome(state.ideaProtocolState)
   }
   const observation = guardProgressObservation(payload)
+  const cFeatureEnvyReceiverProgress = state.policy.refactoring_backend !== "idea"
+    && state.policy.identity.language === "c"
+    && state.policy.identity.smell === "feature_envy"
+    && observation.receiverAccess !== null
+  // The ratio-route deficit is candidate-relative because its denominator
+  // changes as receiver accesses move. Compare C Feature Envy candidates by
+  // the stable raw receiver-access count while keeping the ratio route as an
+  // acceptance condition for the current candidate.
+  const comparisonMetric = cFeatureEnvyReceiverProgress
+    ? "receiver_access"
+    : "metric_deficit"
+  const comparisonValue = cFeatureEnvyReceiverProgress
+    ? observation.receiverAccess!
+    : observation.metricDeficit
   const hasBest = state.bestMetricDeficit !== null && state.bestStructuralFailureCount !== null
   const priorMetricDeficit = state.bestMetricDeficit
   const priorStructuralFailureCount = state.bestStructuralFailureCount
   const regressedAfterPassedGuard = priorMetricDeficit === 0
     && priorStructuralFailureCount === 0
-    && (observation.metricDeficit > 0 || observation.structuralFailureCount > 0)
+    && (comparisonValue > 0 || observation.structuralFailureCount > 0)
   const structuralState = observation.structuralFailureCount > 0
     ? `${observation.structuralFailureCount}:${observation.blockerCodes.join("|") || "unclassified"}`
     : ""
@@ -4246,7 +4321,7 @@ function applyGuardProgressDecision(
     || (
       priorStructuralFailureCount === 0
       && observation.structuralFailureCount === 0
-      && observation.metricDeficit < priorMetricDeficit!
+      && comparisonValue < priorMetricDeficit!
     )
   if (
     structuralState
@@ -4257,10 +4332,32 @@ function applyGuardProgressDecision(
   }
   const progressFingerprint = [
     "guard-progress",
-    observation.metricDeficit,
+    comparisonValue,
     observation.structuralFailureCount,
     observation.blockerCodes.join("|"),
   ].join(":")
+  // Advisory only: returning to a known best gap is not a reason to stop a repair.
+  const featureEnvyReplan = state.policy.refactoring_backend !== "idea"
+    && ["c", "cpp"].includes(state.policy.identity.language)
+    && state.policy.identity.smell === "feature_envy"
+    && !strictlyImproved
+    && priorStructuralFailureCount === 0
+    && observation.structuralFailureCount === 0
+    && priorMetricDeficit !== null && priorMetricDeficit > 0
+    && comparisonValue === priorMetricDeficit
+    && observation.blockerCodes.includes("SCALAR_GUARD_THRESHOLD_NOT_MET")
+    && state.lastBlockerCodes.join("|") === observation.blockerCodes.join("|")
+    && state.lastFailureFingerprint.startsWith("guard-progress:")
+    && state.lastFailureFingerprint !== progressFingerprint
+  const cFeatureEnvyBestGapReplan = state.policy.refactoring_backend !== "idea"
+    && state.policy.identity.language === "c"
+    && state.policy.identity.smell === "feature_envy"
+    && !strictlyImproved
+    && priorStructuralFailureCount === 0
+    && observation.structuralFailureCount === 0
+    && priorMetricDeficit !== null && priorMetricDeficit > 0
+    && comparisonValue > priorMetricDeficit
+    && observation.blockerCodes.includes("SCALAR_GUARD_THRESHOLD_NOT_MET")
   if (state.lastFailureFingerprint === progressFingerprint) {
     state.noProgressCount += 1
   } else {
@@ -4271,7 +4368,7 @@ function applyGuardProgressDecision(
       state.bestStructuralFailureCount = observation.structuralFailureCount
     }
     if (!hasBest || observation.structuralFailureCount === 0) {
-      state.bestMetricDeficit = observation.metricDeficit
+      state.bestMetricDeficit = comparisonValue
     }
   }
   state.lastBlockerCodes = observation.blockerCodes
@@ -4301,8 +4398,43 @@ function applyGuardProgressDecision(
     ? payload.next_action.trim()
     : ""
   if (regressedAfterPassedGuard) {
-    nextAction = "restore the last source-Guard-passing structure by undoing only the latest build/test repair that reopened it; keep the compile/test fix outside the frozen target and call smell_verify again"
+    nextAction = (
+      state.policy.refactoring_backend !== "idea"
+      && state.policy.identity.language === "c"
+      && state.policy.identity.smell === "feature_envy"
+    )
+      ? "keep the behavior-restoring test repair even though it reopened the Guard. Do not restore a candidate already rejected by tests. Preserve the original storage owner, lifetime and cleanup, then close the small residual receiver-access gap with a different coherent operation and call smell_verify again"
+      : "restore the last source-Guard-passing structure by undoing only the latest build/test repair that reopened it; keep the compile/test fix outside the frozen target and call smell_verify again"
     payload.guard_regression_after_pass = true
+    payload.next_action = nextAction
+    if (feedback) feedback.next_action = nextAction
+  }
+  if (cFeatureEnvyBestGapReplan && decision === "continue") {
+    const currentLabel = comparisonMetric === "receiver_access"
+      ? "receiver-access count"
+      : "receiver-access gap"
+    const bestLabel = comparisonMetric === "receiver_access"
+      ? "best verified count"
+      : "best verified gap"
+    nextAction = `The current ${currentLabel} (${comparisonValue}) exceeds the ${bestLabel} (${priorMetricDeficit}). Before adding another helper, re-read the current diff and Guard region, preserve the original return, mutation and cleanup order, and make the next production edit recover or beat the best value by moving one complete residual access family. Do not call smell_verify again without a production edit. ${nextAction}`.trim()
+    payload.c_feature_envy_best_gap_replan = true
+    payload.next_action = nextAction
+    if (feedback) feedback.next_action = nextAction
+  } else if (featureEnvyReplan && decision === "continue") {
+    nextAction = `The receiver-access gap has returned to the previous best (${priorMetricDeficit}) after a worse edit. Replan the operation boundary before repeating that extraction: use the remaining receiver accesses to choose one complete state-owned operation, including its reads, writes, return values and cleanup. Preserve necessary intermediate type or behavior repairs. ${nextAction}`.trim()
+    payload.feature_envy_replan = true
+    payload.next_action = nextAction
+    if (feedback) feedback.next_action = nextAction
+  }
+  if (
+    decision === "continue"
+    && state.policy.refactoring_backend !== "idea"
+    && state.policy.identity.language === "c"
+    && state.policy.identity.smell === "feature_envy"
+    && state.noProgressCount > 0
+  ) {
+    nextAction = `The Guard observation is unchanged. Make a production edit before the next smell_verify call; choose a different cohesive residual operation instead of repeating reads or verification. ${nextAction}`.trim()
+    payload.c_feature_envy_guard_edit_required = true
     payload.next_action = nextAction
     if (feedback) feedback.next_action = nextAction
   }
@@ -4318,6 +4450,13 @@ function applyGuardProgressDecision(
   })
   payload.progress_observation = {
     metric_deficit: observation.metricDeficit,
+    ...(cFeatureEnvyReceiverProgress
+      ? {
+          comparison_metric: comparisonMetric,
+          comparison_value: comparisonValue,
+          receiver_access: observation.receiverAccess,
+        }
+      : {}),
     structural_failure_count: observation.structuralFailureCount,
     blocker_codes: observation.blockerCodes,
     candidate_revision: observation.candidateRevision,
@@ -4888,6 +5027,55 @@ export const SmellPlugin: Plugin = async ({ worktree, client }) => {
             commandState.bestStructuralFailureCount = 0
             commandState.lastBlockerCodes = []
           }
+          const progressFeedback = recordValue(progressPayload?.source_guard_feedback)
+          const progressObservation = recordValue(progressFeedback?.progress_observation)
+          const progressCandidateRevision = String(
+            progressObservation?.candidate_revision || "",
+          ).trim()
+          if (
+            progressPassed
+            && commandState
+            && unchangedCFeatureEnvyTestRepairRequired(
+              commandState,
+              progressCandidateRevision,
+            )
+          ) {
+            const normalized = normalizeToolResult(name, progressResult)
+            const editRequired = recordValue(JSON.parse(normalized.output)) || {}
+            editRequired.success = false
+            editRequired.accepted = false
+            editRequired.progress = false
+            editRequired.status = "TEST_REPAIR_EDIT_REQUIRED"
+            editRequired.resolution = "unresolved"
+            editRequired.project_full_executed = false
+            editRequired.continue_hint = C_FEATURE_ENVY_TEST_EDIT_INSTRUCTION
+            editRequired.failure_pack = {
+              failure_category: "TEST_REPAIR_EDIT_REQUIRED",
+              failure_group: "test",
+              retryable: true,
+              failure_owner: "model",
+              retryable_by_model: true,
+              verify_status: "TEST_REPAIR_EDIT_REQUIRED",
+              artifact_paths: {},
+              highlights: ["The candidate and stable test failure are unchanged."],
+              next_action: C_FEATURE_ENVY_TEST_EDIT_INSTRUCTION,
+              recommendations: [C_FEATURE_ENVY_TEST_EDIT_INSTRUCTION],
+              repair_contract: {
+                repair_agent_may_edit: true,
+                prefer_narrow_fix: true,
+                must_rerun_smell_verify: true,
+                tests_may_change: false,
+              },
+            }
+            normalized.output = safeJsonStringify(editRequired)
+            const preparedOutput = applyCommandLoopDecision(normalized, commandState)
+            persistAndArmCommandState(sessionID, commandState)
+            normalized.metadata.command_loop_state = toJsonSafe(
+              commandLoopStateSnapshot(commandState),
+            )
+            attachAutoContinuation(normalized, preparedOutput)
+            return normalized
+          }
           if (!progressPassed) {
             const progressRequired = Boolean(
               progressResult.exitCode === 0
@@ -4924,9 +5112,23 @@ export const SmellPlugin: Plugin = async ({ worktree, client }) => {
             return normalized
           }
         }
+        if (commandState && Date.now() >= commandDeadlineEpochMs(commandState)) {
+          return renderCommandTerminalReceipt(name, expireCommandAtDeadline(sessionID, commandState))
+        }
         const bridgeArgs = ["verify", ...commonArgs({ ...resolved, baselineSeal }), "--output-detail", "decision"]
         if (args.noSnapshot) bridgeArgs.push("--no-snapshot")
-        const normalized = normalizeToolResult(name, await runBridge(worktree, bridgeArgs, deadlineEpochMs))
+        const formalDeadline = formalVerificationDeadline(deadlineEpochMs, resolved.verificationMode)
+        const activityFile = envDefault(TOOL_ACTIVITY_FILE_ENV)
+        activeFormalVerifications.add(sessionID)
+        if (activityFile) writeToolActivity(activityFile)
+        let bridgeResult: Awaited<ReturnType<typeof runBridge>>
+        try {
+          bridgeResult = await runBridge(worktree, bridgeArgs, formalDeadline)
+        } finally {
+          activeFormalVerifications.delete(sessionID)
+          if (activityFile) writeToolActivity(activityFile)
+        }
+        const normalized = normalizeToolResult(name, bridgeResult)
         if (commandState?.terminalReceipt) {
           return renderCommandTerminalReceipt(name, commandState)
         }
@@ -5333,7 +5535,14 @@ export const SmellPlugin: Plugin = async ({ worktree, client }) => {
         throw error
       }
       const identity = controllerIdentityFromPolicy(policy)
-      const commandState = newCommandLoopState(policy, "", commandStartedAt)
+      // The opt-in batch handoff keeps one model-phase deadline, including
+      // time already spent preparing the runner's baseline and command.
+      const runnerPhaseDeadline = Number(envDefault("SMELL_SAMPLE_DEADLINE_EPOCH_MS"))
+      const alignedStartedAt = Number.isFinite(runnerPhaseDeadline)
+        && formalVerificationDeadline(runnerPhaseDeadline, policy.verification_mode) !== runnerPhaseDeadline
+        ? Math.min(commandStartedAt, runnerPhaseDeadline - policy.loop.sample_deadline_seconds * 1000)
+        : commandStartedAt
+      const commandState = newCommandLoopState(policy, "", alignedStartedAt)
       const metadata: CommandSessionMetadata = {
         command: input.command,
         agent: input.command === "smell-refactor-run"
@@ -5493,6 +5702,14 @@ export const SmellPlugin: Plugin = async ({ worktree, client }) => {
       try {
         if (!event || typeof event.type !== "string") return
         recordModelStreamDelta(event, envDefault(MODEL_STREAM_HEARTBEAT_FILE_ENV))
+        if (event.type === "message.part.updated") {
+          const part = event.properties.part
+          // Tool failures do not run tool.execute.after; the terminal part closes them.
+          if (part.type === "tool" && (part.state.status === "error" || part.state.status === "completed")) {
+            recordToolActivity(part.sessionID, part.callID, part.tool, false, envDefault(TOOL_ACTIVITY_FILE_ENV))
+          }
+          return
+        }
         if (event.type === "session.created") {
           const properties = (event as {
             properties?: {
@@ -5536,7 +5753,8 @@ export const SmellPlugin: Plugin = async ({ worktree, client }) => {
             commandSessionParents.delete(sessionID)
             protectedShellLineage.delete(sessionID)
             modelStreamHeartbeatStates.delete(sessionID)
-            activeToolCalls.delete(sessionID)
+            const toolActivityFile = envDefault(TOOL_ACTIVITY_FILE_ENV)
+            if (activeToolCalls.delete(sessionID) && toolActivityFile) writeToolActivity(toolActivityFile)
             deleteCommandSessionState(sessionID)
             deleteCommandSessionLineage(sessionID)
           }
@@ -5605,6 +5823,7 @@ export const SmellPlugin: Plugin = async ({ worktree, client }) => {
   commandLoopStateSnapshot,
   restoreCommandLoopState,
   commandDeadlineEpochMs,
+  formalVerificationDeadline,
   commandSessionStateRoot,
   commandSessionStateFile,
   commandSessionLineageFile,
@@ -5621,6 +5840,7 @@ export const SmellPlugin: Plugin = async ({ worktree, client }) => {
   usesCheapGuardProgressGate,
   applyCommandLoopDecision,
   applyFormalVerificationConsistency,
+  unchangedCFeatureEnvyTestRepairRequired,
   applyGuardProgressDecision,
   applyGuardUnresolvedDecision,
   guardProgressObservation,

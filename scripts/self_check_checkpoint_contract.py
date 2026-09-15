@@ -372,6 +372,122 @@ def main() -> int:
         "required_reduction": 21,
         "unit": "meaningful_line_count",
     }], long_method_budget
+    # Native Feature Envy uses receiver count/ratio OR routes, not Java's
+    # envy_access_diff. Keep feedback executable at the strict boundary.
+    for language in ("c", "cpp"):
+        plan = build_resolution_plan(
+            "feature_envy",
+            finding_contract={},
+            baseline_metrics={
+                "ok": True,
+                "finding_present": True,
+                "expected_receiver_type": "base",
+                "objectives": {"expected_receiver_access": 15},
+                "detector_profile": {"language": language},
+                "guard_receiver_access": 15,
+                "guard_receiver_access_passing_max": 3,
+                "guard_receiver_access_required_reduction": 12,
+                "guard_receiver_ratio": 1.0,
+                "guard_receiver_ratio_finding_min": 0.6,
+                "guard_receiver_ratio_required_access_reduction": 15,
+            },
+        )
+        assert "envy_access_diff" not in plan["next_action"], plan
+        assert "receiver_access: 15 -> <= 3" in plan["next_action"], plan
+        assert "; OR receiver_access_for_ratio_lt_0.6" in plan["next_action"], plan
+        assert plan["metric_budget_aggregation"] == "minimum", plan
+        assert not plan["resolved"], plan
+    for count, reduction in ((136, 77), (61, 2), (60, 1), (59, 0)):
+        plan = build_resolution_plan(
+            "long_method",
+            finding_contract={},
+            baseline_metrics={
+                "ok": True,
+                "finding_present": count >= 60,
+                "objectives": {"ast_ncss": count},
+                "detector_profile": {"language": "c", "finding_min": 60},
+            },
+        )
+        assert plan["metric_budget"][0]["required_reduction"] == reduction, plan
+        assert plan["resolved"] == (count == 59), plan
+        if count >= 60:
+            assert f"{reduction} net meaningful lines to <= 59" in plan["next_action"], plan
+            assert "replacement calls" in plan["next_action"], plan
+            assert "not AST statements" in plan["next_action"], plan
+            assert "bounded batch of at most three" in plan["next_action"], plan
+            assert "leave several meaningful lines of margin" in plan["next_action"], plan
+
+    resolved_c_long_method = build_resolution_plan(
+        "long_method",
+        finding_contract={},
+        baseline_metrics={
+            "ok": True,
+            "finding_present": False,
+            "objectives": {"ast_ncss": 58},
+            "detector_profile": {"language": "c", "finding_min": 60},
+        },
+    )
+    assert "linked full build log" in resolved_c_long_method["next_action"], resolved_c_long_method
+    assert "incomplete data-flow move" in resolved_c_long_method["next_action"], resolved_c_long_method
+
+    c_nested_plan = build_resolution_plan(
+        "nested_complexity",
+        finding_contract={},
+        baseline_metrics={
+            "ok": True,
+            "finding_present": True,
+            "objectives": {"cognitive_complexity": 7},
+            "detector_profile": {
+                "language": "c",
+                "metric": "max_nesting_depth",
+                "finding_min": 5,
+            },
+            "complexity_worklist": [
+                {"file": "src/example.c", "begin_line": 10, "end_line": 30, "nesting_depth": 7},
+                {"file": "src/example.c", "begin_line": 12, "end_line": 28, "nesting_depth": 5},
+            ],
+        },
+    )
+    assert "maximum nesting from 7 to <= 4" in c_nested_plan["next_action"], c_nested_plan
+    assert "at control depth 5" in c_nested_plan["next_action"], c_nested_plan
+    assert "every path tied at the current maximum" in c_nested_plan["next_action"], c_nested_plan
+    assert "start with src/example.c:12 | nesting depth 5" in c_nested_plan["next_action"], c_nested_plan
+
+    cpp_nested_plan = build_resolution_plan(
+        "nested_complexity",
+        finding_contract={},
+        baseline_metrics={
+            "ok": True,
+            "finding_present": True,
+            "objectives": {"cognitive_complexity": 7},
+            "detector_profile": {
+                "language": "cpp",
+                "metric": "max_nesting_depth",
+                "finding_min": 5,
+            },
+            "complexity_worklist": [
+                {"file": "src/example.cpp", "begin_line": 10, "end_line": 30, "nesting_depth": 7},
+            ],
+        },
+    )
+    assert "every path tied at the current maximum" not in cpp_nested_plan["next_action"], cpp_nested_plan
+
+    for language in ("c", "cpp", "java", "python"):
+        metrics = {
+            "ok": True, "finding_present": True, "objectives": {"ast_ncss": 90},
+            "detector_profile": {"language": language, "finding_min": 60},
+            "extraction_worklist": [{"file": "src/example.c", "begin_line": 10, "ast_ncss": 40}],
+        }
+        plan = build_resolution_plan("long_method", finding_contract={}, baseline_metrics=metrics)
+        if language == "c":
+            assert "candidate meaningful lines 40" in plan["next_action"], plan
+            assert plan["worklist"][0]["meaningful_line_count"] == 40, plan
+            assert all("AST-NCSS" not in item for item in plan["forbidden"]), plan
+        else:
+            assert "meaningful_line_count" not in plan["worklist"][0], plan
+        assert plan["objective_deficits"][0]["current"] == 90, plan
+        assert plan["resolved"] is False, plan
+
     clone_budget = build_resolution_plan(
         "code_clone_type1",
         finding_contract={"finding_id": "clone-budget"},
@@ -1669,6 +1785,34 @@ def main() -> int:
     ] is False, cpp_data_clumps_build_pack
 
     with tempfile.TemporaryDirectory(prefix="cpp-data-clumps-gmock-") as temp_dir:
+        # Compiler guidance is scoped; a real test failure must not be told to
+        # change declarations, and unrelated language routes retain their policy.
+        for language in ("java", "python", "c", "cpp"):
+            for smell in ("long_method", "feature_envy"):
+                metrics = {
+                    "ok": True, "finding_present": False,
+                    "detector_profile": {"language": language},
+                }
+                plan = build_resolution_plan(smell, finding_contract={}, baseline_metrics=metrics)
+                for stage in ("build", "test"):
+                    scoped = (language, smell) in {("c", "long_method"), ("cpp", "feature_envy")}
+                    payload = {
+                        "status": "BUILD_FAILED" if stage == "build" else "TEST_FAILED",
+                        "smell_guard": {"success": True, "outcome": "passed", "results": []},
+                        "build_test_guard": {"success": False, "details": {
+                            "build": {"success": stage != "build", "status": "fail" if stage == "build" else "ok"},
+                            "test": {"success": False, "status": "fail"} if stage == "test" else None,
+                        }},
+                        "checkpoint": {"required": True, "resolution_plan": plan},
+                    }
+                    pack = _build_failure_pack(payload, {}, smell=smell)
+                    assert pack["failure_group"] == ("compile" if stage == "build" else "test"), pack
+                    assert pack["retryable"] is True, pack
+                    assert pack["repair_contract"]["prefer_narrow_fix"] is True, pack
+                    assert pack["next_action"] == (plan["next_action"] if scoped and stage == "build" else ""), pack
+                    if scoped and stage == "build":
+                        assert "first compiler error" in pack["next_action"], pack
+
         test_log = Path(temp_dir) / "test.log"
         gmock_block = """unknown file: Failure
 Unexpected mock function call - returning directly.
@@ -1727,6 +1871,9 @@ src/singledocparser_test.cpp:39: EXPECT_CALL(handler, OnSequenceStart(_, NodeInf
         assert "EXPECT_CALL" in gmock_highlights[0], gmock_highlights
         assert "Expected arg #1" in gmock_highlights[0], gmock_highlights
         assert "Actual:" in gmock_highlights[0], gmock_highlights
+        assert "Keep wildcards unconstrained" in cpp_data_clumps_gmock_pack["next_action"], cpp_data_clumps_gmock_pack
+        assert "repair production behavior" in cpp_data_clumps_gmock_pack["next_action"], cpp_data_clumps_gmock_pack
+        assert cpp_data_clumps_gmock_pack["failure_category"] == "TEST_BEHAVIOR_REGRESSION", cpp_data_clumps_gmock_pack
         assert len(cpp_data_clumps_gmock_pack["highlights"]) <= _MAX_FAILURE_HIGHLIGHTS
         assert all(
             len(item) <= _MAX_FAILURE_HIGHLIGHT_CHARS
@@ -1738,10 +1885,16 @@ src/singledocparser_test.cpp:39: EXPECT_CALL(handler, OnSequenceStart(_, NodeInf
             ("java", "data_clumps"),
         ):
             control_pack = gmock_failure_pack(control_language, control_smell)
+            assert control_pack["next_action"] == "", control_pack
             assert not any(
                 item.startswith("GTEST_GMOCK ")
                 for item in control_pack["highlights"]
             ), (control_language, control_smell, control_pack)
+
+        # No mock expectation in the diagnostic: retain normal behavior repair,
+        # rather than suggesting a test signature/matcher edit for any failure.
+        test_log.write_text("process terminated with Segmentation fault\n", encoding="utf-8")
+        assert gmock_failure_pack("cpp", "data_clumps")["next_action"] == ""
 
     java_data_clumps_build_pack = _build_failure_pack({
         "status": "BUILD_FAILED",

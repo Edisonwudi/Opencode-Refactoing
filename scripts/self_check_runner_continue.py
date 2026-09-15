@@ -386,19 +386,19 @@ check("runner_default_max_smell_verify_cycles", parsed.max_smell_verify_cycles, 
 check(
     "runner_accepts_max_smell_verify_cycles",
     parser.parse_args([
-        "--dataset", "/tmp/input.csv", "--max-smell-verify-cycles", "15"
+        "--dataset", "/tmp/input.csv", "--max-smell-verify-cycles", "20"
     ]).max_smell_verify_cycles,
-    15,
+    20,
 )
 try:
     with contextlib.redirect_stderr(io.StringIO()):
         parser.parse_args([
-            "--dataset", "/tmp/input.csv", "--max-smell-verify-cycles", "16"
+            "--dataset", "/tmp/input.csv", "--max-smell-verify-cycles", "31"
         ])
 except SystemExit:
     pass
 else:
-    raise AssertionError("runner unexpectedly accepted max_smell_verify_cycles=16")
+    raise AssertionError("runner unexpectedly accepted max_smell_verify_cycles=31")
 original_argv = sys.argv
 try:
     sys.argv = [
@@ -438,6 +438,41 @@ check(
     "model_event_inactivity_timeout_default",
     getattr(parsed, "model_event_inactivity_timeout", None),
     300,
+)
+check(
+    "model_event_inactivity_resume_default",
+    getattr(parsed, "max_model_event_inactivity_resumes", None),
+    1,
+)
+check_true(
+    "model_event_inactivity_resume_requires_exact_timeout",
+    R._resumable_model_inactivity(
+        returncode=124,
+        termination_reason="MODEL_EVENT_INACTIVITY_TIMEOUT",
+        session_id="ses_resume",
+        resumes_used=0,
+        resume_limit=1,
+    ),
+)
+check_true(
+    "model_event_inactivity_resume_is_bounded",
+    not R._resumable_model_inactivity(
+        returncode=124,
+        termination_reason="MODEL_EVENT_INACTIVITY_TIMEOUT",
+        session_id="ses_resume",
+        resumes_used=1,
+        resume_limit=1,
+    ),
+)
+check_true(
+    "sample_deadline_is_not_resumed",
+    not R._resumable_model_inactivity(
+        returncode=124,
+        termination_reason="AGENT_PHASE_DEADLINE_REACHED",
+        session_id="ses_resume",
+        resumes_used=0,
+        resume_limit=1,
+    ),
 )
 check("verification_mode_cli_default_is_unset", parsed.verification_mode, None)
 check(
@@ -567,8 +602,8 @@ check_true(
     "policy_default_preserves_passed_guard",
     "do not reintroduce the frozen smell" in default_policy.loop.instruction,
 )
-max_policy = parse_command_policy("--max-smell-verify-cycles=15 -- task")
-check("policy_accepts_max_smell_verify_cycles", max_policy.loop.max_smell_verify_cycles, 15)
+max_policy = parse_command_policy("--max-smell-verify-cycles=20 -- task")
+check("policy_accepts_max_smell_verify_cycles", max_policy.loop.max_smell_verify_cycles, 20)
 resolved = parse_command_policy('--verification-mode=sample_optimized --max-smell-verify-cycles=15 --loop-on=smell,test --loop-instruction="Use the pack" -- Project root: /tmp/p')
 check("policy_mode", resolved.verification_mode, "sample_optimized")
 check("policy_max_smell_verify_cycles", resolved.loop.max_smell_verify_cycles, 15)
@@ -871,7 +906,7 @@ disabled = parse_command_policy('--max-smell-verify-cycles=0 -- Project root: /t
 check("zero_disables", disabled.loop.mode, "off")
 for name, raw in [
     ("missing_delimiter", "--max-smell-verify-cycles=2 task"),
-    ("bad_max", "--max-smell-verify-cycles=16 -- task"),
+    ("bad_max", "--max-smell-verify-cycles=31 -- task"),
     ("bad_group", "--loop-on=unknown -- task"),
 ]:
     try:
@@ -2192,6 +2227,21 @@ with tempfile.TemporaryDirectory() as tmp:
     )
     try:
         inactivity_row = R._run_sample(inactivity_sample, run_dir, inactivity_args)
+        R._runner_final_verify = lambda *_args, **_kwargs: (
+            0,
+            make_payload("TEST_FAILED", project_full_executed=True),
+            {"schema_version": R.RUNNER_FINAL_RECEIPT_SCHEMA, "reused": False},
+        )
+        failed_run_dir = root / "failed-run"
+        failed_run_dir.mkdir()
+        failed_row = R._run_sample(inactivity_sample, failed_run_dir, inactivity_args)
+        check("timeout_retains_test_failure", failed_row["final_verify_observed_status"], "TEST_FAILED")
+        check("test_failure_is_not_promoted", failed_row["status"], "OPENCODE_TIMEOUT")
+        failed_csv_path = failed_run_dir / "results.csv"
+        R._append_result(failed_csv_path, failed_row)
+        with failed_csv_path.open(encoding="utf-8", newline="") as handle:
+            failed_csv = next(R.csv.DictReader(handle))
+        check_true("csv_retains_test_failure", "final_verify_observed_status=TEST_FAILED;" in failed_csv["note"])
     finally:
         for name, value in originals.items():
             setattr(R, name, value)
@@ -2413,7 +2463,7 @@ check_true(
 check_true(
     "phase_deadlines_separate_model_from_final",
     run_sample_source.count("deadline_monotonic=agent_phase_deadline_monotonic") == 1
-    and run_sample_source.count("deadline_monotonic=sample_deadline_monotonic") == 1,
+    and run_sample_source.count("\n        deadline_monotonic=sample_deadline_monotonic") == 1,
 )
 check_true(
     "timeout_pass_is_normalized_before_persistence",
@@ -2457,8 +2507,8 @@ runner_help = R.build_parser().format_help()
 check_true(
     "sample_deadline_help_declares_final_reserve",
     "--final-verify-reserve" in runner_help
-    and "reserved exclusively" in runner_help
-    and "independent runner" in runner_help,
+    and "--finish-inflight-verification" in runner_help
+    and parsed.finish_inflight_verification is False,
 )
 check_true(
     "command_metadata_has_no_shutdown_grace_budget",
@@ -3377,6 +3427,39 @@ print(json.dumps({"type": "message", "sessionID": "ses_active_tool"}), flush=Tru
     check("declared_active_tool_suspends_inactivity_watchdog", tool_rc, 0)
     check("declared_active_tool_is_not_terminated", tool_reason, "")
 
+    # Exercise the real subprocess watchdog across the model/final boundary.
+    for case, formal, enabled, mode, total, expected in [
+        ("formal", True, True, "project_full", 8, 0),
+        ("ordinary", False, True, "project_full", 8, 124),
+        ("disabled", True, False, "project_full", 8, 124),
+        ("optimized", True, True, "sample_optimized", 8, 124),
+        ("total-deadline", True, True, "project_full", 2, 124),
+    ]:
+        fake_verify = temp / f"fake-{case}"
+        fake_verify.write_text(
+            "#!/usr/bin/env python3\n"
+            "import os,json,time\nfrom pathlib import Path\n"
+            "p=Path(os.environ['SMELL_TOOL_ACTIVITY_FILE'])\n"
+            + f"p.write_text(json.dumps(dict(tool_active=True,formal_verification_active={formal!r})))\n"
+            + "time.sleep(3)\n"
+            + "packet=dict(status='PASS',loop=dict(decision='stop',termination_reason='PASS'))\n"
+            + "print(json.dumps(dict(type='tool_use',sessionID='ses_formal',part=dict(tool='smell_verify',callID='formal',state=dict(status='completed',output=json.dumps(packet))))),flush=True)\n"
+            + "time.sleep(10)\n", encoding="utf-8",
+        )
+        fake_verify.chmod(0o755)
+        case_artifacts = temp / f"artifacts-{case}"
+        case_artifacts.mkdir()
+        rc, _, reason = R._run_opencode(
+            Sample(sample_id=case, language="cpp", smell="dead_code", project_name="p", project_root=project, location="a.cpp:1", evidence="", raw={}), case_artifacts,
+            argparse.Namespace(**{**vars(base_args), "opencode_bin": str(fake_verify), "finish_inflight_verification": enabled}),
+            "smell-refactor-agent", mode, hard_timeout_seconds=1,
+            hard_timeout_termination_reason="AGENT_PHASE_DEADLINE_REACHED",
+            sample_deadline_monotonic=time.monotonic() + total,
+        )
+        check(f"inflight_{case}_rc", rc, expected)
+        check(f"inflight_{case}_reason", reason,
+              "COMMAND_LOOP_STOP" if expected == 0 else "SAMPLE_DEADLINE_REACHED" if case == "total-deadline" else "AGENT_PHASE_DEADLINE_REACHED")
+
     loop_stop = temp / "fake-opencode-loop-stop"
     loop_stop.write_text(
         """#!/usr/bin/env python3
@@ -3495,10 +3578,10 @@ check_true(
     and "same-source-class fallback" in feature_envy_skill
     and "Test-source edits are not a separate Guard decision" in feature_envy_skill
     and "successful execution of the configured tests" in feature_envy_skill
-    and all(
-        term not in feature_envy_skill.lower()
-        for term in ("mock", "spy", "test double", "test-visible", "wanted but not invoked")
-    ),
+    and "adapt its setup to execute that real operation" in feature_envy_skill
+    and "Preserve the original inputs, expected return values" in feature_envy_skill
+    and "Do not merely stub the new operation" in feature_envy_skill
+    and "add a production fallback for mocks" in feature_envy_skill,
 )
 data_clumps_skill = primary_java_skill_reference("data_clumps").read_text(encoding="utf-8")
 check_true(

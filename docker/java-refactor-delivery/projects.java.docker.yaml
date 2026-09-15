@@ -41,16 +41,16 @@ projects:
     root: /opt/projects/Mindustry-v154.3
     env: *env-java17
     build:
-      script: ./gradlew --offline --no-daemon clean assemble -x test
+      script: ./gradlew ${SMELL_BUILD_JOBS:+--parallel --max-workers=$SMELL_BUILD_JOBS} ${SMELL_GRADLE_CACHE_ARGS:-} --offline --no-daemon clean assemble -x test
     test:
-      script: ./gradlew --offline --no-daemon clean test --no-build-cache
+      script: ./gradlew ${SMELL_BUILD_JOBS:+--max-workers=$SMELL_BUILD_JOBS} ${SMELL_GRADLE_CACHE_ARGS:---no-build-cache} --offline --no-daemon clean test
 
   - <<: *java-project
     root: /opt/projects/canal-1.1.8
     env: *env-java8
     build:
       script: >-
-        ./mvnw -o -V -B -gs "$BUILDENV/maven-global-settings.xml"
+        ./mvnw ${SMELL_BUILD_JOBS:+-T $SMELL_BUILD_JOBS} -o -V -B -gs "$BUILDENV/maven-global-settings.xml"
         -Dmaven.repo.local="$MAVEN_USER_HOME/repository" -Dpmd.skip=true
         -DskipTests=true clean compile
     test:
@@ -64,7 +64,7 @@ projects:
     env: *env-java21
     build:
       script: >-
-        mvn -Dcheckstyle.skip=true -Dspotless.check.skip=true
+        mvn ${SMELL_BUILD_JOBS:+-T $SMELL_BUILD_JOBS} -Dcheckstyle.skip=true -Dspotless.check.skip=true
         -Dspotless.apply.skip=true -o --errors --show-version --batch-mode
         --no-transfer-progress -Ddoclint=all -Drat.skip=true
         -gs "$BUILDENV/maven-global-settings.xml"
@@ -84,7 +84,7 @@ projects:
     env: *env-java17
     build:
       script: >-
-        mvn -Dcheckstyle.skip=true -Dspotless.check.skip=true
+        mvn ${SMELL_BUILD_JOBS:+-T $SMELL_BUILD_JOBS} -Dcheckstyle.skip=true -Dspotless.check.skip=true
         -Dspotless.apply.skip=true -o --errors --show-version --batch-mode
         --no-transfer-progress -gs "$BUILDENV/maven-global-settings.xml"
         -Dmaven.repo.local="$MAVEN_USER_HOME/repository" -Dpmd.skip=true
@@ -101,9 +101,9 @@ projects:
     root: /opt/projects/Stirling-PDF-v2.1.5
     env: *env-java17
     build:
-      script: ./gradlew -PnoSpotless --offline --no-daemon clean assemble -x test
+      script: ./gradlew ${SMELL_BUILD_JOBS:+--parallel --max-workers=$SMELL_BUILD_JOBS} ${SMELL_GRADLE_CACHE_ARGS:-} -PnoSpotless --offline --no-daemon clean assemble -x test
     test:
-      script: ./gradlew -PnoSpotless --offline --no-daemon clean test --no-build-cache
+      script: ./gradlew ${SMELL_BUILD_JOBS:+--max-workers=$SMELL_BUILD_JOBS} ${SMELL_GRADLE_CACHE_ARGS:---no-build-cache} -PnoSpotless --offline --no-daemon clean test
 
   - <<: *java-project
     root: /opt/projects/h2database
@@ -118,7 +118,7 @@ projects:
         cd "${project_root}/h2" &&
         JAVA_HOME=/opt/buildenv/jdks/temurin-21
         PATH=/opt/buildenv/jdks/temurin-21/bin:$PATH
-        ./mvnw -o -B -gs "$BUILDENV/maven-global-settings.xml"
+        ./mvnw ${SMELL_BUILD_JOBS:+-T $SMELL_BUILD_JOBS} -o -B -gs "$BUILDENV/maven-global-settings.xml"
         -Dmaven.repo.local="$MAVEN_USER_HOME/repository" -Dpmd.skip=true
         -DskipTests=true clean compile
     test:
@@ -139,7 +139,7 @@ projects:
     env: *env-java8
     build:
       script: >-
-        mvn -Dcheckstyle.skip=true -Dspotless.check.skip=true
+        mvn ${SMELL_BUILD_JOBS:+-T $SMELL_BUILD_JOBS} -Dcheckstyle.skip=true -Dspotless.check.skip=true
         -Dspotless.apply.skip=true -o -Djava.awt.headless=true -B
         -gs "$BUILDENV/maven-global-settings.xml"
         -Dmaven.repo.local="$MAVEN_USER_HOME/repository" -Dpmd.skip=true
@@ -157,7 +157,7 @@ projects:
     env: *env-java8
     build:
       script: >-
-        mvn -Dcheckstyle.skip=true -Dspotless.check.skip=true
+        mvn ${SMELL_BUILD_JOBS:+-T $SMELL_BUILD_JOBS} -Dcheckstyle.skip=true -Dspotless.check.skip=true
         -Dspotless.apply.skip=true -o --errors --show-version --batch-mode
         --no-transfer-progress -gs "$BUILDENV/maven-global-settings.xml"
         -Dmaven.repo.local="$MAVEN_USER_HOME/repository" -Dpmd.skip=true
@@ -175,7 +175,7 @@ projects:
     env: *env-java21-base
     build:
       script: >-
-        mvn -Dcheckstyle.skip=true -Dspotless.check.skip=true
+        mvn ${SMELL_BUILD_JOBS:+-T $SMELL_BUILD_JOBS} -Dcheckstyle.skip=true -Dspotless.check.skip=true
         -Dspotless.apply.skip=true -o -B --no-transfer-progress
         -gs "$BUILDENV/maven-global-settings.xml"
         -Dmaven.repo.local="$MAVEN_USER_HOME/repository" -Dpmd.skip=true
@@ -195,7 +195,7 @@ projects:
     env: *env-java17
     build:
       script: >-
-        ./mvnw -o --errors --show-version --batch-mode --no-transfer-progress
+        ./mvnw ${SMELL_BUILD_JOBS:+-T $SMELL_BUILD_JOBS} -o --errors --show-version --batch-mode --no-transfer-progress
         -gs "$BUILDENV/maven-global-settings.xml"
         -Dmaven.repo.local="$MAVEN_USER_HOME/repository" -Dpmd.skip=true
         -Dossindex.skip -Dcheckstyle.skip=true -Dforbiddenapis.skip=true
@@ -213,7 +213,7 @@ projects:
     env: *env-java21
     build:
       script: >-
-        mvn -Dcheckstyle.skip=true -Dspotless.check.skip=true
+        mvn ${SMELL_BUILD_JOBS:+-T $SMELL_BUILD_JOBS} -Dcheckstyle.skip=true -Dspotless.check.skip=true
         -Dspotless.apply.skip=true -o --errors --show-version --batch-mode
         --no-transfer-progress -gs "$BUILDENV/maven-global-settings.xml"
         -Dmaven.repo.local="$MAVEN_USER_HOME/repository" -Dpmd.skip=true
@@ -231,7 +231,7 @@ projects:
     env: *env-java21
     build:
       script: >-
-        mvn -Dcheckstyle.skip=true -Dspotless.check.skip=true
+        mvn ${SMELL_BUILD_JOBS:+-T $SMELL_BUILD_JOBS} -Dcheckstyle.skip=true -Dspotless.check.skip=true
         -Dspotless.apply.skip=true -o --errors --show-version --batch-mode
         --no-transfer-progress -gs "$BUILDENV/maven-global-settings.xml"
         -Dmaven.repo.local="$MAVEN_USER_HOME/repository" -Dpmd.skip=true
@@ -249,7 +249,7 @@ projects:
     env: *env-java21
     build:
       script: >-
-        mvn -Dcheckstyle.skip=true -Dspotless.check.skip=true
+        mvn ${SMELL_BUILD_JOBS:+-T $SMELL_BUILD_JOBS} -Dcheckstyle.skip=true -Dspotless.check.skip=true
         -Dspotless.apply.skip=true -o --errors --show-version --batch-mode
         --no-transfer-progress -gs "$BUILDENV/maven-global-settings.xml"
         -Dmaven.repo.local="$MAVEN_USER_HOME/repository" -Dpmd.skip=true
@@ -267,7 +267,7 @@ projects:
     env: *env-java21
     build:
       script: >-
-        mvn -Dcheckstyle.skip=true -Dspotless.check.skip=true
+        mvn ${SMELL_BUILD_JOBS:+-T $SMELL_BUILD_JOBS} -Dcheckstyle.skip=true -Dspotless.check.skip=true
         -Dspotless.apply.skip=true -o -V -B -Dmaven.plugin.validation=NONE
         -gs "$BUILDENV/maven-global-settings.xml"
         -Dmaven.repo.local="$MAVEN_USER_HOME/repository" -Dpmd.skip=true
@@ -287,6 +287,6 @@ projects:
     root: /opt/projects/Arc
     env: *env-java17
     build:
-      script: ./gradlew --offline --no-daemon clean assemble -x test
+      script: ./gradlew ${SMELL_BUILD_JOBS:+--parallel --max-workers=$SMELL_BUILD_JOBS} ${SMELL_GRADLE_CACHE_ARGS:-} --offline --no-daemon clean assemble -x test
     test:
-      script: ./gradlew --offline --no-daemon clean test --no-build-cache
+      script: ./gradlew ${SMELL_BUILD_JOBS:+--max-workers=$SMELL_BUILD_JOBS} ${SMELL_GRADLE_CACHE_ARGS:---no-build-cache} --offline --no-daemon clean test

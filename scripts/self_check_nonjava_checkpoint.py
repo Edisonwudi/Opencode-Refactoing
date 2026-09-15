@@ -345,12 +345,60 @@ def _check_nested_complexity_branch_worklist() -> None:
                 language,
                 worklist,
             )
+            if language == "c":
+                assert max(int(item["nesting_depth"]) for item in worklist) == int(
+                    baseline["metrics"]["objectives"]["cognitive_complexity"]
+                ), baseline
             plan = baseline["resolution_plan"]
             assert plan["language"] == language, (language, plan)
             assert f"start with {file_name}:" in plan["next_action"], (
                 language,
                 plan,
             )
+            if language == "c":
+                assert "For every path tied at the current maximum" in plan["next_action"], plan
+                assert "at control depth 5" in plan["next_action"], plan
+
+
+def _check_c_nested_switch_case_matches_guard_depth() -> None:
+    source_text = """int target(int value) {
+    switch (value) {
+    case 1:
+        if (value > 0) {
+            if (value > 1) {
+                if (value > 2) {
+                    if (value > 3) {
+                        return value;
+                    }
+                }
+            }
+        }
+        break;
+    default:
+        break;
+    }
+    return value;
+}
+"""
+    with tempfile.TemporaryDirectory(prefix="c-nested-switch-case-") as raw:
+        project = Path(raw)
+        target = _init_repo(project, "switch_case.c", source_text)
+        baseline = run(
+            project,
+            "capture-baseline",
+            "--project-root", str(project),
+            "--language", "c",
+            "--smell", "nested_complexity",
+            "--location", f"{target}:method=target|line=1",
+        )
+        assert baseline["success"] is True, baseline
+        metrics = baseline["metrics"]
+        worklist = metrics.get("complexity_worklist")
+        assert isinstance(worklist, list) and worklist, metrics
+        guard_depth = int(metrics["objectives"]["cognitive_complexity"])
+        assert guard_depth == 5, metrics
+        assert max(int(item["nesting_depth"]) for item in worklist) == guard_depth, worklist
+        assert all(item.get("kind") not in {"case", "case_statement"} for item in worklist), worklist
 
 
 def _nested_else_if_ladder_source(language: str, branches: int = 8) -> str:
@@ -463,6 +511,7 @@ def main() -> int:
     _check_cpp_same_name_overloads_are_not_targets()
     _check_c_long_method_extraction_worklist()
     _check_nested_complexity_branch_worklist()
+    _check_c_nested_switch_case_matches_guard_depth()
     _check_nested_else_if_ladder_route()
 
     print(

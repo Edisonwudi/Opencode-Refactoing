@@ -27,6 +27,7 @@ if str(RUNTIME_PYTHON) not in sys.path:
 
 from smell_core.loop_policy import (  # noqa: E402
     LoopPolicy,
+    MAX_CONFIGURED_SMELL_VERIFY_CYCLES,
     MAX_SMELL_VERIFY_CYCLES,
     parse_command_policy,
     resolve_command_payload,
@@ -36,6 +37,7 @@ from smell_core.verification_receipt import (  # noqa: E402
     validate_formal_verification_decision,
 )
 from smell_core.location import split_location_descriptors  # noqa: E402
+from smell_core.guards import _command_hash as _sample_test_command_hash  # noqa: E402
 from smell_core.feature_envy_target_contract import (  # noqa: E402
     FeatureEnvyTargetContractError,
     explicit_receiver_name,
@@ -2428,8 +2430,17 @@ def _receipt_build_test_complete(
         isinstance(full_sample_test_stage, dict)
     ):
         return False
-    if sample.test_command.strip() and not isinstance(sample_test, dict):
-        return False
+    if sample.test_command.strip():
+        if receipt_mode == "sample_optimized":
+            # In this mode the producer executes the declared sample test as
+            # `test`; `sample_test` is an extra stage only for project_full.
+            if (
+                full_guard.get("test_command_hash") != _sample_test_command_hash(sample.test_command)
+                or full_guard.get("test_location") != sample.test_location.strip()
+            ):
+                return False
+        elif not isinstance(sample_test, dict):
+            return False
     if isinstance(sample_test, dict):
         full_sample_test = _read_receipt_json(payload, "sample_test_result")
         if not (
@@ -3295,6 +3306,23 @@ def _runner_continuation_prompt(plan: dict[str, Any]) -> str:
     return instruction if isinstance(instruction, str) else ""
 
 
+def _resumable_model_inactivity(
+    *,
+    returncode: int,
+    termination_reason: str,
+    session_id: str,
+    resumes_used: int,
+    resume_limit: int,
+) -> bool:
+    """Allow a bounded same-session recovery from a silent model stream."""
+    return bool(
+        returncode == 124
+        and termination_reason == "MODEL_EVENT_INACTIVITY_TIMEOUT"
+        and session_id
+        and resumes_used < resume_limit
+    )
+
+
 def _runner_terminal_authorization(
     trace: dict[str, Any],
     opencode_returncode: int,
@@ -3547,6 +3575,7 @@ def _run_opencode(
     hard_timeout_seconds: int | None = None,
     hard_timeout_termination_reason: str = "SAMPLE_DEADLINE_REACHED",
     baseline_seal: str = "",
+    sample_deadline_monotonic: float | None = None,
 ) -> tuple[int, str, str]:
     """Run one initial or same-session OpenCode turn."""
     builtin_mode = agent == BUILTIN_AGENT
@@ -3670,6 +3699,17 @@ def _run_opencode(
         getattr(args, "model_event_inactivity_timeout", 300)
     )
     env[SAMPLE_DEADLINE_EPOCH_MS_ENV] = _deadline_epoch_ms(turn_timeout_seconds)
+    # Only a formal project-full verification may borrow the existing reserve.
+    finish_inflight = bool(
+        getattr(args, "finish_inflight_verification", False)
+        and not builtin_mode and verification_mode == "project_full"
+        and sample_deadline_monotonic is not None
+    )
+    env.pop("SMELL_INFLIGHT_VERIFY_DEADLINE_EPOCH_MS", None)
+    if finish_inflight:
+        env["SMELL_INFLIGHT_VERIFY_DEADLINE_EPOCH_MS"] = _deadline_epoch_ms(
+            max(0, sample_deadline_monotonic - time.monotonic())
+        )
 
     if builtin_mode:
         # The native arm receives no delivery command/plugin state. Keep only
@@ -3742,6 +3782,7 @@ def _run_opencode(
             "final_verify_budget": "reserved-phase-budget",
             "final_verify_reserved_seconds": _final_verify_reserve_seconds(args),
             "final_verify_mode": "runner_final",
+            "finish_inflight_verification": finish_inflight,
             "idle_watchdog_enabled": True,
             "idle_watchdog_activity_sources": [
                 "opencode_json_event",
@@ -3749,6 +3790,9 @@ def _run_opencode(
                 "tool_lifecycle",
             ],
             "model_event_inactivity_timeout_seconds": model_event_inactivity_timeout,
+            "max_model_event_inactivity_resumes": int(
+                getattr(args, "max_model_event_inactivity_resumes", 1)
+            ),
             "idle_watchdog_suspends_for_active_tools": True,
         },
     }
@@ -3789,6 +3833,8 @@ def _run_opencode(
         last_tool_activity_at: float | None = None
         tool_activity_observed = False
         tool_active = False
+        formal_verification_active = False
+        verification_handoff = False
         terminal_loop_stop = threading.Event()
 
         def _drain_stdout():
@@ -3868,10 +3914,16 @@ def _run_opencode(
                 except (OSError, json.JSONDecodeError):
                     tool_activity_payload = {}
                 tool_active = tool_activity_payload.get("tool_active") is True
+                formal_verification_active = tool_activity_payload.get("formal_verification_active") is True
+            if now > deadline and finish_inflight and formal_verification_active and not verification_handoff:
+                verification_handoff = True
+                deadline = sample_deadline_monotonic
+                command_payload["time_budget"]["inflight_verification_handoff"] = True
+                command_path.write_text(json.dumps(command_payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
             if now > deadline:
                 shutdown = _terminate_process_tree(proc)
                 timeout_code = 124
-                termination_reason = hard_timeout_termination_reason
+                termination_reason = "SAMPLE_DEADLINE_REACHED" if verification_handoff else hard_timeout_termination_reason
                 break
             activity_times = {
                 "opencode_json_event": last_event_at,
@@ -4471,6 +4523,7 @@ def _run_sample(sample: Sample, run_dir: Path, args: argparse.Namespace) -> dict
     )
     continuations_dispatched = 0
     transported_control_generations: set[int] = set()
+    model_inactivity_resumes = 0
     attempt_index = 0
     opencode_returncode = 0
     opencode_termination_reason = ""
@@ -4499,6 +4552,7 @@ def _run_sample(sample: Sample, run_dir: Path, args: argparse.Namespace) -> dict
             hard_timeout_seconds=remaining,
             hard_timeout_termination_reason="AGENT_PHASE_DEADLINE_REACHED",
             baseline_seal=baseline_seal,
+            sample_deadline_monotonic=sample_deadline_monotonic,
         )
         if attempt_termination_reason:
             opencode_termination_reason = attempt_termination_reason
@@ -4547,7 +4601,14 @@ def _run_sample(sample: Sample, run_dir: Path, args: argparse.Namespace) -> dict
         )
         if builtin_mode:
             break
-        if opencode_returncode != 0 or not session_id:
+        resume_after_inactivity = _resumable_model_inactivity(
+            returncode=opencode_returncode,
+            termination_reason=attempt_termination_reason,
+            session_id=session_id,
+            resumes_used=model_inactivity_resumes,
+            resume_limit=int(getattr(args, "max_model_event_inactivity_resumes", 1)),
+        )
+        if (opencode_returncode != 0 and not resume_after_inactivity) or not session_id:
             break
         transport_plan = _runner_transport_plan(
             trace,
@@ -4566,6 +4627,12 @@ def _run_sample(sample: Sample, run_dir: Path, args: argparse.Namespace) -> dict
         if not isinstance(generation, int):
             break
         transported_control_generations.add(generation)
+        if resume_after_inactivity:
+            model_inactivity_resumes += 1
+            # The timeout belongs to the interrupted turn. A successfully
+            # dispatched continuation remains governed by the original sample
+            # deadline and must not inherit a stale terminal reason.
+            opencode_termination_reason = ""
         continuations_dispatched += 1
         next_state = transport_plan.get("state")
         if isinstance(next_state, dict):
@@ -4584,6 +4651,11 @@ def _run_sample(sample: Sample, run_dir: Path, args: argparse.Namespace) -> dict
                 "continuation": continuations_dispatched,
                 "control_generation": generation,
                 "details_source": "command_loop_state.control",
+                "resume_reason": (
+                    "model_event_inactivity"
+                    if resume_after_inactivity
+                    else "controller_continue"
+                ),
             },
         )
         attempt_index += 1
@@ -4748,6 +4820,7 @@ def _run_sample(sample: Sample, run_dir: Path, args: argparse.Namespace) -> dict
         f"final_verify_source={final_verify_source};"
         f"final_verify_execution={final_verify_execution};"
         f"final_verify_raw_status={final_verify_raw_status};"
+        f"final_verify_observed_status={original_verify_payload.get('status') or ''};"
         f"final_verify_infra_category={final_verify_audit.get('infra_category') or ''};"
         f"agent_verifications={len(agent_verification_history)}"
     )
@@ -4776,6 +4849,7 @@ def _run_sample(sample: Sample, run_dir: Path, args: argparse.Namespace) -> dict
         "opencode_failure_category": opencode_failure_category,
         "verify_returncode": last["verify_returncode"],
         "final_verify_raw_status": final_verify_raw_status,
+        "final_verify_observed_status": str(original_verify_payload.get("status") or ""),
         "final_verify_infra_category": final_verify_audit.get("infra_category") or "",
         "final_verify_execution": final_verify_execution,
         "runner_final_receipt_reused": runner_final_receipt.get("reused") is True,
@@ -4847,7 +4921,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--max-smell-verify-cycles",
         type=int,
-        choices=range(0, MAX_SMELL_VERIFY_CYCLES + 1),
+        choices=range(0, MAX_CONFIGURED_SMELL_VERIFY_CYCLES + 1),
         default=MAX_SMELL_VERIFY_CYCLES,
     )
     parser.add_argument("--loop-no-progress-limit", type=int, choices=range(1, 6), default=3)
@@ -4864,9 +4938,13 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=DEFAULT_FINAL_VERIFY_RESERVE_SECONDS,
         help=(
-            "Seconds reserved exclusively for independent runner verification; "
-            "baseline/model work is stopped before this phase begins."
+            "Seconds reserved for final verification; --finish-inflight-verification "
+            "also lets an active formal verification use this budget."
         ),
+    )
+    parser.add_argument(
+        "--finish-inflight-verification", action="store_true",
+        help="Allow an in-flight formal project_full verification to use the final reserve within the total sample deadline.",
     )
     parser.add_argument(
         "--model-event-inactivity-timeout",
@@ -4875,6 +4953,16 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Terminate an OpenCode model turn after this many seconds without a new "
             "JSON event; plugin-declared active tool calls suspend the watchdog."
+        ),
+    )
+    parser.add_argument(
+        "--max-model-event-inactivity-resumes",
+        type=int,
+        choices=range(0, 4),
+        default=1,
+        help=(
+            "Resume the same validated OpenCode session at most this many times "
+            "after a model-event inactivity timeout."
         ),
     )
     parser.add_argument(

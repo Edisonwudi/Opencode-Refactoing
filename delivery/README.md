@@ -1,5 +1,10 @@
 # 交付镜像清单（四种语言）
 
+Java 日常运行入口统一为 `opencode-java-refactor-env:latest`。Edison 上的环境更新
+验证通过后替换这个标签，不再新增日常使用的版本标签。每次实验仍记录实际
+image ID 和挂载源码身份。下列版本和归档是历史交付记录，不代表该固定入口的
+当前内容；底层构建依赖也保留固定版本，以便复现。
+
 环境镜像以压缩包形式交付，不进入 Git 仓库。Java 当前交付批次：
 2026-07-30；Python/C/C++ 仍沿用 2026-07-20 批次。Java mounted-source
 镜像从 pre-IDEA OpenCode 基础层构建，不包含 IDEA/IDEA-Refactoring。
@@ -128,6 +133,20 @@ C/C++ 并发 worker 可共享且只能共享 ccache 对象：外部控制器按�
 语言和项目创建稳定 named volume，挂到 `/var/cache/refactoragent/ccache`，并设置
 `CCACHE_DIR` 与 `CCACHE_UMASK=000`。build 目录、测试输出、JUnit、`verify.json` 与 PASS 结论不得挂入
 该 volume；Python worker 不启用此缓存。
+
+普通 Java 批次（非 IDEA）可为 `scripts/run_java_sample_matrix.py` 增加
+`--build-jobs 2 --shared-gradle-cache`。前者设置每个 worker 的构建并发：
+Gradle 构建开启项目并行并限制 worker 数，Maven 仅在 build 阶段使用 `-T 2`；
+不增加测试进程并发。后者按解析后的镜像 ID 和项目分配独立 volume，挂到
+`/var/cache/refactoragent/gradle-build`。入口加载 `runtime/gradle/compile-cache.gradle`，
+仅允许 Gradle 的 `JavaCompile` 任务共享产物，包括测试源码编译；测试任务、
+报告与正式验证结论不使用缓存。Maven 不启用新的构建缓存扩展。
+两项默认均关闭，恢复批次时必须保持原配置。离线依赖闭包发布验收仍使用上面的冷启动规则。
+
+Python worker 可设置 `SMELL_BUILD_JOBS=2`，让现有 `compileall` 字节码检查并行执行；
+默认仍为 1，测试命令不变。Python 依赖环境继续复用镜像中的 `/opt/python-envs`，
+字节码仍在候选目录内生成，不跨候选共享 `__pycache__`，也不缓存测试结果。
+纯 Python 项目的收益取决于编译检查占比，不承诺加速测试阶段。
 
 ### 一键依赖闭包审计
 

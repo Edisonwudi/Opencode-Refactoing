@@ -237,7 +237,11 @@ def build_resolution_plan(
         "target_unlocated": target_unlocated,
         "detector_blocker": detector_blocker,
         "next_action": next_action,
-        "forbidden": list(_FORBIDDEN.get(smell, ())),
+        "forbidden": [
+            item.replace("AST-NCSS", "meaningful-line count")
+            if smell == "long_method" and language == "c" else item
+            for item in _FORBIDDEN.get(smell, ())
+        ],
         "authority": "target_guard_and_frozen_checkpoint",
     }
 
@@ -787,15 +791,27 @@ def _worklist(
             field = field or str(witness.get("envied_field") or "")
         accesses = current.get("receiver_access_worklist")
         if isinstance(accesses, list):
-            items.extend(_mapping_items("receiver_access", accesses))
+            items.extend(
+                _feature_envy_access_items(
+                    accesses,
+                    include_cluster_size=_guard_language(current) == "c",
+                )
+            )
         elif receiver or field:
             items.append({"kind": "receiver_cluster", "receiver_type": receiver, "field": field})
     elif smell == "long_method":
         extraction_candidates = current.get("extraction_worklist")
         if isinstance(extraction_candidates, list):
-            items.extend(
-                _mapping_items("extraction_candidate", extraction_candidates)
-            )
+            for candidate in extraction_candidates:
+                if not isinstance(candidate, Mapping):
+                    continue
+                item = {"kind": "extraction_candidate", **_compact_mapping(candidate)}
+                # C's legacy ast_ncss field holds meaningful lines. Expose the
+                # existing estimate with its actual unit; never change scoring.
+                count = candidate.get("ast_ncss")
+                if _guard_language(current) == "c" and isinstance(count, int) and count > 0:
+                    item["meaningful_line_count"] = count
+                items.append(item)
     elif smell == "nested_complexity":
         branches = current.get("complexity_worklist")
         if isinstance(branches, list):
@@ -917,8 +933,50 @@ def _next_action(
             return (
                 "preserve the resolved parameter-object declarations and "
                 "migrate every compiler-reported old-argument caller, mock, "
-                "generated test, and amalgamated copy; do not restore the "
-                "frozen old parameter group"
+                "generated test, and amalgamated copy. Follow the first error's "
+                "candidate-signature notes across all diagnostics for that signature family. "
+                "Distinguish concrete holder construction from typed per-field test matchers; "
+                "preserve wildcard and exact constraints. Check defaults, conversions "
+                "and template deduction. Keep assertions "
+                "and fix the generator when it owns the failing calls; do not restore "
+                "the frozen old parameter group"
+            )
+        if smell == "long_method" and language == "c":
+            return (
+                "preserve the resolved extraction. Read the linked full build log because its "
+                "shortened summary may hide the first compiler error. Check helper prototype, "
+                "definition and call together for linkage, types and moved locals. An unused caller "
+                "local plus an undeclared helper local signals one incomplete data-flow move: keep "
+                "the value in its real owner and pass or return it explicitly. Repair the "
+                "declaration-definition-call family in one edit; preserve error/cleanup behavior "
+                "and avoid global state"
+            )
+        if smell == "feature_envy" and language == "c":
+            return (
+                "preserve the resolved receiver operation. For every compiler-named helper, "
+                "find its declarations, definition and call sites, then fix that whole symbol "
+                "family in one edit. Update the existing definition instead of adding a duplicate; "
+                "match static linkage, return type and parameters before retrying verification. "
+                "Read the linked full build log instead of relying on its shortened summary; when "
+                "the summary ends at the linker, use the preceding undefined-reference diagnostics "
+                "to repair the complete missing-symbol family. "
+                "After a test failure, treat the candidate as the cause unless the controller "
+                "explicitly reports inconclusive same-candidate confirmation. Read the linked test "
+                "source and log, map the first failed behavior to the changed operation, and compare "
+                "its return, callback, output write, state mutation, storage lifetime and cleanup "
+                "order with the original. Do not run a manual build/test, use git stash, dismiss a "
+                "same-subsystem test as environmental, or repeat project verification without a "
+                "production edit. Do not add persistent fields to another struct to cache receiver "
+                "state; restore its original storage owner and move behavior instead. If that "
+                "behavior repair reopens a small Guard gap, keep the behavior repair and close the "
+                "gap with a different coherent receiver operation"
+            )
+        if smell == "feature_envy" and language == "cpp":
+            return (
+                "preserve the resolved receiver operation. At the first compiler error, check "
+                "the moved code's original field/local bindings, helper scope, visible "
+                "declarations, actual enum members, dependent types and const-qualified calls. "
+                "Fix that dependency across declaration, definition and caller before retrying"
             )
         if smell == "long_parameter_list" and language in {"c", "cpp"}:
             return (
@@ -929,6 +987,30 @@ def _next_action(
             )
         return "preserve the resolved source structure and repair only the reported semantic or build/test regression"
     if smell == "long_method":
+        if _guard_language(current) == "c":
+            boundary = next(
+                (item["passing_max"] for item in objectives if "passing_max" in item),
+                "the supplied passing_max",
+            )
+            batch = (
+                "When the deficit spans more than one independent top-level phase, implement a "
+                "bounded batch of at most three preselected non-overlapping extractions, inspect "
+                "each helper/call boundary, then call smell_verify once. "
+            )
+            return _with_priority_item(
+                f"reduce the frozen C function by at least {remaining} net meaningful lines to <= {boundary}; "
+                "count nonblank lines excluding comments, not AST statements. "
+                "plan complete slices whose combined net removal covers that budget, including "
+                "replacement calls and cleanup, and leave several meaningful lines of margin "
+                "instead of aiming exactly at the boundary. "
+                + batch
+                + "Start with a substantial complete loop or branch. Anchor each cohesive extraction to the "
+                "current declaration; inspect the diff and function boundaries, keeping one "
+                "original declaration and passing moved locals explicitly. Preserve error returns "
+                "and cleanup order. Formatting is not reduction",
+                worklist,
+                {"extraction_candidate"},
+            )
         return _with_priority_item(
             f"extract cohesive blocks totaling at least {remaining} AST-NCSS from the frozen method, then remove obsolete wrappers",
             worklist,
@@ -949,6 +1031,39 @@ def _next_action(
                 f"flatten the {branch_count}-branch else-if ladder into early-return handlers or one explicit dispatch so it no longer contributes nested if depth; do not merely extract branch bodies while leaving the ladder intact",
                 worklist,
                 {"else_if_ladder"},
+            )
+        if _guard_language(current) == "c":
+            current_depth = next(
+                (item["current"] for item in objectives if "current" in item),
+                "the current maximum",
+            )
+            boundary = next(
+                (item["passing_max"] for item in objectives if "passing_max" in item),
+                "the supplied passing_max",
+            )
+            cut_depth = int(boundary) + 1 if isinstance(boundary, (int, float)) else None
+            boundary_items = sorted(
+                (
+                    item for item in worklist
+                    if str(item.get("kind") or "") in {"complexity_branch", "else_if_ladder"}
+                    and cut_depth is not None
+                    and item.get("nesting_depth") == cut_depth
+                ),
+                key=lambda item: -(
+                    int(item.get("end_line") or 0) - int(item.get("begin_line") or 0)
+                ),
+            )
+            prioritized = [*boundary_items, *worklist]
+            cut = f" at control depth {cut_depth}" if cut_depth is not None else " at the first control beyond the passing boundary"
+            return _with_priority_item(
+                f"reduce the frozen C function's maximum nesting from {current_depth} to <= {boundary}. "
+                f"For every path tied at the current maximum, cut the path{cut}: use a guard exit "
+                "when cleanup permits, otherwise extract that complete control subtree with explicit "
+                "inputs, outputs, error propagation and cleanup. Changing only one tied path cannot "
+                "lower the Guard, and extracting only the deepest leaf usually leaves the same maximum. "
+                "Re-read all changed exits, then call smell_verify once after the coherent edit",
+                prioritized,
+                {"complexity_branch", "else_if_ladder"},
             )
         return _with_priority_item(
             f"remove at least {remaining} complexity points from the highest-contributing nested branches using guard clauses or cohesive extraction",
@@ -1010,6 +1125,62 @@ def _next_action(
                 f"{access_summary}"
             )
             return action
+        if language in {"c", "cpp"}:
+            budgets = _feature_envy_metric_budget(current)
+            routes = "; OR ".join(
+                f"{item['metric']}: {item['current']} -> <= {item['passing_max']} "
+                f"(reduce {item['required_reduction']} receiver accesses)"
+                for item in budgets
+            )
+            action = (
+                f"close one cohesive operation on the frozen receiver {receiver}. "
+                "Preserve field object bindings, branch-specific returns and effect order. "
+                "Avoid per-access wrappers or copied state. Verify before expanding the migration. "
+            )
+            if language == "c":
+                smallest_gap = min(
+                    (item["required_reduction"] for item in budgets),
+                    default=None,
+                )
+                gap_text = (
+                    f" Cover at least {_compact_number(smallest_gap)} residual accesses;"
+                    if smallest_gap is not None
+                    else ""
+                )
+                action = (
+                    f"Move one substantial complete operation on receiver {receiver} into one helper, "
+                    "call it once, and remove the old body."
+                    f"{gap_text} combine clusters only within the same operation. Preserve aliases, "
+                    "returns, error/state writes and effect order; keep unrelated dispatch, loops and cleanup "
+                    "in the caller. Move behavior, not receiver storage; use no copied state, output redirection, "
+                    "per-access wrappers, or one helper per branch or case. "
+                )
+                action += (
+                    "Continue until the finding is absent. The ratio route is a current-snapshot estimate; "
+                    "verify after each operation. "
+                )
+                if smallest_gap is not None and smallest_gap <= 16:
+                    action += (
+                        "This is an endgame-sized residual gap: preserve the current passing behavior "
+                        "and existing helpers, enumerate the remaining receiver expressions, and move "
+                        "one complete residual access family. Do not add persistent state, redesign "
+                        "earlier operations, or keep an edit that increases the smallest gap; undo only "
+                        "that worsening edit and finish from the prior best structure. "
+                    )
+                if current.get("exact_relocation_detected") is True:
+                    action = (
+                        "Use the Guard-reported current region because it follows the moved body. "
+                        + action
+                    )
+            if language == "cpp":
+                action += (
+                    "Check dependent typename/template syntax and const-qualified APIs at the first call. "
+                )
+            if language == "c" and routes:
+                action += f"Meet one Guard route: {routes}. "
+            elif language != "c":
+                action += f"Meet one Guard route: {routes}" if routes else "Use reported residual accesses"
+            return _with_priority_item(action, worklist, {"receiver_access", "receiver_cluster"})
         action = (
             f"reduce the frozen envy_access_diff from {_compact_number(diff) if diff is not None else 'its current value'} "
             f"to <= {boundary} by closing the {receiver} collaboration as one receiver-owned operation or one independent workflow; "
@@ -1023,10 +1194,18 @@ def _next_action(
             if remaining is not None and remaining > 0
             else "the next complete occurrence family"
         )
-        return _with_data_clumps_candidates(
-            f"migrate {budget} from the frozen group, one complete semantic family at a time, to one cohesive typed holder; update its production callers and method references, then remove old-group wrappers",
-            worklist,
-        )
+        action = f"migrate {budget} from the frozen group, one complete semantic family at a time, to one cohesive typed holder; update its production callers and method references, then remove old-group wrappers"
+        if _guard_language(current) == "cpp":
+            action = (
+                f"migrate {budget} to one typed holder, one complete signature family at a time. "
+                "Map declarations, overrides, concrete callers, mock expectations and maintained "
+                "generated copies before editing; search by function name as well as old arity. "
+                "Migrate these together, using concrete values for holders and typed field matchers "
+                "for test expectations. Preserve ownership, conversions and assertions; "
+                "read-only input does not require an rvalue reference. Remove old-group wrappers "
+                "and verify before starting another family"
+            )
+        return _with_data_clumps_candidates(action, worklist)
     if smell == "code_clone_type1":
         return _with_priority_item(
             "redirect both frozen clone endpoints to one shared implementation and remove both duplicate bodies; do not perturb or relocate tokens",
@@ -1184,6 +1363,26 @@ def _mapping_items(kind: str, values: Iterable[Any]) -> list[dict[str, Any]]:
     return result
 
 
+def _feature_envy_access_items(
+    values: Iterable[Any],
+    *,
+    include_cluster_size: bool,
+) -> list[dict[str, Any]]:
+    """Keep C edit-size evidence without changing other language plans."""
+    source_values = [value for value in values if isinstance(value, Mapping)]
+    result = _mapping_items("receiver_access", source_values)
+    if not include_cluster_size:
+        return result
+    for item, source in zip(result, source_values):
+        access_count = source.get("access_count")
+        if isinstance(access_count, int) and access_count > 0:
+            item["access_count"] = access_count
+        members = source.get("members")
+        if isinstance(members, list):
+            item["members"] = [str(value) for value in members[:8] if str(value)]
+    return result
+
+
 def _god_class_cluster_item(value: Mapping[str, Any]) -> dict[str, Any]:
     fields = value.get("fields")
     shared_context_fields = value.get("shared_context_fields")
@@ -1321,6 +1520,9 @@ def _with_priority_item(
     ast_ncss = item.get("ast_ncss")
     if isinstance(ast_ncss, int) and ast_ncss > 0:
         parts.append(f"candidate AST-NCSS {ast_ncss}")
+    meaningful_lines = item.get("meaningful_line_count")
+    if isinstance(meaningful_lines, int) and meaningful_lines > 0:
+        parts.append(f"candidate meaningful lines {meaningful_lines}")
     nesting_depth = item.get("nesting_depth")
     if isinstance(nesting_depth, int) and nesting_depth > 0:
         parts.append(f"nesting depth {nesting_depth}")

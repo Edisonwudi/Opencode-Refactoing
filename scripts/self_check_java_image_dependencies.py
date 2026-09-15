@@ -77,7 +77,7 @@ def check_dataset_snapshot_contract() -> None:
     assert "org.opencontainers.refactor.base-environment-image=" in dockerfile
     assert (
         "ARG DELIVERY_IMAGE_TAG="
-        "opencode-java-refactor-env:0.1.3-project-full-unified-v3"
+        "opencode-java-refactor-env:latest"
         in dockerfile
     )
     assert 'org.opencontainers.refactor.agent-source-mode="mounted-readonly"' in dockerfile
@@ -98,7 +98,9 @@ def check_dataset_snapshot_contract() -> None:
     )
     assert "COPY .opencode/" not in dockerfile
     assert "COPY runtime/python/" not in dockerfile
-    assert "COPY scripts/" not in dockerfile
+    metadata_helper = "COPY scripts/update_project_revision_metadata.py /tmp/update_project_revision_metadata.py"
+    assert "COPY scripts/" not in dockerfile.replace(metadata_helper, "")
+    assert "rm -rf /tmp/project-full-patches /tmp/update_project_revision_metadata.py" in dockerfile
     assert (
         'ENTRYPOINT ["/usr/local/bin/run-mounted-opencode-agent"]'
         in dockerfile
@@ -167,11 +169,12 @@ def check_dataset_snapshot_contract() -> None:
         "commons-io-url-fixture.patch",
         "commons-text-url-fixture.patch",
         "h2-feature-envy-focused-oracles.patch",
+        "stirling-pdf-test-certificates.patch",
         "tika-feature-envy-focused-oracles.patch",
     }
     assert {path.name for path in patch_dir.glob("*.patch")} == expected_patches
     for patch_name in expected_patches:
-        assert patch_name in source_fix_dockerfile
+        assert patch_name in (dockerfile if patch_name == "stirling-pdf-test-certificates.patch" else source_fix_dockerfile)
         patch_text = (patch_dir / patch_name).read_text(encoding="utf-8")
         assert "@Ignore" not in patch_text
         assert "@Disabled" not in patch_text
@@ -179,7 +182,35 @@ def check_dataset_snapshot_contract() -> None:
     assert "h2-feature-envy-focused-oracles.patch" in source_fix_dockerfile
     assert "tika-feature-envy-focused-oracles.patch" in source_fix_dockerfile
     assert "canal-feature-envy-focused-oracle.patch" in source_fix_dockerfile
-    assert "canal-1.1.8 commons-text commons-io h2database tika" in source_fix_dockerfile
+    assert "stirling-pdf-test-certificates.patch" in dockerfile
+    assert '--source-image-tag "${DELIVERY_IMAGE_TAG}" Stirling-PDF-v2.1.5' in dockerfile
+    assert "f945cc7dc6fb152a59f49a803e9c7a95ec567ae1" in dockerfile
+    assert "--manifest /opt/opencode-runtime/project-revisions.json" in dockerfile
+    stirling_certificate_paths = {
+        "app/core/src/test/resources/certs/test-cert.cer",
+        "app/core/src/test/resources/certs/test-cert.crt",
+        "app/core/src/test/resources/certs/test-cert.der",
+        "app/core/src/test/resources/certs/test-cert.jks",
+        "app/core/src/test/resources/certs/test-cert.p12",
+        "app/core/src/test/resources/certs/test-cert.pem",
+        "app/core/src/test/resources/certs/test-cert.pfx",
+        "app/core/src/test/resources/certs/test-key.key",
+        "app/core/src/test/resources/certs/test-key.pem",
+    }
+    stirling_patch = (
+        patch_dir / "stirling-pdf-test-certificates.patch"
+    ).read_text(encoding="utf-8")
+    stirling_patch_paths = {
+        match.group(1)
+        for match in re.finditer(
+            r"^diff --git a/(\S+) b/\S+$", stirling_patch, re.MULTILINE
+        )
+    }
+    assert stirling_patch_paths == stirling_certificate_paths
+    for certificate_path in sorted(stirling_certificate_paths):
+        assert f"    {certificate_path} \\" in dockerfile or (
+            f"    {certificate_path}; \\" in dockerfile
+        )
     h2_patch = (patch_dir / "h2-feature-envy-focused-oracles.patch").read_text(
         encoding="utf-8"
     )

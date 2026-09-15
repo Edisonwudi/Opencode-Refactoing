@@ -498,6 +498,12 @@ def _assert_project_runners(temp: Path) -> None:
 
 
 def main() -> int:
+    import yaml
+    overlay = yaml.safe_load((ROOT / "runtime/python/smell_core/defaults/projects.runtime-overrides.yaml").read_text())
+    cjson = next(p for p in overlay["projects"] if p["root"] == "/opt/projects/c/cJSON")
+    assert "--timeout 20" in cjson["test"]["script"]
+    assert "--output-junit" in cjson["test"]["script"]
+    assert " -R " not in cjson["test"]["script"]
     c_dependency_layer = (
         ROOT / "docker" / "c-refactor-delivery" / "Dockerfile.project-test-dependencies"
     )

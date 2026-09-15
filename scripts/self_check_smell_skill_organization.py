@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import csv
 import re
 from pathlib import Path
 
@@ -198,6 +199,22 @@ for smell in GENERIC_SMELLS:
 
 plugin_text = (ROOT / ".opencode" / "plugins" / "smell.ts").read_text(encoding="utf-8")
 require("smell-repair-<task-smell-with-hyphens> semantic skill and idea-refactor-cli backend skill" in plugin_text, "controller still advertises the old IDEA-only route")
+
+# Worked examples must not hand an evaluated target's concrete edit to the model.
+# Compare target locations, rather than maintaining a list of known sample IDs.
+for reference in IDEA.glob("*.yaml"):
+    locations = set(re.findall(
+        r'file="([^"]+)"[^\n]*?\bline=(\d+)', reference.read_text(encoding="utf-8"),
+    ))
+    for dataset in (ROOT / "dataset" / "java").rglob(reference.stem + ".csv"):
+        with dataset.open(encoding="utf-8-sig", newline="") as stream:
+            for row in csv.DictReader(stream):
+                location = row.get("location", "")
+                line = re.search(r'(?:\|line=|:line=)(\d+)', location)
+                if line:
+                    require(not any(file in location and number == line[1]
+                                    for file, number in locations),
+                            f"IDEA example overlaps evaluated target: {reference.name}: {location}")
 
 if failures:
     for failure in failures:

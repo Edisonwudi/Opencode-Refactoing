@@ -14,6 +14,7 @@ from run_nonjava_verification_replay_matrix import (  # noqa: E402
     _ccache_volume_name,
     _compiler_cache_manifest,
     _docker_runtime_args,
+    _docker_compiler_cache_args,
 )
 
 
@@ -35,6 +36,9 @@ def main() -> int:
     assert _ccache_volume_name(image, "c", root) != volume
     assert _ccache_volume_name(image, "cpp", "/opt/projects/cpp/yaml-cpp") != volume
 
+    online_cache = _docker_compiler_cache_args(image=image, language="cpp", canonical_project_root=root)
+    assert "--network" not in online_cache
+    assert _docker_compiler_cache_args(image=image, language="python", canonical_project_root=root) == []
     args = _docker_runtime_args(
         image=image,
         language="cpp",
@@ -116,7 +120,7 @@ def main() -> int:
         'export CCACHE_DIR="${CCACHE_DIR:-/tmp/refactoragent-ccache}"'
     )
     assert "export CCACHE_DIR=/tmp/refactoragent-ccache" not in overlay
-    assert overlay.count(inherited_dir) == 8, overlay.count(inherited_dir)
+    assert overlay.count(inherited_dir) == 10, overlay.count(inherited_dir)
 
     entrypoint = (
         ROOT / "docker" / "java-refactor-delivery" / "entrypoint.sh"

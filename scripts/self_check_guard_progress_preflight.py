@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Adversarial checks for the source-only cheap Guard progress gate."""
+"""Adversarial checks for source Guard outcomes and scoped compiler feedback."""
 from __future__ import annotations
 
 import json
@@ -32,6 +32,7 @@ def _run_case(
     candidate_revision: str = "",
     focused_preflight_declared: bool = False,
     verification_mode: str = "project_full",
+    diagnostic_status: str = "FAILED",
 ) -> dict[str, object]:
     outcome = guard_outcome or ("passed" if source_guard_passed else "remains")
     resolved = SimpleNamespace(
@@ -85,6 +86,8 @@ def _run_case(
     original_checkpoint = smell_bridge._checkpoint_context
     original_guards = smell_bridge.run_smell_guards
     original_build = smell_bridge.run_build_test_guard
+    original_focused = smell_bridge.cmd_focused_preflight_progress
+    focused_calls: list[bool] = []
     original_snapshot = smell_bridge._snapshot_project
     project_full_calls: list[bool] = []
     snapshot_calls: list[bool] = []
@@ -105,6 +108,10 @@ def _run_case(
             project_full_calls.append(True)
             raise AssertionError("cheap Guard progress must not run project_full")
 
+        def _focused(_args):
+            focused_calls.append(True)
+            return {"status": diagnostic_status, "message": "Source/target.cpp:42: error: quote is not captured"}
+        smell_bridge.cmd_focused_preflight_progress = _focused
         smell_bridge.run_build_test_guard = _unexpected_project_full
         smell_bridge._snapshot_project = lambda *_args, **_kwargs: (
             snapshot_calls.append(True)
@@ -120,7 +127,14 @@ def _run_case(
         smell_bridge.run_smell_guards = original_guards
         smell_bridge.run_build_test_guard = original_build
         smell_bridge._snapshot_project = original_snapshot
+        smell_bridge.cmd_focused_preflight_progress = original_focused
 
+    expect_focused = (
+        guard_reason == "CURRENT_SOURCE_PARSE_UNRESOLVED" and outcome == "unresolved"
+        and language in {"python", "c", "cpp"}
+        and verification_mode == "project_full" and focused_preflight_declared
+    )
+    assert focused_calls == ([True] if expect_focused else []), focused_calls
     assert project_full_calls == [], project_full_calls
     assert snapshot_calls == [], snapshot_calls
     assert checkpoint_persist_modes == [False], checkpoint_persist_modes
@@ -249,6 +263,65 @@ def main() -> None:
         "kind": "source_syntax",
         "code": "CURRENT_SOURCE_PARSE_UNRESOLVED",
     }, parse_unresolved
+
+    for passed in (True, False):
+        damaged_cpp_envy = _run_case(
+            language="cpp", smell="feature_envy", budget={},
+            source_guard_passed=passed,
+            semantic_regressions=["TARGET_SYNTAX_RECOVERY_REGRESSION"],
+        )
+        assert damaged_cpp_envy["repairable_source_error"] is False
+        assert damaged_cpp_envy["source_guard_passed"] is passed
+        assert damaged_cpp_envy["guard_unresolved_count"] == 0
+
+    # Real unresolved targets remain blocked; compiler diagnostics are feedback only.
+    for language, smell, mode in (
+        ("cpp", "feature_envy", "project_full"),
+        ("cpp", "data_clumps", "project_full"),
+        ("java", "feature_envy", "project_full"),
+        ("c", "feature_envy", "project_full"),
+        ("python", "feature_envy", "project_full"),
+        ("cpp", "feature_envy", "sample_optimized"),
+    ):
+        for diagnostic_status in ("FAILED", "READY"):
+            feedback = _run_case(
+                language=language, smell=smell, verification_mode=mode,
+                budget={}, source_guard_passed=False, guard_outcome="unresolved",
+                guard_reason="CURRENT_SOURCE_PARSE_UNRESOLVED",
+                focused_preflight_declared=True, diagnostic_status=diagnostic_status,
+            )
+            assert feedback["ready_for_project_full"] is False
+            if language in {"python", "c", "cpp"} and mode == "project_full":
+                assert "Source/target.cpp:42" in feedback["source_guard_feedback"]["blocker"]["message"]
+                if diagnostic_status == "READY":
+                    assert "target is still unresolved" in feedback["next_action"]
+                else:
+                    assert "quote is not captured" in feedback["next_action"]
+            else:
+                assert "Source/target.cpp:42" not in feedback["next_action"]
+
+    # The same diagnostic must not change unrelated language/smell/mode paths.
+    for language, smell, mode in (
+        ("c", "feature_envy", "project_full"),
+        ("java", "feature_envy", "project_full"),
+        ("python", "feature_envy", "project_full"),
+        ("cpp", "data_clumps", "project_full"),
+        ("cpp", "mysterious_name", "project_full"),
+        ("cpp", "feature_envy", "sample_optimized"),
+    ):
+        unchanged = _run_case(
+            language=language, smell=smell, budget={},
+            source_guard_passed=True, verification_mode=mode,
+            semantic_regressions=["TARGET_SYNTAX_RECOVERY_REGRESSION"],
+        )
+        assert unchanged["ready_for_project_full"] is True
+        assert unchanged["repairable_source_error"] is False
+    for regressions in ([], ["UNRELATED_CONTRACT_DIAGNOSTIC"]):
+        healthy_cpp_envy = _run_case(
+            language="cpp", smell="feature_envy", budget={},
+            source_guard_passed=True, semantic_regressions=regressions,
+        )
+        assert healthy_cpp_envy["ready_for_project_full"] is True
 
     revisioned = _run_case(
         language="python",

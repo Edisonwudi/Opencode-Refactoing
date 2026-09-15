@@ -15,7 +15,7 @@ projects:
         /opt/python-envs/airflow/bin/python -c \
           'import hashlib, pathlib, tomllib; root=pathlib.Path("."); data=tomllib.loads((root/"pyproject.toml").read_text()); members=data["tool"]["uv"]["workspace"]["members"]; files=sorted(root/p/name for p in members if p.startswith("providers/") for name in ("pyproject.toml", "provider.yaml")); digest=hashlib.sha256(); [digest.update(p.read_bytes()) for p in files]; (root/"generated/provider_dependencies.json.sha256sum").write_text(digest.hexdigest())'
         PYTHONPATH="airflow-core/src:devel-common/src:airflow-core/tests" \
-          /opt/python-envs/airflow/bin/python -m compileall -q \
+          /opt/python-envs/airflow/bin/python -m compileall -q -j "${SMELL_BUILD_JOBS:-1}" \
           -x '(^|.*/)(tests?|test_[^/]*)/.*' \
           airflow-core/src/airflow devel-common/src/tests_common
     test:
@@ -34,7 +34,7 @@ projects:
         cd "${project_root}"
         /opt/python-envs/dagster/bin/python -m pip check
         PYTHONPATH="python_modules/dagster:python_modules/dagster-graphql" \
-          /opt/python-envs/dagster/bin/python -m compileall -q \
+          /opt/python-envs/dagster/bin/python -m compileall -q -j "${SMELL_BUILD_JOBS:-1}" \
           -x '(^|.*/)(tests?|test_[^/]*)/.*' \
           python_modules/dagster/dagster \
           python_modules/dagster-graphql/dagster_graphql
@@ -52,7 +52,7 @@ projects:
       script: |
         cd "${project_root}"
         /opt/python-envs/dask/bin/python -m pip check
-        PYTHONPATH=. /opt/python-envs/dask/bin/python -m compileall -q \
+        PYTHONPATH=. /opt/python-envs/dask/bin/python -m compileall -q -j "${SMELL_BUILD_JOBS:-1}" \
           -x '(^|.*/)(tests?|test_[^/]*)/.*' dask
     test:
       command: null
@@ -66,7 +66,7 @@ projects:
       script: |
         cd "${project_root}"
         /opt/python-envs/dbt-core/bin/python -m pip check
-        PYTHONPATH=core /opt/python-envs/dbt-core/bin/python -m compileall -q \
+        PYTHONPATH=core /opt/python-envs/dbt-core/bin/python -m compileall -q -j "${SMELL_BUILD_JOBS:-1}" \
           -x '(^|.*/)(tests?|test_[^/]*)/.*' core/dbt
     test:
       command: null
@@ -81,7 +81,7 @@ projects:
       script: |
         cd "${project_root}"
         /opt/python-envs/django/bin/python -m pip check
-        PYTHONPATH=. /opt/python-envs/django/bin/python -m compileall -q \
+        PYTHONPATH=. /opt/python-envs/django/bin/python -m compileall -q -j "${SMELL_BUILD_JOBS:-1}" \
           -x '(^|.*/)(tests?|test_[^/]*)/.*' django
     test:
       command: null
@@ -98,7 +98,7 @@ projects:
         /opt/python-envs/fsspec/bin/python -m pip check
         cp /opt/python-envs/fsspec/lib/python3.12/site-packages/fsspec/_version.py \
           fsspec/_version.py
-        PYTHONPATH=. /opt/python-envs/fsspec/bin/python -m compileall -q \
+        PYTHONPATH=. /opt/python-envs/fsspec/bin/python -m compileall -q -j "${SMELL_BUILD_JOBS:-1}" \
           -x '(^|.*/)(tests?|test_[^/]*)/.*' fsspec
     test:
       command: null
@@ -112,7 +112,7 @@ projects:
       script: |
         cd "${project_root}"
         /opt/python-envs/luigi/bin/python -m pip check
-        PYTHONPATH=. /opt/python-envs/luigi/bin/python -m compileall -q \
+        PYTHONPATH=. /opt/python-envs/luigi/bin/python -m compileall -q -j "${SMELL_BUILD_JOBS:-1}" \
           -x '(^|.*/)(tests?|test_[^/]*)/.*' luigi
     test:
       command: null
@@ -126,7 +126,7 @@ projects:
       script: |
         cd "${project_root}"
         /opt/python-envs/mlflow/bin/python -m pip check
-        PYTHONPATH=. /opt/python-envs/mlflow/bin/python -m compileall -q \
+        PYTHONPATH=. /opt/python-envs/mlflow/bin/python -m compileall -q -j "${SMELL_BUILD_JOBS:-1}" \
           -x '(^|.*/)(tests?|test_[^/]*)/.*' mlflow
     test:
       command: null
@@ -141,7 +141,7 @@ projects:
       script: |
         cd "${project_root}"
         /opt/python-envs/poetry/bin/python -m pip check
-        PYTHONPATH=src /opt/python-envs/poetry/bin/python -m compileall -q \
+        PYTHONPATH=src /opt/python-envs/poetry/bin/python -m compileall -q -j "${SMELL_BUILD_JOBS:-1}" \
           -x '(^|.*/)(tests?|test_[^/]*)/.*' src/poetry
     test:
       command: null
@@ -159,7 +159,7 @@ projects:
         /opt/python-envs/prefect/bin/python -m pip check
         cp /opt/python-envs/prefect/lib/python3.12/site-packages/prefect/_build_info.py \
           src/prefect/_build_info.py
-        PYTHONPATH=src /opt/python-envs/prefect/bin/python -m compileall -q \
+        PYTHONPATH=src /opt/python-envs/prefect/bin/python -m compileall -q -j "${SMELL_BUILD_JOBS:-1}" \
           -x '(^|.*/)(tests?|test_[^/]*)/.*' src/prefect
     test:
       command: null
@@ -179,7 +179,7 @@ projects:
         /opt/python-envs/pytest/bin/python -m pip check
         cp /opt/python-envs/pytest/lib/python3.12/site-packages/_pytest/_version.py \
           src/_pytest/_version.py
-        PYTHONPATH=src /opt/python-envs/pytest/bin/python -m compileall -q \
+        PYTHONPATH=src /opt/python-envs/pytest/bin/python -m compileall -q -j "${SMELL_BUILD_JOBS:-1}" \
           -x '(^|.*/)(tests?|test_[^/]*)/.*' src/_pytest
     test:
       command: null
@@ -202,7 +202,7 @@ projects:
           python/ray/core/generated
         cp -a /opt/python-envs/ray/lib/python3.12/site-packages/ray/thirdparty_files \
           python/ray/thirdparty_files
-        PYTHONPATH=python /opt/python-envs/ray/bin/python -m compileall -q \
+        PYTHONPATH=python /opt/python-envs/ray/bin/python -m compileall -q -j "${SMELL_BUILD_JOBS:-1}" \
           -x '(^|.*/)(tests?|test_[^/]*)/.*' python/ray
     test:
       command: null
@@ -220,7 +220,7 @@ projects:
       script: |
         cd "${project_root}"
         /opt/python-envs/requests/bin/python -m pip check
-        PYTHONPATH=src /opt/python-envs/requests/bin/python -m compileall -q \
+        PYTHONPATH=src /opt/python-envs/requests/bin/python -m compileall -q -j "${SMELL_BUILD_JOBS:-1}" \
           -x '(^|.*/)(tests?|test_[^/]*)/.*' src/requests
     test:
       command: null
@@ -236,7 +236,7 @@ projects:
       script: |
         cd "${project_root}"
         /opt/python-envs/salt/bin/python -m pip check
-        PYTHONPATH=. /opt/python-envs/salt/bin/python -m compileall -q \
+        PYTHONPATH=. /opt/python-envs/salt/bin/python -m compileall -q -j "${SMELL_BUILD_JOBS:-1}" \
           -x '(^|.*/)(tests?|test_[^/]*)/.*' salt
     test:
       command: null
@@ -251,7 +251,7 @@ projects:
       script: |
         cd "${project_root}"
         /opt/python-envs/scrapy/bin/python -m pip check
-        PYTHONPATH=. /opt/python-envs/scrapy/bin/python -m compileall -q \
+        PYTHONPATH=. /opt/python-envs/scrapy/bin/python -m compileall -q -j "${SMELL_BUILD_JOBS:-1}" \
           -x '(^|.*/)(tests?|test_[^/]*)/.*' scrapy
     test:
       command: null
@@ -268,7 +268,7 @@ projects:
       script: |
         cd "${project_root}"
         /opt/python-envs/tornado/bin/python -m pip check
-        PYTHONPATH=. /opt/python-envs/tornado/bin/python -m compileall -q \
+        PYTHONPATH=. /opt/python-envs/tornado/bin/python -m compileall -q -j "${SMELL_BUILD_JOBS:-1}" \
           -x '(^|.*/)(tests?|test_[^/]*)/.*' tornado
     test:
       command: null
@@ -286,7 +286,7 @@ projects:
       script: |
         cd "${project_root}"
         /opt/python-envs/yt-dlp/bin/python -m pip check
-        PYTHONPATH=. /opt/python-envs/yt-dlp/bin/python -m compileall -q \
+        PYTHONPATH=. /opt/python-envs/yt-dlp/bin/python -m compileall -q -j "${SMELL_BUILD_JOBS:-1}" \
           -x '(^|.*/)(tests?|test_[^/]*)/.*' yt_dlp
     test:
       command: null
@@ -316,7 +316,7 @@ projects:
         mkdir -p "${report_dir}"
         rm -f "${report}"
         ctest --test-dir "${project_root}/build-refactoragent" \
-          --output-on-failure --no-tests=error --output-junit "${report}"
+          --timeout 20 --output-on-failure --no-tests=error --output-junit "${report}"
   - root: /opt/projects/c/git
     shell_timeout: 1500
     build:
@@ -587,6 +587,18 @@ projects:
           -E '^ApprovalTests$' --output-on-failure --no-tests=error
   - root: /opt/projects/cpp/CMake
     shell_timeout: 1500
+    focused_preflight:
+      command: null
+      script: |
+        cd "${project_root}"
+        build_dir="${project_root}/build-refactoragent"
+        cmake -S "${project_root}" -B "${build_dir}" -G Ninja \
+          -DCMake_TEST_INSTALL=OFF \
+          -DBUILD_TESTING=ON \
+          -DCMAKE_USE_OPENSSL=OFF \
+          -DCMAKE_BUILD_TYPE=Release
+        python3 /agent-src/scripts/build_changed_cmake_objects.py \
+          --project-root "${project_root}" --build-dir "${build_dir}"
     build:
       command: null
       script: |
@@ -864,6 +876,30 @@ projects:
           --output-on-failure --no-tests=error --output-junit "${report}"
   - root: /opt/projects/cpp/duckdb
     shell_timeout: 1500
+    focused_preflight:
+      command: null
+      script: |
+        cd "${project_root}"
+        build_dir="${project_root}/build-refactoragent"
+        cxx_extra_debug=-g0
+        export CCACHE_DIR="${CCACHE_DIR:-/tmp/refactoragent-ccache}"
+        export CCACHE_BASEDIR="${project_root}"
+        export CMAKE_C_COMPILER_LAUNCHER=ccache
+        export CMAKE_CXX_COMPILER_LAUNCHER=ccache
+        # Unity sources contain absolute includes; keep __FILE__ stable across isolated roots.
+        cxx_extra_debug="${cxx_extra_debug} -ffile-prefix-map=${project_root}=."
+        cmake -S "${project_root}" -B "${build_dir}" -G Ninja \
+          -DBUILD_EXTENSIONS='' \
+          -DDUCKDB_EXTENSION_CONFIGS='' \
+          -DBUILD_UNITTESTS=ON \
+          -DENABLE_UNITTEST_CPP_TESTS=OFF \
+          -DBUILD_SHELL=OFF \
+          -DCMAKE_BUILD_TYPE=Debug \
+          -DCXX_EXTRA_DEBUG="${cxx_extra_debug}" \
+          -DENABLE_SANITIZER=FALSE \
+          -DENABLE_UBSAN=0
+        python3 /agent-src/scripts/build_changed_cmake_objects.py \
+          --project-root "${project_root}" --build-dir "${build_dir}"
     build:
       command: null
       script: |
@@ -874,6 +910,13 @@ projects:
         if [ ! -f "${ready_stamp}" ]; then
           rm -rf "${build_dir}"
         fi
+        cxx_extra_debug=-g0
+        export CCACHE_DIR="${CCACHE_DIR:-/tmp/refactoragent-ccache}"
+        export CCACHE_BASEDIR="${project_root}"
+        export CMAKE_C_COMPILER_LAUNCHER=ccache
+        export CMAKE_CXX_COMPILER_LAUNCHER=ccache
+        # Unity sources contain absolute includes; keep __FILE__ stable across isolated roots.
+        cxx_extra_debug="${cxx_extra_debug} -ffile-prefix-map=${project_root}=."
         cmake -S "${project_root}" -B "${build_dir}" -G Ninja \
           -DBUILD_EXTENSIONS='' \
           -DDUCKDB_EXTENSION_CONFIGS='' \
@@ -881,7 +924,7 @@ projects:
           -DENABLE_UNITTEST_CPP_TESTS=OFF \
           -DBUILD_SHELL=OFF \
           -DCMAKE_BUILD_TYPE=Debug \
-          -DCXX_EXTRA_DEBUG=-g0 \
+          -DCXX_EXTRA_DEBUG="${cxx_extra_debug}" \
           -DENABLE_SANITIZER=FALSE \
           -DENABLE_UBSAN=0
         cmake --build "${build_dir}" --target duckdb \

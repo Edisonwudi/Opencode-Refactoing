@@ -183,12 +183,36 @@ MAVEN_OFFLINE_REPOSITORY="$tmp/absent-maven-repository" \
 bash "$delivery_entrypoint" self-check >"$tmp/self-check-java.log"
 grep -q 'Self-check Java toolchain prepared' "$tmp/self-check-java.log"
 
+# Non-Java images share this entrypoint for source mounting, but use their own
+# language toolchains. Their self-check must not require the Java delivery JDK.
+cat >"$fake_bin/node" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$JAVA_HOME" != "/opt/gumtree-jre" ]]; then
+  echo 'non-Java self-check changed JAVA_HOME' >&2
+  exit 1
+fi
+printf '%s\n' 'Non-Java self-check preserved its toolchain'
+EOF
+chmod +x "$fake_bin/node"
+
+JAVA_HOME=/opt/gumtree-jre \
+PATH="$fake_bin:/usr/local/bin:/usr/bin:/bin" \
+SELF_CHECK_JAVA_HOME="$tmp/absent-java-jdk" \
+DATASET_ROOT=/opt/dataset/smells/python \
+OPENCODE_AGENT_SOURCE= \
+MAVEN_OFFLINE_SETTINGS="$tmp/absent-maven-settings.xml" \
+MAVEN_OFFLINE_REPOSITORY="$tmp/absent-maven-repository" \
+bash "$delivery_entrypoint" self-check >"$tmp/self-check-nonjava.log"
+grep -q 'Non-Java self-check preserved its toolchain' "$tmp/self-check-nonjava.log"
+
 grep -q '^FROM ${DEPENDENCY_SOURCE_IMAGE} AS dependency_source$' "$dockerfile"
 grep -q '^FROM ${DEPENDENCY_CLOSURE_IMAGE} AS dependency_closure$' "$dockerfile"
 grep -q '^FROM ${BASE_ENV_IMAGE}$' "$dockerfile"
 grep -q '^ARG BASE_ENV_IMAGE=opencode-smell-opencode:0.1.0-amd64$' "$dockerfile"
 grep -q '^ARG DEPENDENCY_SOURCE_IMAGE=opencode-java-refactor-source:0.1.3-project-full-fixtures-v3$' "$dockerfile"
 grep -q '^ARG DEPENDENCY_CLOSURE_IMAGE=opencode-java-refactor-dependency-source:0.1.3-project-full-closure-v3$' "$dockerfile"
+grep -q '^ARG DELIVERY_IMAGE_TAG=opencode-java-refactor-env:latest$' "$dockerfile"
 grep -q 'COPY docker/mounted-source/entrypoint.sh /usr/local/bin/run-mounted-opencode-agent' "$dockerfile"
 grep -Fq 'required_files=(' "$entrypoint"
 grep -Fq '  .dockerignore' "$entrypoint"
@@ -215,7 +239,7 @@ grep -q 'COPY --from=dependency_source /opt/projects/ /opt/projects/' "$dockerfi
 grep -q 'test ! -e /opt/opencode-refactor' "$dockerfile"
 grep -q 'test ! -e /opt/idea' "$dockerfile"
 grep -q 'test ! -e /opt/idea-refactoring' "$dockerfile"
-if grep -Eq '^COPY (\.opencode|runtime/python|scripts|docker/java-refactor-delivery/entrypoint\.sh)' "$dockerfile"; then
+if grep -E '^COPY (\.opencode|runtime/python|scripts|docker/java-refactor-delivery/entrypoint\.sh)' "$dockerfile" | grep -Fv 'COPY scripts/update_project_revision_metadata.py /tmp/update_project_revision_metadata.py'; then
   echo "Environment image must not copy Agent source" >&2
   exit 1
 fi

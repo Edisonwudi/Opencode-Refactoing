@@ -40,6 +40,9 @@ docker load -i images/smell-refactor-env-java.tar.gz
 镜像 tag、归档文件和验收记录见 [`delivery/README.md`](delivery/README.md)。镜像均为
 `linux/amd64`；ARM 主机需要仿真运行或按对应 Dockerfile 重建。
 
+Java 日常运行统一使用 `opencode-java-refactor-env:latest`，后续环境更新替换同一标签。
+实验配置仍记录实际 image ID 和挂载源码；底层构建依赖与历史交付归档保留固定身份。
+
 ### 2. 安装本地依赖并自检源码
 
 ```bash
@@ -68,7 +71,7 @@ docker run --rm \
   --pull=never \
   --mount type=bind,src="$PWD",dst=/agent-src,readonly \
   --mount type=bind,src="$PWD/runs",dst=/runs \
-  opencode-java-refactor-env:0.1.3-project-full-unified-v3 \
+  opencode-java-refactor-env:latest \
   self-check
 ```
 
@@ -89,7 +92,7 @@ docker run --rm \
   --mount type=bind,src="$PWD",dst=/agent-src,readonly \
   --mount type=bind,src="$PWD/runs",dst=/runs \
   -e SMELL_OPENCODE_API_KEY \
-  opencode-java-refactor-env:0.1.3-project-full-unified-v3 \
+  opencode-java-refactor-env:latest \
   --dataset /agent-src/dataset/java/delivery_schema/mysterious_name.csv \
   --sample-id 8 \
   --model minimax/MiniMax-M2.7 \
@@ -115,7 +118,7 @@ Java 产品只注册 `java-refactor-agent`；不再解析旧 IDEA agent/runner �
 ```bash
 REPO_ROOT="$PWD"
 RUN_ROOT="$REPO_ROOT/runs/java-matrix-$(date +%Y%m%d-%H%M%S)"
-JAVA_IMAGE="${JAVA_IMAGE:-opencode-java-refactor-env:0.1.3-project-full-unified-v3}"
+JAVA_IMAGE="${JAVA_IMAGE:-opencode-java-refactor-env:latest}"
 PROJECTS_MANIFEST="$REPO_ROOT/docker/java-refactor-delivery/projects.java.docker.yaml"
 
 MATRIX_ARGS=(
@@ -223,7 +226,7 @@ docker run --rm \
   --mount type=bind,src="$PWD",dst=/agent-src,readonly \
   --mount type=bind,src="$PWD/runs",dst=/runs \
   -e SMELL_OPENCODE_API_KEY \
-  opencode-java-refactor-env:0.1.3-project-full-unified-v3 \
+  opencode-java-refactor-env:latest \
   --dataset /agent-src/dataset/java/delivery_schema/<smell>.csv \
   --sample-id <id> \
   --model minimax/MiniMax-M2.7 \

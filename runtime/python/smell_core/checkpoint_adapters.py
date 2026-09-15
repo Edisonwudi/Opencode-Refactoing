@@ -1251,7 +1251,21 @@ def _nested_complexity_worklist(
     end_line: int,
 ) -> list[dict[str, Any]]:
     """Return the deepest control nodes in the frozen non-Java function."""
-    controls = COMPLEXITY_NODE_TYPES.get(language, set())
+    # C's frozen Guard measures maximum nesting over these five control
+    # forms.  ``COMPLEXITY_NODE_TYPES`` also contains case labels for the
+    # broader complexity estimator; counting them here made the edit
+    # worklist disagree with the metric that decides acceptance.
+    controls = (
+        {
+            "if_statement",
+            "for_statement",
+            "while_statement",
+            "do_statement",
+            "switch_statement",
+        }
+        if language == "c"
+        else COMPLEXITY_NODE_TYPES.get(language, set())
+    )
     callable_types = FUNCTION_NODE_TYPES.get(language, set())
     candidates: list[dict[str, Any]] = []
     for function, _source_bytes in parse_function_nodes(file_path, language):

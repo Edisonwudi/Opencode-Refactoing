@@ -1,9 +1,20 @@
 # C route
 
 - Before editing, trace the target's control and data flow around candidate slices: inputs, outputs, pointer aliases, error codes, `errno`, labels, `goto` cleanup, callbacks, and allocation/release order.
-- Choose the smallest contiguous semantic slice with an explicit contract; do not assume a search or line range captures every effect without reading its branches and exits.
+- Before the first edit, outline complete loops or decision phases whose combined **net** removal covers the supplied reduction budget with several meaningful lines of margin. Record each phase's inputs, outputs and exits briefly. Start with a substantial contiguous phase that can be extracted safely; do not assume a search or line range captures every effect.
 - Extract a file-local helper when possible; use explicit parameters/results and a purpose-named result struct for genuine multi-output slices.
-- Preserve pointer aliasing, ownership, error codes, `errno`, labels, `goto` cleanup, and the exact order of allocation/release.
+- Anchor each edit to the current function declaration and its surrounding body, not a repeated return/cleanup fragment or old line numbers. After each extraction, inspect the diff and both function boundaries before another edit: the original declaration must remain unique, helpers must be at file scope with visible declarations, and every moved local must be a parameter or local of the helper. Repair a misplaced or duplicate declaration before further extraction.
+- Preserve pointer aliasing, ownership, error codes, `errno`, labels, `goto` cleanup, and the exact order of allocation/release. Trace each moved resource from initialization to first use and last use to cleanup, including early returns; initialization must not disappear when declarations stay in the caller.
 - Do not turn local state into unsafe globals or add many out-parameters that merely move the same complexity.
 - Keep callback-compatible or externally visible target signatures unchanged unless the selected route migrates their full production contract.
-- Extract one coherent slice, then re-read every changed exit and cleanup path and search for copied residual logic, unused helpers, or complexity merely relocated into a macro. Before calling `smell_verify`, run the nearest cheap compile or focused behavior check; verify once before the next extraction.
+- Extract one coherent slice. When a large deficit requires multiple independent top-level phases, implement at most three preselected non-overlapping extractions as one bounded edit. Before calling `smell_verify`, check every helper and call boundary, re-read every changed exit and cleanup path, and search for copied residual logic, unused helpers, or complexity merely relocated into a macro.
+
+- When the controller supplies a numeric edit budget, select coherent slices whose combined removal meets `required_reduction`; preserve the control/effect contract of each slice. If verification still reports the frozen finding, continue on the same frozen function using its remaining meaningful-line count and passing boundary. A smaller method is not yet a resolved finding.
+
+- Budget the **net** meaningful-line count reduction in the original function: subtract the replacement calls, result handling, branches and cleanup that remain from the statements moved out. Use the current Guard's supplied inclusive `passing_max`, not a remembered threshold or a visual line count. Prefer one complete loop or decision slice over repeated tiny extractions; do not sacrifice error/cleanup behavior to reach the boundary.
+
+- After the source Guard passes, read the linked full build log before editing. The shortened message may end with configure output or the final linker line. Start from the first source error or undefined symbol. Treat an unused caller local paired with an undeclared helper local as one incomplete data-flow move: keep the value in its real owner and pass or return it explicitly, updating prototype, definition and call together. Do not add global state.
+
+- The C Guard counts meaningful lines: nonblank lines after removing comments, not AST statements. Internal legacy `ast_ncss` fields carry this same count for this route. Keep normal formatting; compressing statements onto fewer lines is not a structural refactoring.
+
+Check policy: In a controller-managed, checkpoint-required `project_full` session, use `smell_verify` after a coherent edit; it returns source-only feedback until the Guard passes, then runs the configured build/tests. Do not invoke compilers or test runners manually there. Outside that protected session, run the nearest cheap compile or focused behavior check before `smell_verify`, following the frozen verification mode.

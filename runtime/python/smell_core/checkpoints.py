@@ -19,6 +19,7 @@ from .checkpoint_adapters import (
 )
 from .checkpoint_contract import CHECKPOINT_CONTRACT_VERSION, evaluate_checkpoint_contract
 from .config import interpolate_command_text
+from .controller_paths import is_controller_injected_untracked_path
 from .java_test_evidence import java_sample_test_evidence_contract
 from .resolution_plan import build_resolution_plan
 from .java.source_layout import JavaSourceLayout, discover_java_source_layout
@@ -667,7 +668,10 @@ def _changed_paths(root: Path, base_commit: str) -> list[str]:
             paths.update(line.strip() for line in result.stdout.splitlines() if line.strip())
     result = _run_git(root, ["ls-files", "--others", "--exclude-standard"])
     if result.returncode == 0:
-        paths.update(line.strip() for line in result.stdout.splitlines() if line.strip())
+        paths.update(
+            line.strip() for line in result.stdout.splitlines()
+            if line.strip() and not is_controller_injected_untracked_path(line.strip())
+        )
     return sorted(paths)
 
 

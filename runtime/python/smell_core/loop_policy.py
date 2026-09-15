@@ -15,6 +15,7 @@ from .verification_receipt import validate_formal_verification_receipt
 LOOP_MODES = {"off", "verify-failure"}
 FAILURE_GROUPS = {"smell", "compile", "test"}
 MAX_SMELL_VERIFY_CYCLES = 15
+MAX_CONFIGURED_SMELL_VERIFY_CYCLES = 30
 COMMAND_LOOP_STATE_VERSION = 7
 INITIAL_VERIFY_INSTRUCTION = "Call smell_verify now using the frozen command identity."
 CHECKPOINT_SMELLS = frozenset({
@@ -408,7 +409,7 @@ def _valid_transfer_policy(value: Any) -> Mapping[str, Any] | None:
     if (
         loop.get("mode") not in LOOP_MODES
         or not _state_integer(loop.get("max_smell_verify_cycles"))
-        or int(loop.get("max_smell_verify_cycles")) > MAX_SMELL_VERIFY_CYCLES
+        or int(loop.get("max_smell_verify_cycles")) > MAX_CONFIGURED_SMELL_VERIFY_CYCLES
         or not _state_integer(loop.get("no_progress_limit"), minimum=1)
         or int(loop.get("no_progress_limit")) > 5
         or not isinstance(groups, list)
@@ -759,10 +760,10 @@ def parse_command_policy(arguments: str) -> ResolvedCommandPolicy:
     parser.add_argument("--sample-deadline", type=int, default=1800)
     parsed = parser.parse_args(tokens)
 
-    if not 0 <= parsed.max_smell_verify_cycles <= MAX_SMELL_VERIFY_CYCLES:
+    if not 0 <= parsed.max_smell_verify_cycles <= MAX_CONFIGURED_SMELL_VERIFY_CYCLES:
         raise ValueError(
             "INVALID_LOOP_POLICY: --max-smell-verify-cycles must be between "
-            f"0 and {MAX_SMELL_VERIFY_CYCLES}"
+            f"0 and {MAX_CONFIGURED_SMELL_VERIFY_CYCLES}"
         )
     if not 1 <= parsed.loop_no_progress_limit <= 5:
         raise ValueError("INVALID_LOOP_POLICY: --loop-no-progress-limit must be between 1 and 5")

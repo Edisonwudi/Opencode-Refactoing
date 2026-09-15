@@ -10,6 +10,7 @@ from .analysis import (
     clone_normalized_tokens,
     extract_snippet,
     function_signatures_in_file,
+    function_snippets_in_file,
     source_snippet_boundary_complete,
     source_syntax_issue_witnesses,
     syntax_issue_witness_additions,
@@ -46,16 +47,18 @@ def _exact_body_candidates(
     frozen_body_tokens: tuple[str, ...],
 ) -> list[tuple[Any, Any, dict[str, Any]]]:
     candidates: list[tuple[Any, Any, dict[str, Any]]] = []
-    for signature in function_signatures_in_file(
-        target.file_path,
-        str(config.language),
-    ):
-        candidate_target = replace(
-            target,
-            method=signature.name,
-            line=signature.start_line,
+    language = str(config.language)
+    if language == "cpp":
+        pairs = function_snippets_in_file(target.file_path, language)
+    else:
+        pairs = (
+            (signature, extract_snippet(
+                replace(target, method=signature.name, line=signature.start_line),
+                language,
+            ))
+            for signature in function_signatures_in_file(target.file_path, language)
         )
-        snippet = extract_snippet(candidate_target, str(config.language))
+    for signature, snippet in pairs:
         if snippet is None or clone_normalized_tokens(
             snippet.body_text,
             str(config.language),

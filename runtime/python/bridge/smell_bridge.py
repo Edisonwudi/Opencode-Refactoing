@@ -58,6 +58,9 @@ from smell_core.loop_policy import (  # noqa: E402
     resolve_command_payload,
 )
 from smell_core.target_context import parse_target_context_json  # noqa: E402
+from smell_core.controller_paths import (  # noqa: E402
+    is_controller_injected_untracked_path as _is_controller_injected_untracked_path,
+)
 from smell_core.test_diagnostics import (  # noqa: E402
     compact_test_diagnostic_signature,
     failed_build_test_diagnostic_signature,
@@ -907,7 +910,7 @@ def cmd_capture_baseline(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def cmd_guard_progress(args: argparse.Namespace) -> dict[str, Any]:
-    """Evaluate the frozen source Guard without build/test or snapshots."""
+    """Evaluate the source Guard, using declared preflight for repairable errors."""
     resolved = _resolve(args)
     language = str(resolved.language or "").strip().lower()
     focused_preflight = getattr(resolved, "focused_preflight", None)
@@ -967,6 +970,11 @@ def cmd_guard_progress(args: argparse.Namespace) -> dict[str, Any]:
     checkpoint_payload = checkpoint if isinstance(checkpoint, dict) else {}
     guard_results = run_smell_guards(resolved, guard_context)
     source_guard_outcome = _aggregate_guard_outcome(guard_results)
+    resolution_plan = (
+        checkpoint_payload.get("resolution_plan")
+        if isinstance(checkpoint_payload.get("resolution_plan"), dict)
+        else {}
+    )
     remains_count = sum(
         1 for result in guard_results if _guard_result_outcome(result) == "remains"
     )
@@ -979,11 +987,6 @@ def cmd_guard_progress(args: argparse.Namespace) -> dict[str, Any]:
         else False
         if source_guard_outcome == "remains"
         else None
-    )
-    resolution_plan = (
-        checkpoint_payload.get("resolution_plan")
-        if isinstance(checkpoint_payload.get("resolution_plan"), dict)
-        else {}
     )
     source_guard_feedback = build_source_guard_feedback(
         guard_results=guard_results,
@@ -1011,6 +1014,27 @@ def cmd_guard_progress(args: argparse.Namespace) -> dict[str, Any]:
                 "blocker_codes": ["CURRENT_SOURCE_PARSE_UNRESOLVED"],
             },
         })
+    if (
+        repairable_source_error
+        and focused_preflight_eligible
+        and focused_preflight_declared
+    ):
+        # Parser recovery is not a compiler error. Supply real diagnostics,
+        # but keep unresolved target identity blocked even when compilation succeeds.
+        diagnostic = cmd_focused_preflight_progress(args)
+        message = _bounded_text(diagnostic.get("message"))
+        source_guard_feedback["blocker"]["message"] = message
+        if diagnostic.get("status") == "FAILED":
+            source_guard_feedback["next_action"] = (
+                "Repair the focused preflight failure below, then rerun smell_verify. "
+                + message
+            )
+        elif diagnostic.get("status") == "READY":
+            source_guard_feedback["next_action"] = (
+                "Focused preflight passed, but the frozen target is still unresolved. "
+                "Check its declaration and target continuity, then rerun smell_verify. "
+                "Focused preflight is not final acceptance."
+            )
     candidate_revision = _bounded_text(
         checkpoint_payload.get("production_diff_hash"), limit=128
     )
@@ -2939,23 +2963,6 @@ _CONTROLLER_OUTPUT_DIRECTORIES = frozenset({
     ".smell-test-reports",
     "build-refactoragent",
 })
-_CONTROLLER_INJECTED_ROOTS = frozenset({
-    ".idea",
-    ".idea-refactoring",
-    ".opencode",
-    ".smell-artifacts",
-})
-
-
-def _is_controller_injected_untracked_path(path: str) -> bool:
-    """Exclude only controller-owned inputs/evidence, never build output."""
-    normalized = path.replace("\\", "/").strip("/")
-    if normalized == "opencode.json":
-        return True
-    first = normalized.partition("/")[0]
-    return first in _CONTROLLER_INJECTED_ROOTS
-
-
 _AUTOTOOLS_GENERATED_NAMES = frozenset({
     "aclocal.m4",
     "ar-lib",
@@ -3332,10 +3339,10 @@ def _normalized_declared_test_paths(root: Path, values: list[str] | None) -> set
 def _change_category(path: str, declared_test_paths: set[str]) -> str:
     if path in declared_test_paths or _is_explicit_test_path(path):
         return "test"
-    if _is_build_metadata_path(path):
-        return "build_metadata"
     if Path(path).suffix.casefold() in _SOURCE_SUFFIXES:
         return "production"
+    if _is_build_metadata_path(path):
+        return "build_metadata"
     return "other"
 
 
@@ -4651,6 +4658,7 @@ def _build_failure_pack(
     ]
     tests_may_change = True
     highlights = _smell_guard_failure_highlights(payload)
+    gtest_gmock_highlight = ""
     if cpp_data_clumps_test_failure:
         gtest_gmock_highlight = _cpp_data_clumps_gtest_gmock_highlight(paths)
         if gtest_gmock_highlight:
@@ -4711,11 +4719,29 @@ def _build_failure_pack(
         and category == "BUILD_COMPILE_ERROR"
         and guard_passed is True
     )
+    native_extraction_compile_repair = (
+        (plan_language, smell) in {("c", "long_method"), ("cpp", "feature_envy")}
+        and category == "BUILD_COMPILE_ERROR"
+        and guard_passed is True
+    )
     if not repairable:
         next_action = recommendations[0]
     elif source_guard_feedback["next_action"]:
         next_action = source_guard_feedback["next_action"]
-    elif cpp_data_clumps_compile_closure or nonjava_lpl_compile_closure:
+    elif cpp_data_clumps_test_failure and guard_passed is True and "EXPECT_CALL" in gtest_gmock_highlight:
+        next_action = (
+            "compare the first mock mismatch with the original field constraints. Keep wildcards "
+            "unconstrained, exact values and predicates intact; do not compare ignored fields "
+            "to default-constructed values or replace precise fields with wildcards. Preserve "
+            "operation names and call order. Use typed field matchers, not production equality "
+            "added solely for a mock. If the original constraints already match, repair production "
+            "behavior instead of weakening the expectation"
+        )
+    elif (
+        cpp_data_clumps_compile_closure
+        or nonjava_lpl_compile_closure
+        or native_extraction_compile_repair
+    ):
         next_action = resolution_plan_next_action(resolution_plan)
     else:
         next_action = ""

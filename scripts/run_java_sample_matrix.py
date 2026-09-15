@@ -26,7 +26,11 @@ from smell_core.verification_slots import (  # noqa: E402
     SLOT_DIRECTORY_ENV,
     SLOT_LIMIT_ENV,
 )
-from smell_core.loop_policy import MAX_SMELL_VERIFY_CYCLES  # noqa: E402
+from smell_core.loop_policy import (  # noqa: E402
+    MAX_CONFIGURED_SMELL_VERIFY_CYCLES,
+    MAX_SMELL_VERIFY_CYCLES,
+)
+from run_nonjava_verification_replay_matrix import _docker_gradle_cache_args  # noqa: E402
 
 
 DEFAULT_SMELLS = (
@@ -52,6 +56,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--projects-manifest", type=Path, required=True)
     parser.add_argument("--jobs", type=int, default=10)
     parser.add_argument("--project-full-jobs", type=int, default=2)
+    parser.add_argument("--build-jobs", type=int, choices=range(1, 9), help="Opt-in per-project build workers; tests retain their configured execution policy.")
+    parser.add_argument("--shared-gradle-cache", action="store_true", help="Share Java compilation outputs through Gradle's native build cache.")
     parser.add_argument("--samples-per-smell", type=int, default=10)
     parser.add_argument("--seed", default="20260822")
     parser.add_argument("--model", default="minimax/MiniMax-M2.7")
@@ -63,7 +69,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--max-smell-verify-cycles",
         type=int,
-        choices=range(0, MAX_SMELL_VERIFY_CYCLES + 1),
+        choices=range(0, MAX_CONFIGURED_SMELL_VERIFY_CYCLES + 1),
         default=MAX_SMELL_VERIFY_CYCLES,
     )
     parser.add_argument("--smell", action="append", choices=DEFAULT_SMELLS)
@@ -298,6 +304,9 @@ def run_one(
         f"{SLOT_DIRECTORY_ENV}=/runs/.project-full-slots",
         "-e",
         f"{SLOT_LIMIT_ENV}={args.project_full_jobs}",
+        *(["-e", f"SMELL_BUILD_JOBS={args.build_jobs}"] if getattr(args, "build_jobs", None) else []),
+        *(_docker_gradle_cache_args(image=args.image_id, canonical_project_root=selected["project_name"])
+          if getattr(args, "shared_gradle_cache", False) else []),
         args.image,
         "--dataset",
         f"/agent-src/dataset/java/delivery_schema/{smell}.csv",
@@ -405,6 +414,8 @@ def summarize(
         ),
         "jobs": args.jobs,
         "project_full_jobs": args.project_full_jobs,
+        "build_jobs": getattr(args, "build_jobs", None),
+        "shared_gradle_cache": getattr(args, "shared_gradle_cache", False),
         "effective_concurrency": args.resume_concurrency or args.jobs,
         "sample_deadline": args.sample_deadline,
         "final_verify_reserve": args.final_verify_reserve,
@@ -423,6 +434,7 @@ def main() -> int:
         ["docker", "image", "inspect", args.image, "--format", "{{.Id}}"],
         text=True,
     ).strip()
+    args.image_id = image_id
     prior_results: list[dict[str, Any]] = []
     if args.resume:
         if args.prepare_only:
@@ -439,6 +451,8 @@ def main() -> int:
             "model": args.model,
             "jobs": args.jobs,
             "project_full_jobs": args.project_full_jobs,
+            "build_jobs": getattr(args, "build_jobs", None),
+            "shared_gradle_cache": getattr(args, "shared_gradle_cache", False),
             "seed": args.seed,
             "sample_deadline": args.sample_deadline,
             "final_verify_reserve": args.final_verify_reserve,
@@ -447,7 +461,7 @@ def main() -> int:
         mismatches = {
             key: {"previous": previous_config.get(key), "current": value}
             for key, value in expected.items()
-            if previous_config.get(key) != value
+            if previous_config.get(key, False if key == "shared_gradle_cache" else None) != value
         }
         if mismatches:
             raise SystemExit(f"resume configuration mismatch: {mismatches}")
@@ -505,6 +519,8 @@ def main() -> int:
         ),
         "jobs": args.jobs,
         "project_full_jobs": args.project_full_jobs,
+        "build_jobs": getattr(args, "build_jobs", None),
+        "shared_gradle_cache": getattr(args, "shared_gradle_cache", False),
         "samples_per_smell": args.samples_per_smell,
         "seed": args.seed,
         "selected_count": len(selected),

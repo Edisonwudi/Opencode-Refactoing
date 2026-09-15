@@ -125,13 +125,8 @@ prepare_opencode_auth_json_for_run_user() {
   export OPENCODE_AUTH_JSON="$source"
 }
 
-prepare_compiler_cache_for_run_user() {
-  local cache_dir="${CCACHE_DIR:-}"
-  [[ -n "$cache_dir" ]] || return 0
-  if [[ "$cache_dir" != "/var/cache/refactoragent/ccache" ]]; then
-    echo "CCACHE_DIR must use /var/cache/refactoragent/ccache" >&2
-    exit 64
-  fi
+prepare_build_cache_directory() {
+  local cache_dir="$1"
   if [[ "$(id -u)" == "0" && "$RUN_AS_USER" != "root" ]]; then
     if ! mkdir -p "$cache_dir"; then
       echo "Compiler cache directory cannot be created: $cache_dir" >&2
@@ -150,6 +145,27 @@ prepare_compiler_cache_for_run_user() {
     echo "Compiler cache directory is not writable: $cache_dir" >&2
     exit 73
   fi
+}
+
+prepare_gradle_cache_for_run_user() {
+  local cache_dir="${SMELL_GRADLE_CACHE_DIR:-}"
+  [[ -n "$cache_dir" ]] || return 0
+  if [[ "$cache_dir" != "/var/cache/refactoragent/gradle-build" ]]; then
+    echo "SMELL_GRADLE_CACHE_DIR must use /var/cache/refactoragent/gradle-build" >&2
+    exit 64
+  fi
+  prepare_build_cache_directory "$cache_dir"
+  export SMELL_GRADLE_CACHE_ARGS="--build-cache --init-script=/opt/opencode-refactor/runtime/gradle/compile-cache.gradle"
+}
+
+prepare_compiler_cache_for_run_user() {
+  local cache_dir="${CCACHE_DIR:-}"
+  [[ -n "$cache_dir" ]] || return 0
+  if [[ "$cache_dir" != "/var/cache/refactoragent/ccache" ]]; then
+    echo "CCACHE_DIR must use /var/cache/refactoragent/ccache" >&2
+    exit 64
+  fi
+  prepare_build_cache_directory "$cache_dir"
   export CCACHE_UMASK=000
 }
 
@@ -168,7 +184,9 @@ if [[ "${1:-}" == "bash" || "${1:-}" == "sh" ]]; then
 fi
 
 if [[ "${1:-}" == "self-check" || "${1:-}" == "smell-verify-self-check" ]]; then
-  prepare_self_check_java_toolchain
+  if [[ "$DATASET_ROOT" == */java/delivery_schema ]]; then
+    prepare_self_check_java_toolchain
+  fi
   shift
   exec node /opt/opencode-refactor/scripts/self_check_smell_verify.mjs --require-dataset "$@"
 fi
@@ -300,6 +318,7 @@ elif [[ ! -w "$RUNS_ROOT" ]]; then
 fi
 
 prepare_compiler_cache_for_run_user
+prepare_gradle_cache_for_run_user
 prepare_opencode_auth_json_for_run_user
 
 if [[ $# -gt 0 ]]; then

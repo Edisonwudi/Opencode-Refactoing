@@ -707,7 +707,10 @@ def _nonjava_feedback_uses_best_receiver_route() -> None:
     assert plan["metric_budget_aggregation"] == "minimum", plan
     assert feedback["progress_observation"]["metric_deficit"] == 3, feedback
     assert plan["language"] == "cpp", plan
-    assert "closing the" in plan["next_action"], plan
+    assert "envy_access_diff" not in plan["next_action"], plan
+    assert "receiver_access: 8 -> <= 3" in plan["next_action"], plan
+    assert "OR receiver_access_for_ratio_lt_0.6: 8 -> <= 5" in plan["next_action"], plan
+    assert "Preserve field object bindings" in feedback["next_action"], feedback
     assert feedback["next_action"] == plan["next_action"], feedback
     assert build_resolution_plan(
         "feature_envy",
@@ -1060,7 +1063,39 @@ static int total_price(Order *order, int mode) {
         assert current["finding_present"] is False, current
 
 
+def _cpp_peer_lookup_parses_once() -> None:
+    from smell_core import analysis
+    from smell_core.location import LocationTarget
+    from dataclasses import asdict
+    from unittest.mock import patch
+
+    source = """namespace N {
+struct A { A() {} int run(int x) { return x; } int run(double x) { return 1; } };
+struct B { int run(int x) { return x; } };
+int outer(int x) { auto f = [](int y) { return y; }; return f(x); }
+}
+""" + "\n".join(f"int f{i}(int x) {{ return x + {i}; }}" for i in range(80))
+    with tempfile.TemporaryDirectory(prefix="cpp-peer-batch-") as raw:
+        path = Path(raw) / "sample.cpp"
+        path.write_text(source)
+        expected = []
+        for signature in analysis.function_signatures_in_file(path, "cpp"):
+            snippet = analysis.extract_snippet(
+                LocationTarget(raw=str(path), project_path=path.parent, file_path=path, method=signature.name, line=signature.start_line), "cpp",
+            )
+            if snippet is not None:
+                expected.append((asdict(signature), asdict(snippet)))
+        with patch.object(analysis, "_parse_tree", wraps=analysis._parse_tree) as parse:
+            actual = analysis.function_snippets_in_file(path, "cpp")
+            assert parse.call_count == 1, parse.call_count
+        assert [(asdict(sig), asdict(snippet)) for sig, snippet in actual] == expected
+        path.write_text(source.replace("return x + 79", "return x + 999"))
+        fresh = analysis.function_snippets_in_file(path, "cpp")
+        assert any("999" in snippet.body_text for _, snippet in fresh)
+
+
 def main() -> int:
+    _cpp_peer_lookup_parses_once()
     _baseline_exact_body_peer_is_not_relocation()
     _cpp_same_name_overload_is_not_target()
     _nonjava_feedback_uses_best_receiver_route()

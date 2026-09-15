@@ -418,6 +418,34 @@ def run_build_test_guard(
         if test_evidence_adapter is not None:
             test_result["evidence_adapter"] = test_evidence_adapter
         if not test_result["success"]:
+            if (
+                config.language in {"c", "cpp"}
+                and config.smell == "feature_envy"
+                and test_result["status"] == "fail"
+            ):
+                failures = _extract_ctest_failure_highlights(test_result["output"])
+                if config.language == "c":
+                    failed_rows = _extract_c_test_failure_rows(test_result["output"])
+                    previous = test_result["summary_text"]
+                    if failed_rows and previous and not re.match(
+                        r"^(?:PASS(?:ED)?|OK|SKIP(?:PED)?)\b", previous
+                    ):
+                        # Retain existing cause details alongside the named
+                        # failure, but do not re-promote a passing test record.
+                        failed_rows = _dedupe_lines(failed_rows[:2] + [previous])
+                    failures = (
+                        _extract_c_assertion_failures(test_result["output"])
+                        + failures
+                        + failed_rows
+                    )
+                if failures:
+                    test_result["summary_text"] = " | ".join(failures[:3])
+                    test_result["failure_highlights"] = _dedupe_lines(
+                        failures + test_result["failure_highlights"]
+                    )[:12]
+                    test_result["summary"] = _dedupe_lines(
+                        failures + test_result["summary"]
+                    )[:8]
             message = f"Tests failed. {test_result['summary_text']}"
             if config.verification_mode == "sample_optimized":
                 message = f"Sample test failed. {test_result['summary_text']}"
@@ -1640,6 +1668,49 @@ def _dedupe_diagnostics(diagnostics: List[Dict[str, object]]) -> List[Dict[str, 
         seen.add(key)
         deduped.append(diagnostic)
     return deduped
+
+
+def _extract_c_assertion_failures(output: str) -> List[str]:
+    """Recognize native assertion diagnostics, regardless of the test harness."""
+    assertion = re.compile(
+        r"(?:^|:\s+)(?:Assertion\s+.+\s+failed\.|Assertion failed:\s+.+)$"
+    )
+    lines = [_clean_log_line(line).strip() for line in output.splitlines()]
+    return _dedupe_lines([line for line in lines if assertion.search(line)])[:3]
+
+
+def _extract_c_test_failure_rows(output: str) -> List[str]:
+    """Prefer explicit FAIL records over passing test names containing 'Failure'."""
+    failed_row = re.compile(r"^FAIL(?:ED)?(?:\s+|:\s*)\S")
+    lines = [_clean_log_line(line).strip() for line in output.splitlines()]
+    return _dedupe_lines([line for line in lines if failed_row.match(line)])[:3]
+
+
+def _extract_ctest_failure_highlights(output: str) -> List[str]:
+    """Read failing CTest blocks, not test names that happen to contain 'Failure'."""
+    failed_row = re.compile(
+        r"^\s*\d+/\d+\s+Test\s+#\d+:.*\*{3}(?:Failed|Timeout|Exception|Not Run)\b"
+    )
+    boundary = re.compile(r"^\s*(?:Start\s+\d+:|\d+/\d+\s+Test\s+#\d+:|\d+% tests passed)")
+    lines = [_clean_log_line(line).strip() for line in output.splitlines()]
+    highlights: List[str] = []
+    for index, line in enumerate(lines):
+        if not failed_row.match(line):
+            continue
+        highlights.append(line)
+        block: List[str] = []
+        for context in lines[index + 1:]:
+            if boundary.match(context):
+                break
+            if context and context.strip("-=."):
+                block.append(context)
+        # The end of the block retains the failed assertion and final counts,
+        # without leading expected-failure output flooding the short feedback.
+        if block:
+            highlights.append(" | ".join(block[-8:]))
+        if len(highlights) >= 6:
+            break
+    return highlights
 
 
 def _extract_failure_highlights(lines: List[str]) -> List[str]:

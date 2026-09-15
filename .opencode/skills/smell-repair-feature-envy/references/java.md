@@ -55,6 +55,21 @@ Before editing, make one compact ledger in your reasoning:
    residual finding identities as the exact next worklist. Finish the same ownership route;
    do not open a parallel facade, add a source fallback, or refactor a different receiver.
 
+## Tests after moving behavior
+
+Inspect tests that mock the receiving collaborator before adding a receiver operation. A full
+Mockito mock does not execute the newly moved method; an unstubbed boolean returns false and
+an unstubbed void method has no effects. A missing interaction can therefore be a test-boundary
+mismatch, but it can also expose a real lost effect: compare the original branch/effect ledger
+before deciding.
+
+When a test must exercise the moved behavior, adapt its setup to execute that real operation
+(on a correctly initialized receiver or a narrowly configured real-method call) while keeping
+external dependencies controlled. Preserve the original inputs, expected return values,
+exceptions, outgoing effects, and assertions. Do not merely stub the new operation to return
+what the assertion expects, relax interaction counts, or add a production fallback for mocks.
+Re-run the configured tests; test adaptation is not acceptance evidence until they execute.
+
 ## Common avoid
 
 - A source wrapper that still performs all foreign getter traversal before delegating.

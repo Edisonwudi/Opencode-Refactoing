@@ -2,6 +2,8 @@
 """Check that focused preflight is bounded and never accepts a sample."""
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -21,6 +23,8 @@ from smell_core.guards import run_focused_preflight  # noqa: E402
 
 
 PROJECTS = {
+    "CMake": ("cpp", "/opt/projects/cpp/CMake"),
+    "duckdb": ("cpp", "/opt/projects/cpp/duckdb"),
     "rrdtool": ("c", "/opt/projects/c/rrdtool"),
     "tmux": ("c", "/opt/projects/c/tmux"),
     "protobuf-29.3": ("cpp", "/opt/projects/cpp/protobuf-29.3"),
@@ -71,6 +75,64 @@ def _assert_non_accepting(result: dict[str, object], status: str) -> None:
     assert result["cache_scope"] == "compiler_outputs_only", result
     assert result["test_result_reused"] is False, result
     assert result["pass_reused"] is False, result
+
+
+def _check_changed_objects(temp: Path) -> None:
+    from build_changed_cmake_objects import changed_objects
+
+    project = temp / "independent project"
+    project.mkdir()
+    (project / "unit.c").write_text("int value(void) { return 1; }\n")
+    (project / "part.cpp").write_text("int item() { return 2; }\n")
+    (project / "quoted.cpp").write_text("int other() { return 5; }\n")
+    (project / "untouched.cpp").write_text("#error unrelated object must not build in preflight\n")
+    (project / "api.h").write_text("int value(void);\n")
+    (project / "CMakeLists.txt").write_text(r'''cmake_minimum_required(VERSION 3.16)
+project(Independent LANGUAGES C CXX)
+file(WRITE "${CMAKE_BINARY_DIR}/combined.cpp" "#include <${CMAKE_SOURCE_DIR}/part.cpp>\n#include \"${CMAKE_SOURCE_DIR}/quoted.cpp\"\n")
+add_library(ordinary OBJECT unit.c untouched.cpp)
+add_library(combined OBJECT "${CMAKE_BINARY_DIR}/combined.cpp")
+''')
+    for args in (["init", "-q"], ["add", "."],
+                 ["-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-qm", "baseline"]):
+        subprocess.run(["git", *args], cwd=project, check=True, capture_output=True)
+    build = project / "out"
+    subprocess.run(["cmake", "-S", str(project), "-B", str(build), "-G", "Ninja"], check=True, capture_output=True)
+    assert changed_objects(project, build) == []
+    (project / "api.h").write_text("int value(void); // header-only diagnostic coverage is not assumed\n")
+    assert changed_objects(project, build) == []
+    (project / "unit.c").write_text("int value(void) { return 3; }\n")
+    (project / "part.cpp").write_text("int item() { return missing_name; }\n")
+    targets = changed_objects(project, build)
+    assert len(targets) == 2 and not any("untouched" in x for x in targets), targets
+    command = [sys.executable, str(ROOT / "scripts/build_changed_cmake_objects.py"),
+               "--project-root", str(project), "--build-dir", str(build)]
+    failed = subprocess.run(command, capture_output=True, text=True)
+    assert failed.returncode != 0 and "missing_name" in failed.stdout, failed
+    (project / "part.cpp").write_text("int item() { return 4; }\n")
+    assert subprocess.run(command, capture_output=True).returncode == 0
+    (project / "unit.c").write_text("int value(void) { return 1; }\n")
+    (project / "part.cpp").write_text("int item() { return 2; }\n")
+    (project / "quoted.cpp").write_text("int other() { return 6; }\n")
+    assert len(changed_objects(project, build)) == 1
+
+
+def _check_label_independence(temp: Path, overrides) -> None:
+    project = temp / "label-independent"
+    project.mkdir()
+    prefix = '''cmake() { printf 'cmake %s|%s|%s\\n' "$*" "${CMAKE_CXX_COMPILER_LAUNCHER:-}" "${cxx_extra_debug:-}"; }
+python3() { printf 'preflight %s\\n' "$*"; }
+'''
+    for name in ("CMake", "duckdb"):
+        script = overrides[name].focused_preflight.script
+        observations = []
+        for language, smell in (("cpp", "feature_envy"), ("cpp", "data_clumps"),
+                                ("cpp", "mysterious_name"), ("c", "long_method")):
+            env = {**os.environ, "project_root": str(project), "SMELL_LANGUAGE": language, "SMELL_SMELL": smell}
+            result = subprocess.run(["sh", "-ec", prefix + script], env=env, capture_output=True, text=True, check=True)
+            observations.append(result.stdout)
+        assert len(set(observations)) == 1, (name, observations)
+        assert "build_changed_cmake_objects.py" in observations[0]
 
 
 def main() -> int:
@@ -162,6 +224,12 @@ def main() -> int:
             assert "make check" not in script, (name, script)
             assert ".smell-test-reports" not in script, (name, script)
             assert "PASS" not in script, (name, script)
+
+        duckdb = overrides["duckdb"]
+        _check_changed_objects(temp)
+        _check_label_independence(temp, overrides)
+        assert "test/smoke_tests.list" in duckdb.test.script
+        assert "--target duckdb " in duckdb.build.script
 
         protobuf = overrides["protobuf-29.3"]
         protobuf_focused = protobuf.focused_preflight.script or ""

@@ -2832,6 +2832,84 @@ function runCommandPolicyDecisionSelfCheck(pluginModule) {
     terminalReceipt: null,
   })
 
+  assertCond(
+    "c_feature_envy_unchanged_test_repair_hook",
+    typeof hooks?.unchangedCFeatureEnvyTestRepairRequired === "function",
+    "missing unchanged C Feature Envy test-repair hook",
+  )
+  const unchangedCFeatureEnvyState = newFormalState()
+  unchangedCFeatureEnvyState.policy = {
+    ...unchangedCFeatureEnvyState.policy,
+    identity: {
+      ...unchangedCFeatureEnvyState.policy.identity,
+      language: "c",
+      smell: "feature_envy",
+    },
+  }
+  unchangedCFeatureEnvyState.noProgressCount = 1
+  unchangedCFeatureEnvyState.formalCandidateState = {
+    candidateIdentity: {
+      baselineRevision: "baseline-revision",
+      baselineTree: "baseline-tree",
+      productionDiff: "candidate-diff-a",
+    },
+    outcome: "test_failed",
+    diagnosticSignature: "stable-test-failure",
+    confirmationRequired: false,
+  }
+  assertEqual(
+    "c_feature_envy_repeated_unchanged_test_requires_edit",
+    hooks.unchangedCFeatureEnvyTestRepairRequired(
+      unchangedCFeatureEnvyState,
+      "candidate-diff-a",
+    ),
+    true,
+    "decision",
+  )
+  for (const [language, smell] of [
+    ["cpp", "feature_envy"],
+    ["java", "feature_envy"],
+    ["python", "feature_envy"],
+    ["c", "long_method"],
+    ["c", "data_clumps"],
+  ]) {
+    const unrelated = {
+      ...unchangedCFeatureEnvyState,
+      policy: {
+        ...unchangedCFeatureEnvyState.policy,
+        identity: {
+          ...unchangedCFeatureEnvyState.policy.identity,
+          language,
+          smell,
+        },
+      },
+    }
+    assertEqual(
+      `unchanged_test_repair_scope_${language}_${smell}`,
+      hooks.unchangedCFeatureEnvyTestRepairRequired(unrelated, "candidate-diff-a"),
+      false,
+      "decision",
+    )
+  }
+  assertEqual(
+    "c_feature_envy_first_test_confirmation_remains_available",
+    hooks.unchangedCFeatureEnvyTestRepairRequired(
+      { ...unchangedCFeatureEnvyState, noProgressCount: 0 },
+      "candidate-diff-a",
+    ),
+    false,
+    "decision",
+  )
+  assertEqual(
+    "c_feature_envy_changed_candidate_runs_formal_verify",
+    hooks.unchangedCFeatureEnvyTestRepairRequired(
+      unchangedCFeatureEnvyState,
+      "candidate-diff-b",
+    ),
+    false,
+    "decision",
+  )
+
   const editRequiredState = newFormalState()
   const editRequiredReceipt = formalReceipt({
     status: "EDIT_REQUIRED",
@@ -3039,6 +3117,46 @@ function runCommandPolicyDecisionSelfCheck(pluginModule) {
   )
 
   const changedCandidateState = newFormalState()
+  const compileFailure = (signature) => {
+    const payload = formalFailure(signature)
+    payload.status = "BUILD_FAILED"
+    payload.failure_pack = {
+      failure_category: "BUILD_COMPILE_ERROR", failure_group: "compile",
+      retryable: true, verify_status: "BUILD_FAILED",
+      next_action: "repair the compiler-reported declaration and callers",
+    }
+    Object.assign(payload.formal_verification_receipt, { status: "BUILD_FAILED", outcome: "failed" })
+    Object.assign(payload.formal_verification_receipt.build_test, {
+      reason: "BUILD_FAILED", build_status: "fail", test_status: "",
+    })
+    return payload
+  }
+  // Exercise the real controller, including restart and later contradictory PASS.
+  for (const language of ["java", "python", "c", "cpp"]) {
+    for (const smell of ["long_method", "feature_envy", "data_clumps", "mysterious_name", "dead_code", "god_class"]) {
+      const scoped = (language === "c" && smell === "long_method")
+        || (language === "cpp" && ["feature_envy", "data_clumps"].includes(smell))
+      const compileState = newFormalState()
+      compileState.policy.identity = { ...compileState.policy.identity, language, smell }
+      compileState.policy.loop.max_smell_verify_cycles = 10
+      hooks.applyCommandLoopDecision({ output: JSON.stringify(compileFailure("compiler-a")), metadata: {} }, compileState)
+      const restored = hooks.restoreCommandLoopState(JSON.stringify(hooks.commandLoopStateSnapshot(compileState)))
+      assertCond("compile_state_restores", Boolean(restored), `${language}/${smell}`)
+      const second = { output: JSON.stringify(compileFailure("compiler-b")), metadata: {} }
+      hooks.applyCommandLoopDecision(second, restored)
+      const result = JSON.parse(second.output)
+      assertEqual("compile_diagnostic_change_scope", result.status, scoped ? "BUILD_FAILED" : "FLAKY_TEST_INCONCLUSIVE", `${language}/${smell}`)
+      assertEqual("compile_stays_rejected", result.accepted, false, `${language}/${smell}`)
+      assertEqual("compile_repair_instruction", result.loop.instruction,
+        scoped ? "repair the compiler-reported declaration and callers" : "Do not edit the candidate; call smell_verify again for one fresh confirmation.", `${language}/${smell}`)
+      const contradicted = { output: JSON.stringify(formalPass()), metadata: {} }
+      hooks.applyCommandLoopDecision(contradicted, restored)
+      assertEqual("compile_then_pass_still_requires_confirmation", JSON.parse(contradicted.output).status, "FLAKY_TEST_INCONCLUSIVE", `${language}/${smell}`)
+      const confirmed = { output: JSON.stringify(formalPass()), metadata: {} }
+      hooks.applyCommandLoopDecision(confirmed, restored)
+      assertEqual("compile_then_confirmed_pass_accepts", JSON.parse(confirmed.output).status, "PASS", `${language}/${smell}`)
+    }
+  }
   hooks.applyCommandLoopDecision(
     { output: JSON.stringify(formalFailure("test-diagnostic-a")), metadata: {} },
     changedCandidateState,
@@ -3192,6 +3310,33 @@ function runCommandPolicyDecisionSelfCheck(pluginModule) {
       && !regressedPayload.loop.instruction.includes("rank-1 responsibility cluster"),
     regressedPayload.loop.instruction,
   )
+  const cFeatureEnvyRegressionState = {
+    ...regressionState,
+    policy: {
+      ...regressionState.policy,
+      identity: {
+        ...regressionState.policy.identity,
+        language: "c",
+        smell: "feature_envy",
+      },
+      refactoring_backend: "direct",
+    },
+    control: { ...state.control },
+    terminalReceipt: null,
+  }
+  const cFeatureEnvyRegressedGuard = {
+    output: regressedGuard.output,
+    metadata: {},
+  }
+  hooks.applyGuardProgressDecision(cFeatureEnvyRegressedGuard, cFeatureEnvyRegressionState)
+  const cFeatureEnvyRegressedPayload = JSON.parse(cFeatureEnvyRegressedGuard.output)
+  assertCond(
+    "c_feature_envy_guard_regression_keeps_behavior_repair",
+    cFeatureEnvyRegressedPayload.loop.instruction.includes("keep the behavior-restoring test repair")
+      && cFeatureEnvyRegressedPayload.loop.instruction.includes("different coherent operation")
+      && !cFeatureEnvyRegressedPayload.loop.instruction.includes("restore the last source-Guard-passing structure"),
+    cFeatureEnvyRegressedPayload.loop.instruction,
+  )
   const parseState = {
     ...regressionState,
     policy: {
@@ -3268,6 +3413,88 @@ function runCommandPolicyDecisionSelfCheck(pluginModule) {
   assertEqual("guard_phase_structural_clear_wins_metric_rise", observePhase(9, 0, []), true, "progress")
   assertEqual("guard_phase_new_structure_never_progress", observePhase(1, 1, ["C"]), false, "progress")
   assertEqual("guard_phase_scalar_decline_after_clear", observePhase(8, 0, []), true, "progress")
+  const runEnvySequence = (language, smell, observations, backend = "direct") => {
+    const current = structuredClone(phaseState)
+    current.policy.identity = { ...current.policy.identity, language, smell }
+    current.policy.refactoring_backend = backend
+    current.policy.loop.max_smell_verify_cycles = 15
+    current.startedAt = Date.now()
+    current.control = { ...state.control }
+    current.smellVerifyCycleCount = 0
+    current.noProgressCount = 0
+    current.lastFailureFingerprint = ""
+    current.bestMetricDeficit = null
+    current.bestStructuralFailureCount = null
+    current.lastBlockerCodes = []
+    current.seenStructuralStates = []
+    current.terminalReceipt = null
+    return observations.map(([metric, structural = 0, blocker = "SCALAR_GUARD_THRESHOLD_NOT_MET", receiverAccess = null]) => {
+      const output = { output: JSON.stringify({
+        status: "GUARD_PROGRESS_REQUIRED",
+        source_guard_feedback: { next_action: "preserve the current return and cleanup contract",
+          ...(Number.isFinite(receiverAccess)
+            ? { metric_budget: [{ metric: "receiver_access", current: receiverAccess, required_reduction: metric }] }
+            : {}),
+          progress_observation: { metric_deficit: metric, structural_failure_count: structural, blocker_codes: [blocker] } },
+      }), metadata: {} }
+      hooks.applyGuardProgressDecision(output, current)
+      return JSON.parse(output.output)
+    })
+  }
+  const oscillation = [[9], [6], [9], [6]]
+  for (const language of ["c", "cpp"]) {
+    const sequence = runEnvySequence(language, "feature_envy", oscillation)
+    assertCond(
+      `${language}_envy_replan_on_return_to_best`,
+      sequence[3].feature_envy_replan
+        && !sequence[3].c_feature_envy_best_gap_replan,
+      "missing replan",
+    )
+    assertCond(`${language}_envy_keep_residual_contract`, sequence[3].loop.instruction.includes("preserve the current return and cleanup contract"), "lost residual contract")
+    assertCond(`${language}_envy_no_early_replan`, sequence.slice(0, 3).every(x => !x.feature_envy_replan), "premature replan")
+    assertCond(`${language}_envy_advice_does_not_stop`, sequence.every(x => x.loop.decision === "continue"), "advice stopped repair")
+  }
+  const cBestGapSequence = runEnvySequence("c", "feature_envy", [[9], [6], [9]])
+  assertCond("c_envy_replans_immediate_regression", cBestGapSequence[2].c_feature_envy_best_gap_replan, "missing best-gap replan")
+  assertCond("c_envy_best_gap_replan_requires_edit", cBestGapSequence[2].loop.instruction.includes("Do not call smell_verify again without a production edit"), "missing edit requirement")
+  const cDynamicRatioSequence = runEnvySequence("c", "feature_envy", [
+    [27, 0, "SCALAR_GUARD_THRESHOLD_NOT_MET", 103],
+    [45, 0, "SCALAR_GUARD_THRESHOLD_NOT_MET", 52],
+  ])
+  assertEqual("c_envy_dynamic_ratio_raw_access_is_progress", cDynamicRatioSequence[1].progress_observation.strictly_improved, true, "strictly_improved")
+  assertEqual("c_envy_dynamic_ratio_comparison_metric", cDynamicRatioSequence[1].progress_observation.comparison_metric, "receiver_access", "comparison_metric")
+  assertEqual("c_envy_dynamic_ratio_comparison_value", cDynamicRatioSequence[1].progress_observation.comparison_value, 52, "comparison_value")
+  assertCond("c_envy_dynamic_ratio_no_false_replan", !cDynamicRatioSequence[1].c_feature_envy_best_gap_replan, "false regression")
+  const cRawAccessRegression = runEnvySequence("c", "feature_envy", [
+    [45, 0, "SCALAR_GUARD_THRESHOLD_NOT_MET", 52],
+    [20, 0, "SCALAR_GUARD_THRESHOLD_NOT_MET", 60],
+  ])
+  assertCond("c_envy_raw_access_regression_replans", cRawAccessRegression[1].c_feature_envy_best_gap_replan, "missing raw-access replan")
+  assertCond("c_envy_raw_access_replan_names_count", cRawAccessRegression[1].loop.instruction.includes("receiver-access count (60)") && cRawAccessRegression[1].loop.instruction.includes("best verified count (52)"), cRawAccessRegression[1].loop.instruction)
+  const cppDynamicRatioSequence = runEnvySequence("cpp", "feature_envy", [
+    [27, 0, "SCALAR_GUARD_THRESHOLD_NOT_MET", 103],
+    [45, 0, "SCALAR_GUARD_THRESHOLD_NOT_MET", 52],
+  ])
+  assertEqual("cpp_envy_keeps_metric_deficit_comparison", cppDynamicRatioSequence[1].progress_observation.strictly_improved, false, "strictly_improved")
+  assertCond("cpp_envy_has_no_c_comparison_surface", !("comparison_metric" in cppDynamicRatioSequence[1].progress_observation), "cross-scope comparison")
+  assertCond("cpp_envy_keeps_existing_replan_scope", !runEnvySequence("cpp", "feature_envy", [[9], [6], [9]])[2].c_feature_envy_best_gap_replan, "changed C++ advice")
+  const cFlatSequence = runEnvySequence("c", "feature_envy", [[6], [6]])
+  assertCond("c_envy_unchanged_guard_requires_edit", cFlatSequence[1].c_feature_envy_guard_edit_required, "missing unchanged-Guard edit requirement")
+  for (const language of ["java", "python", "c", "cpp"]) {
+    for (const smell of ["feature_envy", "long_method", "data_clumps", "dead_code", "mysterious_name", "god_class", "nested_complexity", "long_parameter_list", "switch_statements", "code_clone_type1", "refused_bequest"]) {
+      if (["c", "cpp"].includes(language) && smell === "feature_envy") continue
+      assertCond(`${language}_${smell}_no_envy_replan`, runEnvySequence(language, smell, oscillation).every(x => !x.feature_envy_replan && !x.c_feature_envy_best_gap_replan && !x.c_feature_envy_guard_edit_required), "cross-scope advice")
+    }
+  }
+  for (const observations of [
+    [[9], [6], [5]], // Genuine progress.
+    [[6], [6], [6]], // Existing repeated-failure handling.
+    [[0], [9], [0]], // A previously passing Guard has its own recovery policy.
+    [[6], [9, 1, "DECLARATION_UNRESOLVED"], [6]], // Necessary structural repair.
+    [[6], [9, 0, "OTHER_BLOCKER"], [6]],
+  ]) {
+    assertCond("envy_replan_preserves_other_phases", runEnvySequence("cpp", "feature_envy", observations).every(x => !x.feature_envy_replan), "replanned unrelated repair")
+  }
   const restoredPhaseState = hooks.restoreCommandLoopState(
     JSON.stringify(hooks.commandLoopStateSnapshot(phaseState)),
   )
@@ -3777,6 +4004,37 @@ async function runPluginSelfCheck(fixtureRoot, artifactRoot) {
       const inactiveToolState = JSON.parse(await readFile(toolActivityFile, "utf8"))
       assertEqual("tool_activity_completed", inactiveToolState.tool_active, false, "tool active")
       assertEqual("tool_activity_count_completed", inactiveToolState.active_call_count, 0, "active call count")
+      const activityCalls = [
+        { tool: "read", sessionID: "activity-errors", callID: "missing-file" },
+        { tool: "edit", sessionID: "activity-errors", callID: "missing-old-string" },
+        { tool: "smell_verify", sessionID: "activity-verifier", callID: "live-verify" },
+      ]
+      for (const call of activityCalls) await toolBefore(call, { args: {} })
+      const toolPartEvent = (call, status) => ({ event: {
+        type: "message.part.updated",
+        properties: { part: {
+          id: `part-${call.callID}`, messageID: "activity-message", type: "tool",
+          ...call, state: { status, input: {}, error: "tool failed", time: { start: 1, end: 2 } },
+        } },
+      } })
+      await plugin.event(toolPartEvent(activityCalls[0], "running"))
+      assertEqual("tool_activity_running_event_keeps_calls", JSON.parse(await readFile(toolActivityFile, "utf8")).active_call_count, 3, "active calls")
+      for (const call of activityCalls.slice(0, 2)) await plugin.event(toolPartEvent(call, "error"))
+      const remainingActivity = JSON.parse(await readFile(toolActivityFile, "utf8"))
+      assertEqual("tool_activity_errors_keep_concurrent_verifier", remainingActivity.active_call_count, 1, "active calls")
+      assertEqual("tool_activity_errors_keep_verifier_name", remainingActivity.active_tools.join(","), "smell_verify", "active tools")
+      await plugin.event(toolPartEvent(activityCalls[2], "completed"))
+      const terminalActivity = await readFile(toolActivityFile, "utf8")
+      assertEqual("tool_activity_terminal_parts_close_calls", JSON.parse(terminalActivity).tool_active, false, "tool active")
+      await plugin.event(toolPartEvent(activityCalls[0], "error"))
+      await toolAfter(activityCalls[2], { title: "verify", output: "", metadata: {} })
+      assertEqual("tool_activity_duplicate_terminal_is_noop", await readFile(toolActivityFile, "utf8"), terminalActivity, "activity file")
+      await toolBefore(activityCalls[0], { args: {} })
+      await toolBefore(activityCalls[2], { args: {} })
+      await plugin.event({ event: { type: "session.deleted", properties: { info: { id: "activity-errors" } } } })
+      assertEqual("tool_activity_deleted_session_keeps_other_calls", JSON.parse(await readFile(toolActivityFile, "utf8")).active_call_count, 1, "active calls")
+      await plugin.event({ event: { type: "session.deleted", properties: { info: { id: "activity-verifier" } } } })
+      assertEqual("tool_activity_deleted_session_persists_idle", JSON.parse(await readFile(toolActivityFile, "utf8")).tool_active, false, "tool active")
       try {
         await smellVerify.execute(
           {
@@ -5836,6 +6094,8 @@ elif command == "verify" and "--guard-progress-only" in sys.argv:
         "project_full_executed": False,
     }
 elif command == "verify":
+    if os.environ.get("SMELL_MANUAL_VERIFY_DELAY_MS"):
+        time.sleep(int(os.environ["SMELL_MANUAL_VERIFY_DELAY_MS"]) / 1000)
     payload = {
         "success": True,
         "accepted": True,
@@ -6342,6 +6602,45 @@ print(json.dumps(payload))
     await batchPlugin.dispose?.()
     delete process.env.SMELL_BATCH_RUN
     Date.now = realNow
+
+    process.env.SMELL_BATCH_RUN = "1"
+    const runnerPhaseDeadline = Date.now() + 59000
+    process.env.SMELL_SAMPLE_DEADLINE_EPOCH_MS = String(runnerPhaseDeadline)
+    process.env.SMELL_INFLIGHT_VERIFY_DEADLINE_EPOCH_MS = String(runnerPhaseDeadline + 10000)
+    const inflightSession = "batch-inflight-verification"
+    const inflightPlugin = await pluginModule.SmellPlugin({ worktree: projectRoot, client })
+    await inflightPlugin["command.execute.before"](
+      { command: "smell-refactor-run", sessionID: inflightSession, arguments: commandArguments }, { parts: [] },
+    )
+    const inflightEnvelope = JSON.parse(await readFile(hooks.commandSessionStateFile(inflightSession), "utf8"))
+    assertEqual("batch_model_deadline_matches_runner", inflightEnvelope.deadline_epoch_ms, runnerPhaseDeadline, "deadline")
+    process.env.SMELL_MANUAL_VERIFY_DELAY_MS = "500"
+    Date.now = () => inflightEnvelope.deadline_epoch_ms - 1000
+    const inflightPromise = inflightPlugin.tool.smell_verify.execute(
+      { projectRoot, smell: "long_method", location: "sample.py:method=target|line=1", verificationMode: "project_full" },
+      { sessionID: inflightSession, agent: "smell-refactor-agent", directory: projectRoot },
+    )
+    const phaseSwitch = setTimeout(() => { Date.now = () => inflightEnvelope.deadline_epoch_ms + 1 }, 250)
+    const inflightResult = await inflightPromise
+    clearTimeout(phaseSwitch)
+    assertCond("batch_inflight_actually_crossed_phase", Date.now() > inflightEnvelope.deadline_epoch_ms, "formal verify returned before the model deadline")
+    const inflightPayload = parseJson("batch_inflight_receipt", inflightResult.output)
+    assertEqual("batch_inflight_pass_survives_phase_boundary", inflightPayload.status, "PASS", "status")
+    const inflightLog = (await readFile(logFile, "utf8")).trim().split(/\r?\n/).map(line => JSON.parse(line))
+    assertEqual("batch_inflight_bridge_total_deadline", Number(inflightLog.at(-1).deadline), inflightEnvelope.deadline_epoch_ms + 10000, "deadline")
+    await inflightPlugin.dispose?.()
+    delete process.env.SMELL_BATCH_RUN
+    delete process.env.SMELL_INFLIGHT_VERIFY_DEADLINE_EPOCH_MS
+    delete process.env.SMELL_MANUAL_VERIFY_DELAY_MS
+    delete process.env.SMELL_SAMPLE_DEADLINE_EPOCH_MS
+    Date.now = realNow
+
+    const reserveEnv = { SMELL_BATCH_RUN: "1", SMELL_INFLIGHT_VERIFY_DEADLINE_EPOCH_MS: "2000" }
+    assertEqual("batch_formal_uses_reserve", hooks.formalVerificationDeadline(1000, "project_full", reserveEnv), 2000, "deadline")
+    assertEqual("manual_does_not_borrow_reserve", hooks.formalVerificationDeadline(1000, "project_full", { ...reserveEnv, SMELL_BATCH_RUN: "0" }), 1000, "deadline")
+    assertEqual("optimized_does_not_borrow_reserve", hooks.formalVerificationDeadline(1000, "sample_optimized", reserveEnv), 1000, "deadline")
+    assertEqual("absent_reserve_unchanged", hooks.formalVerificationDeadline(1000, "project_full", {}), 1000, "deadline")
+    assertEqual("shorter_reserve_unchanged", hooks.formalVerificationDeadline(3000, "project_full", reserveEnv), 3000, "deadline")
 
     const boundedStartedAt = Date.now()
     const bounded = await hooks.runBridge(projectRoot, ["sleep"], boundedStartedAt + 100)

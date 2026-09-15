@@ -60,16 +60,34 @@ def _docker_runtime_args(
         "--cpuset-cpus", cpuset,
         "--memory", memory,
     ]
+    return runtime_args + _docker_compiler_cache_args(
+        image=image, language=language, canonical_project_root=canonical_project_root,
+    )
+
+
+def _docker_compiler_cache_args(
+    *, image: str, language: str, canonical_project_root: str,
+) -> list[str]:
+    """Share compiler objects without changing a model worker's network policy."""
     if language not in CCACHE_LANGUAGES:
-        return runtime_args
+        return []
     volume = _ccache_volume_name(image, language, canonical_project_root)
     return [
-        *runtime_args,
         "--mount",
         f"type=volume,source={volume},target={CCACHE_MOUNT_TARGET}",
         "-e", f"CCACHE_DIR={CCACHE_MOUNT_TARGET}",
         "-e", "CCACHE_UMASK=000",
     ]
+
+
+GRADLE_CACHE_MOUNT_TARGET = "/var/cache/refactoragent/gradle-build"
+
+
+def _docker_gradle_cache_args(*, image: str, canonical_project_root: str) -> list[str]:
+    volume = "-".join(("smell-gradle", _docker_volume_component(image),
+                       _docker_volume_component(PurePosixPath(canonical_project_root).name)))
+    return ["--mount", f"type=volume,source={volume},target={GRADLE_CACHE_MOUNT_TARGET}",
+            "-e", f"SMELL_GRADLE_CACHE_DIR={GRADLE_CACHE_MOUNT_TARGET}"]
 
 
 def _compiler_cache_manifest(

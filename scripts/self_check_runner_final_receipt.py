@@ -9,7 +9,9 @@ import subprocess
 import sys
 import tempfile
 import time
+from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,6 +23,8 @@ from bridge.smell_bridge import _snapshot_project  # noqa: E402
 from smell_core.verification_receipt import (  # noqa: E402
     validate_formal_verification_decision,
 )
+from smell_core.config import load_refactor_config, resolve_run_config  # noqa: E402
+from smell_core.guards import run_build_test_guard  # noqa: E402
 
 
 def _git(root: Path, *args: str) -> str:
@@ -593,88 +597,64 @@ def _sample_optimized_receipt_fixture(
             "test_command": "mvn -Dtest=SampleTest test",
         }
     )
-    payload["project_full_executed"] = False
-    build_test = payload["build_test_guard"]
-    build_test.update(
-        {
-            "verification_mode": "sample_optimized",
-            "project_full_executed": False,
-        }
+    config = resolve_run_config(
+        refactor_config=load_refactor_config(None),
+        project_overrides=[],
+        project_root=str(sample.project_root),
+        cli_language="java",
+        smell="long_method",
+        location="sample.c:method=target|line=1",
+        verification_mode="sample_optimized",
+        sample_test_location=sample.test_location,
+        sample_test_command=sample.test_command,
+        sample_test_source="dataset",
+        build_command="cc -c sample.c",
+        project_test_command="./project-tests",
     )
-    build_test["verification_isolation"].update(
-        {
-            "contract_version": "direct-verification-output-cleanup/v1",
-            "mode": "runner_checkout_with_output_cleanup",
+
+    def command_result(command, **kwargs):
+        return {
+            "label": kwargs["label"], "success": True, "status": "ok",
+            "returncode": 0, "command": command.command, "script": command.script,
+            "cwd": str(kwargs["cwd"]), "source": kwargs["source"],
+            "output": "1 test passed\n",
         }
-    )
-    sample_test = {
-        "label": "sample_test",
-        "success": True,
-        "status": "ok",
-        "returncode": 0,
-        "command": sample.test_command,
-        "script": "",
-        "cwd": str(sample.project_root),
-        "source": "sample",
-        "output": "1 sample test passed\n",
-        "execution_evidence": {"success": True, "status": "fresh"},
-    }
-    build_test["details"]["sample_test"] = {
-        key: sample_test[key]
-        for key in (
-            "label",
-            "success",
-            "status",
-            "returncode",
-            "command",
-            "script",
-            "cwd",
-            "source",
-        )
-    }
-    full_guard_path = Path(payload["artifacts"]["build_test_guard"])
-    full_guard = json.loads(full_guard_path.read_text(encoding="utf-8"))
-    full_guard.update(
-        {
-            "verification_mode": "sample_optimized",
-            "project_full_executed": False,
-        }
-    )
-    full_guard["verification_isolation"].update(
-        {
-            "contract_version": "direct-verification-output-cleanup/v1",
-            "mode": "runner_checkout_with_output_cleanup",
-        }
-    )
-    full_guard["details"]["sample_test"] = sample_test
-    artifact_dir = full_guard_path.parent
-    sample_result_path = artifact_dir / "sample-test.full.json"
-    sample_log_path = artifact_dir / "sample-test.log"
-    _write_json(sample_result_path, sample_test)
-    sample_log_path.write_text(sample_test["output"], encoding="utf-8")
-    for name, path in (
-        ("sample_test_result", sample_result_path),
-        ("sample_test_log", sample_log_path),
+
+    # Exercise the real producer's stage routing; only native commands and
+    # report collection are stubbed in this receipt protocol fixture.
+    with patch("smell_core.guards._run_command_config", side_effect=command_result), patch(
+        "smell_core.guards._sample_test_execution_evidence",
+        return_value={"success": True, "status": "fresh"},
     ):
-        payload["artifacts"][name] = str(path)
-        payload["artifact_index"][name] = {
-            "path": str(path),
-            "bytes": path.stat().st_size,
-        }
-    _write_json(full_guard_path, full_guard)
-    payload["artifact_index"]["build_test_guard"]["bytes"] = (
-        full_guard_path.stat().st_size
-    )
+        full_guard = run_build_test_guard(config)
+    assert full_guard["success"] is True, full_guard
+    assert full_guard["details"]["test"]["command"] == sample.test_command
+    assert full_guard["details"]["sample_test"] is None
+    full_guard["project_full_executed"] = False
+    full_guard["verification_isolation"] = {
+        **payload["build_test_guard"]["verification_isolation"],
+        "contract_version": "direct-verification-output-cleanup/v1",
+        "mode": "runner_checkout_with_output_cleanup",
+    }
+    payload["project_full_executed"] = False
+    payload["build_test_guard"] = {
+        **full_guard,
+        "details": {
+            name: R._summarize_receipt_command_result(stage)
+            for name, stage in full_guard["details"].items()
+        },
+    }
+    for name, value in (
+        ("build_test_guard", full_guard),
+        ("build_result", full_guard["details"]["build"]),
+        ("test_result", full_guard["details"]["test"]),
+    ):
+        path = Path(payload["artifacts"][name])
+        _write_json(path, value)
+        payload["artifact_index"][name]["bytes"] = path.stat().st_size
     formal_receipt = payload["formal_verification_receipt"]
     formal_receipt["build_test"]["project_full_executed"] = False
-    formal_receipt["build_test"]["sample_test_status"] = "ok"
-    formal_receipt["artifact_refs"] = dict(payload["artifacts"])
-    formal_receipt["fresh_isolation"].update(
-        {
-            "contract_version": "direct-verification-output-cleanup/v1",
-            "mode": "runner_checkout_with_output_cleanup",
-        }
-    )
+    formal_receipt["fresh_isolation"] = full_guard["verification_isolation"]
     state = trace["command_loop_state"]
     state["policy"]["verification_mode"] = "sample_optimized"
     state["policy"]["identity"]["verification_mode"] = "sample_optimized"
@@ -939,24 +919,38 @@ def _check_receipt_reuse(root: Path) -> None:
     )
     assert optimized_calls == [], optimized_calls
 
-    missing_sample_payload = copy.deepcopy(optimized_receipt_payload)
-    missing_sample_payload["build_test_guard"]["details"].pop("sample_test")
-    missing_sample_payload["formal_verification_receipt"]["build_test"][
-        "sample_test_status"
-    ] = ""
-    for name in ("sample_test_result", "sample_test_log"):
-        missing_sample_payload["artifacts"].pop(name, None)
-        missing_sample_payload["artifact_index"].pop(name, None)
-        missing_sample_payload["formal_verification_receipt"]["artifact_refs"].pop(
-            name, None
+    for changed_sample in (
+        replace(optimized_sample, test_command="mvn -Dtest=UnrelatedTest test"),
+        replace(optimized_sample, test_location="src/test/java/UnrelatedTest.java"),
+    ):
+        assert not R._receipt_build_test_complete(
+            optimized_receipt_payload, changed_sample, "sample_optimized"
+        ), changed_sample
+
+    optimized_source = optimized_sample.project_root / "sample.c"
+    verified_source = optimized_source.read_text(encoding="utf-8")
+    optimized_source.write_text(verified_source + "int unverified(void) { return 3; }\n")
+    try:
+        reused_payload, changed_audit = R._agent_formal_receipt(
+            optimized_sample, optimized_sample_dir, "sample_optimized", 0,
+            optimized_trace, optimized_history,
+            R._runner_terminal_authorization(optimized_trace, 0),
         )
-    missing_full_guard_path = Path(
-        missing_sample_payload["artifacts"]["build_test_guard"]
+        assert reused_payload is None, reused_payload
+        assert changed_audit["reason"] == "CURRENT_DIFF_MISMATCH", changed_audit
+    finally:
+        optimized_source.write_text(verified_source, encoding="utf-8")
+
+    # A project-full receipt must still include separately declared sample tests.
+    assert not R._receipt_build_test_complete(
+        _java_payload, replace(java_sample, test_command=optimized_sample.test_command),
+        "project_full",
     )
-    missing_full_guard = json.loads(
-        missing_full_guard_path.read_text(encoding="utf-8")
-    )
-    missing_full_guard["details"].pop("sample_test")
+
+    missing_sample_payload = copy.deepcopy(optimized_receipt_payload)
+    missing_full_guard_path = Path(missing_sample_payload["artifacts"]["build_test_guard"])
+    missing_full_guard = json.loads(missing_full_guard_path.read_text(encoding="utf-8"))
+    missing_full_guard["details"]["test"].pop("execution_evidence")
     _write_json(missing_full_guard_path, missing_full_guard)
     missing_sample_payload["artifact_index"]["build_test_guard"]["bytes"] = (
         missing_full_guard_path.stat().st_size

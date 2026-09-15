@@ -1000,6 +1000,36 @@ def function_signatures_in_file(file_path: Path, language: str) -> list[Function
     )
 
 
+def function_snippets_in_file(
+    file_path: Path, language: str,
+) -> list[tuple[FunctionSignature, SourceSnippet]]:
+    """Batch the signature/selected-body lookup using one file-local parse.
+
+    Preserve extract_snippet's name/line selection, including same-line
+    overloads. The tree is local to this call, so subsequent edits are reread.
+    """
+    source_path = Path(file_path).expanduser().resolve()
+    source_bytes = source_path.read_bytes()
+    root = _parse_tree(source_path, language, source_bytes)
+    nodes = [node for node in _iter_nodes(root)
+             if node.type in FUNCTION_NODE_TYPES.get(language, set())]
+    by_name: dict[str, list[Node]] = {}
+    for node in nodes:
+        name = _extract_declared_name(node, language, source_bytes) or ""
+        by_name.setdefault(name, []).append(node)
+    result = []
+    for signature in _function_signatures_from_tree(
+        root, source_bytes, language, file_path=source_path,
+    ):
+        name = method_basename(signature.name)
+        selected = _select_best_node(by_name.get(name, []) if name else nodes,
+                                     signature.start_line)
+        snippet = _build_source_snippet(selected, source_bytes, language) if selected is not None else None
+        if snippet is not None:
+            result.append((signature, snippet))
+    return result
+
+
 def callable_uses_in_file(
     file_path: Path,
     language: str,

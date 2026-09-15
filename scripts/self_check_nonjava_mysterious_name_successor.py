@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT_RUNTIME = Path(__file__).resolve().parents[1] / "runtime" / "python"
 if str(ROOT_RUNTIME) not in sys.path:
@@ -332,6 +333,58 @@ def _assert_macro_recovery_container_baseline() -> None:
         assert metrics.get("target_container_boundary_complete") is True, metrics
 
 
+def _assert_unrelated_incomplete_container() -> None:
+    # fmt's conversion operators yield incomplete signature records. They must
+    # remain identity candidates without vetoing a different, complete method.
+    before = (
+        "class Widget {\n"
+        "static int proc(int n) { return n + 1; }\n"
+        "explicit operator bool() const noexcept { return true; }\n"
+        "};\n"
+    )
+    result = _exercise(
+        "cpp", "demo.cpp", before,
+        before.replace("int n)", "int count)").replace("return n +", "return count +"),
+        kind="param", name="n", location_line=2,
+    )
+    _assert_pass(result, "cpp/unrelated-conversion-operator")
+    _assert_fail(
+        _exercise("cpp", "demo.cpp", before, before,
+                  kind="param", name="n", location_line=2),
+        "cpp/unrelated-conversion-operator-target-unchanged",
+    )
+
+    import smell_core.mysterious_name as mn
+    from smell_core.location import parse_location_descriptor
+
+    with tempfile.TemporaryDirectory(prefix="mn-incomplete-target-") as temp_dir:
+        project = Path(temp_dir)
+        source = _init_project(project, "demo.cpp", before)
+        target = parse_location_descriptor("demo.cpp:method=proc|line=2", project)
+        selector = {"symbol_kind": "param", "symbol_name": "n"}
+        baseline = mn.evaluate_mysterious_name_target(target, language="cpp", selector=selector)
+        nodes = mn.parse_function_nodes(source, "cpp")
+        # Simulate the signature/node mismatch on the target itself. Keeping its
+        # signature prevents replacement by another function or false deletion.
+        with patch.object(mn, "parse_function_nodes", return_value=[
+            pair for pair in nodes if pair[0].start_point[0] + 1 != 2
+        ]):
+            captured = mn.evaluate_mysterious_name_target(target, language="cpp", selector=selector)
+            assert "MN_TARGET_CONTAINER_BOUNDARY_UNAVAILABLE" in str(captured), captured
+            identity = dict(baseline["finding_identity"])
+            for gumtree in (True, False):
+                if not gumtree:
+                    identity.pop("lineage_contract", None)
+                evaluated = mn.evaluate_mysterious_name_target(
+                    target, language="cpp", selector=selector, frozen_identity=identity,
+                    project_root=project,
+                    baseline_commit=subprocess.check_output(
+                        ["git", "rev-parse", "HEAD"], cwd=project, text=True,
+                    ).strip(),
+                )
+                assert "MN_TARGET_CONTAINER_BOUNDARY_UNAVAILABLE" in str(evaluated), evaluated
+
+
 def _assert_python_rebinding_is_one_symbol() -> None:
     result = _exercise(
         "python",
@@ -445,6 +498,24 @@ def _assert_preprocessor_container_cohort_is_line_anchored() -> None:
         assert identity.get("container_begin_line") == 2, identity
         assert metrics.get("candidate_count") == 1, metrics
         assert "container_cohort" not in identity, identity
+        source = project / "demo.c"
+        source.write_text(
+            source_text.replace(
+                "int proc(int n) { return n; }",
+                "int proc(int count) { return count; }",
+                1,
+            ),
+            encoding="utf-8",
+        )
+        renamed = _bridge(
+            project,
+            "verify",
+            "c",
+            "mysterious_name",
+            "demo.c:method=proc|line=2",
+            "kind=param; name=n; reason=too_short; len=1",
+        )
+        _assert_pass(renamed, "c/preprocessor-same-signature-line-anchor")
 
 
 def _dataset_cohort_source(
@@ -749,6 +820,7 @@ def _assert_parameter_rename_keeps_unique_named_container() -> None:
 
 
 def main() -> int:
+    _assert_unrelated_incomplete_container()
     _assert_explicit_multi_declaration_cohort()
     _assert_preprocessor_container_cohort_is_line_anchored()
     _assert_dataset_aligned_declaration_cohorts()

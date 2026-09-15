@@ -91,6 +91,7 @@ class _Function:
     declarations: tuple[_Declaration, ...]
     body_tokens: tuple[str, ...]
     complete_tokens: tuple[str, ...]
+    boundary_complete: bool
 
 
 def suspicious_name_reason(
@@ -124,6 +125,8 @@ def detect_mysterious_names(
         return []
     findings: list[MysteriousNameFinding] = []
     for function in functions:
+        if not function.boundary_complete:
+            continue
         reason = suspicious_name_reason(
             function.name,
             min_len=min_len,
@@ -258,6 +261,11 @@ def evaluate_mysterious_name_target(
                 target=target,
                 kind=kind,
                 name=name,
+            )
+        if not selected.boundary_complete:
+            return _snapshot_error(
+                "MN_TARGET_CONTAINER_BOUNDARY_UNAVAILABLE",
+                target=target, kind=kind, name=name,
             )
         declarations = _matching_declarations(selected, kind, name)
         requested_lines = tuple(sorted({
@@ -398,6 +406,11 @@ def evaluate_mysterious_name_target(
         if lineage.selected_index is not None
         else None
     )
+    if current_container is not None and not current_container.boundary_complete:
+        return _snapshot_error(
+            "MN_TARGET_CONTAINER_BOUNDARY_UNAVAILABLE",
+            target=target, kind=kind, name=name, identity=identity,
+        )
     declaration_count = (
         len(_matching_declarations(current_container, kind, name))
         if current_container is not None
@@ -561,7 +574,17 @@ def _evaluate_gumtree_container(
         for item in list(identity.get("baseline_same_name_sibling_identities") or ())
         if isinstance(item, Mapping)
     }
-    stable_matches = [
+    exact_span_matches = [
+        (path, function)
+        for path, function in functions
+        if path == frozen.path
+        and function.name == frozen.name
+        and function.owner == frozen.owner
+        and function.parameter_fingerprints == frozen.parameter_fingerprints
+        and function.start_line == frozen.begin_line
+        and function.end_line == frozen.end_line
+    ]
+    stable_matches = exact_span_matches or [
         (path, function)
         for path, function in functions
         if path == frozen.path
@@ -641,6 +664,11 @@ def _evaluate_gumtree_container(
             )
         path, container = matches[0]
     assert declaration is not None
+    if not container.boundary_complete:
+        return _snapshot_error(
+            "MN_TARGET_CONTAINER_BOUNDARY_UNAVAILABLE",
+            target=target, kind=kind, name=name, identity=identity,
+        )
     declaration_count = len(_matching_declarations(container, kind, name))
     current_target = replace(
         target,
@@ -695,11 +723,12 @@ def _functions_in_file(
     functions: list[_Function] = []
     for signature in signatures:
         node_record = nodes_by_span.get((signature.start_line, signature.end_line))
-        if node_record is None:
-            return [], "MN_TARGET_CONTAINER_BOUNDARY_UNAVAILABLE"
-        node, source_bytes = node_record
-        if not function_declaration_boundary_complete(node, source_bytes, language):
-            return [], "MN_TARGET_CONTAINER_BOUNDARY_UNAVAILABLE"
+        node, source_bytes = node_record if node_record is not None else (None, b"")
+        # Keep incomplete declarations in identity matching. Dropping them could
+        # select a different overload or mistake an unparseable target for deletion.
+        boundary_complete = node is not None and function_declaration_boundary_complete(
+            node, source_bytes, language
+        )
         declarations: list[_Declaration] = []
         for fingerprint in signature.parameter_fingerprints:
             param_name = fingerprint.rsplit(":", 1)[-1].strip()
@@ -709,7 +738,7 @@ def _functions_in_file(
                     param_name,
                     signature.start_line,
                 ))
-        body = node.child_by_field_name("body")
+        body = node.child_by_field_name("body") if node is not None else None
         if body is not None:
             declarations.extend(
                 _Declaration("local", local_name, line)
@@ -736,6 +765,7 @@ def _functions_in_file(
                 signature.declaration_text,
                 language,
             ),
+            boundary_complete=boundary_complete,
         ))
     return functions, ""
 

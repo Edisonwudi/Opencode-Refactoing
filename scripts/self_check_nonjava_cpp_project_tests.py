@@ -25,7 +25,8 @@ def _assert_duckdb_contract(script: str, test_script: str) -> None:
     assert "-DBUILD_UNITTESTS=ON" in script
     assert "-DENABLE_UNITTEST_CPP_TESTS=OFF" in script
     assert "-DCMAKE_BUILD_TYPE=Debug" in script
-    assert "-DCXX_EXTRA_DEBUG=-g0" in script
+    assert "cxx_extra_debug=-g0" in script
+    assert '-DCXX_EXTRA_DEBUG="${cxx_extra_debug}"' in script
     assert "-DENABLE_SANITIZER=FALSE" in script
     assert "-DENABLE_UBSAN=0" in script
     assert "--target duckdb" in script
