@@ -1,0 +1,19 @@
+ARG BASE_IMAGE=opencode-smell-python-refactor-env:0.1.1-amd64-delivery-20260720
+
+FROM maven:3.9.11-eclipse-temurin-21 AS gumtree_lineage
+WORKDIR /src
+COPY runtime/gumtree-lineage/pom.xml ./pom.xml
+COPY runtime/gumtree-lineage/src/ ./src/
+RUN mvn -q -DskipTests package
+
+FROM ${BASE_IMAGE}
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+       openjdk-17-jre-headless \
+       ripgrep \
+    && rg --version \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=gumtree_lineage /src/target/gumtree-lineage.jar \
+  /opt/opencode-runtime/gumtree-lineage/gumtree-lineage.jar
+ENV SMELL_GUMTREE_LINEAGE_JAR=/opt/opencode-runtime/gumtree-lineage/gumtree-lineage.jar

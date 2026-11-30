@@ -1,0 +1,25 @@
+# Independent synthetic example; derive all locations and names from current source.
+long_parameter_list:
+  - id: static-util-7-params-to-request-object
+    when: "internal callers pass one cohesive request as several arguments, and all affected callers can migrate together"
+    before: |
+      // Synthetic document-export API; these are excerpts, not task locations.
+      static void exportPage(String title, int width, int height,
+                             boolean landscape, String font, int fontSize,
+                             OutputStream destination) {
+          // Render and write the page using this request.
+      }
+    actions:
+      - op: introduce:parameter-object
+        apply_args: '{"className":"PageRequest","parameterNames":["title","width","height","landscape","font","fontSize","destination"],"keepMethodAsDelegate":false}'
+        cli_steps:
+          - Locate the current declaration and its production callers; confirm these arguments form one responsibility.
+          - Call idea_refactor_preview with operation="introduce:parameter-object", the current declaration location, and the selected parameter names.
+          - Resolve preview requests using the returned proposalId and nextRequest; apply that same proposal.
+    after: |
+      static void exportPage(PageRequest request) {
+          // Preserve the original computations, effects and argument evaluation order.
+      }
+      // Migrate callers to exportPage(new PageRequest(...)).
+    source: {project: synthetic-refactor-paths, class: PageExporter, verified: synthetic}
+    notes: "Removing a public or externally used signature needs an explicit compatibility decision. A wrapper or parameter object alone does not establish Guard or test acceptance."

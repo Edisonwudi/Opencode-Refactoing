@@ -1,0 +1,62 @@
+# Independent synthetic examples; select boundaries from current source and preview.
+long_method:
+  - id: extract-loop-body-from-long-method
+    when: "a loop contains one cohesive operation and the caller can retain iteration and ordering"
+    before: |
+      // Synthetic report renderer, inside a larger method.
+      for (Row row : rows) {
+          out.append(row.label());
+          out.append(separator);
+          out.append(formatValue(row.value()));
+      }
+    actions:
+      - op: extract:method
+        apply_args: '{"newName":"appendRow","visibility":"private"}'
+        cli_steps:
+          - Inspect the selected loop body for break, continue, return, mutation and exception dependencies.
+          - Call idea_refactor_preview with operation="extract:method", the actual source selection and helper name.
+          - Apply the returned proposal after resolving its requests; inspect the caller and extracted body.
+    after: |
+      for (Row row : rows) {
+          appendRow(out, separator, row);
+      }
+    source: {project: synthetic-refactor-paths, class: ReportRenderer, verified: synthetic}
+  - id: extract-flat-computation-from-long-method
+    when: "a contiguous calculation has one result and explicit inputs"
+    before: |
+      // Synthetic invoice calculation, inside a larger method.
+      long subtotal = unitPrice * quantity;
+      long discount = subtotal * discountPercent / 100;
+      long netPrice = subtotal - discount;
+      ledger.record(netPrice);
+    actions:
+      - op: extract:method
+        apply_args: '{"newName":"computeNetPrice","visibility":"private","makeStatic":true}'
+        cli_steps:
+          - Select the contiguous calculation, keeping the outgoing ledger effect in its original order.
+          - Call idea_refactor_preview with operation="extract:method" and the actual source selection.
+          - Apply the returned proposal; preserve arithmetic types, rounding and evaluation order.
+    after: |
+      long netPrice = computeNetPrice(unitPrice, quantity, discountPercent);
+      ledger.record(netPrice);
+    source: {project: synthetic-refactor-paths, class: InvoiceProcessor, verified: synthetic}
+  - id: extract-method-object-for-multi-output-block
+    when: "one cohesive slice produces several live-out values and plain extraction cannot preserve them"
+    before: |
+      // Synthetic layout loop: both position and maximumWidth are live after the slice.
+      position += item.width();
+      maximumWidth = Math.max(maximumWidth, position);
+      // Later caller logic consumes both values.
+    actions:
+      - op: extract:method
+        apply_args: '{"newName":"advanceLayout","visibility":"private"}'
+        cli_steps:
+          - Preview extraction using the actual slice and inspect the reported live-out values.
+          - If preview offers extract-method-object, choose that route through its returned nextRequest and proposalId.
+          - Inspect restoration of every live-out value and preservation of mutation and exception order.
+    after: |
+      LayoutStep step = new LayoutStep(position, maximumWidth, item).invoke();
+      position = step.getPosition();
+      maximumWidth = step.getMaximumWidth();
+    source: {project: synthetic-refactor-paths, class: PageLayout, verified: synthetic}
+    notes: "These short excerpts illustrate mechanics, not passing thresholds. Use the frozen Guard's remaining budget to select a sufficiently large cohesive slice."

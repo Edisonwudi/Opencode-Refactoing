@@ -1,0 +1,20 @@
+// Activate the frozen image clock only for Stirling test invocations that may run signing tests.
+gradle.settingsEvaluated { settings ->
+    def signingTest = 'stirling.software.SPDF.controller.api.security.CertSignControllerTest'
+    def source = 'app/core/src/test/java/' + signingTest.replace('.', '/') + '.java'
+    if (!new File(settings.settingsDir, source).isFile()) return
+
+    def args = gradle.startParameter.taskRequests.collectMany { it.args }
+    def filters = []
+    args.eachWithIndex { value, index ->
+        if (value == '--tests' && index + 1 < args.size()) filters << args[index + 1]
+        if (value.startsWith('--tests=')) filters << value.substring(8)
+    }
+    // A Gradle selector can name a class, a method or use wildcards.
+    def maySelectSigning = filters.any { selector ->
+        selector.contains('*') || selector.tokenize('.').contains('CertSignControllerTest')
+    }
+    if (filters.empty || maySelectSigning) {
+        gradle.apply from: '/opt/benchmark-test-runtime/stirling-test-clock.gradle'
+    }
+}

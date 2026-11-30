@@ -1,0 +1,130 @@
+defaults:
+  shell_timeout: 600
+  run_build: true
+  run_tests: true
+generic_smells: &generic_smells
+  long_method:
+    guards:
+    - type: long_method
+      max_lines: 60
+    retry_hint_template: Reduce the labeled function further without weakening tests.
+  long_parameter_list:
+    guards:
+    - type: long_parameter_list
+      max_params: 5
+    retry_hint_template: Reduce the labeled declaration's parameter count before retrying.
+  nested_complexity:
+    guards:
+    - type: nested_complexity
+      max_complexity: 20
+    retry_hint_template: Reduce the labeled function's nesting or branching further.
+  switch_statements:
+    guards:
+    - type: switch_statements
+    retry_hint_template: The target function still contains a switch; remove it without changing branch behavior.
+  code_clone_type1:
+    guards:
+    - type: code_clone_type1
+      min_tokens: 30
+    retry_hint_template: The labeled pair still contains exact duplicated logic.
+  data_clumps:
+    guards:
+    - type: data_clumps
+    retry_hint_template: The labeled parameter group still recurs across too many functions.
+  god_class:
+    guards:
+    - type: god_class
+    retry_hint_template: Move a measurable responsibility out of the labeled class or module.
+  dead_code:
+    guards:
+    - type: dead_code
+    retry_hint_template: Remove the exact labeled dead declaration or report its concrete reference.
+  feature_envy:
+    guards:
+    - type: feature_envy
+    retry_hint_template: Reduce accesses to the envied receiver in the labeled function further.
+  mysterious_name:
+    guards:
+    - type: mysterious_name
+    retry_hint_template: Rename the unclear identifier frozen in the target Guard contract before retrying.
+languages:
+  java:
+    detect_extensions:
+    - .java
+    build:
+      command: mvn -q -Drat.skip=true -DskipTests compile
+    test:
+      command: mvn -q -Drat.skip=true test
+    smells:
+      long_method:
+        guards:
+        - type: long_method
+        retry_hint_template: Address the reported long-method issue before submitting
+          again.
+      long_parameter_list:
+        guards:
+        - type: long_parameter_list
+        retry_hint_template: Reduce the effective parameter count of the target method
+          before retrying.
+      nested_complexity:
+        guards:
+        - type: nested_complexity
+        retry_hint_template: Flatten the control flow further before retrying.
+      switch_statements:
+        guards:
+        - type: switch_statements
+        retry_hint_template: Reduce the switch-heavy branching further before retrying.
+      code_clone_type1:
+        guards:
+        - type: code_clone_type1
+        retry_hint_template: The two target blocks still look like a type-1 clone.
+          Remove or centralize the duplication.
+      feature_envy:
+        guards:
+        - type: feature_envy
+        retry_hint_template: Reduce foreign data accesses in the target method by
+          moving or extracting logic to the appropriate receiver.
+      data_clumps:
+        guards:
+        - type: data_clumps
+        retry_hint_template: Extract the repeated parameter group into a cohesive
+          object before retrying.
+      god_class:
+        guards:
+        - type: god_class
+        retry_hint_template: Move or delegate a cohesive responsibility cluster out
+          of the target class before retrying.
+      dead_code:
+        guards:
+        - type: dead_code
+        retry_hint_template: Remove the reported unused private member or explain the
+          concrete reference that prevents safe deletion.
+      mysterious_name:
+        guards:
+        - type: mysterious_name
+        retry_hint_template: Rename the unclear identifier frozen in the checkpoint finding
+          before retrying.
+      refused_bequest:
+        guards:
+        - type: refused_bequest
+        retry_hint_template: The rejecting or empty inheritance pattern remains. Change
+          production structure or behavior; do not replace the body with logging or
+          a placeholder.
+  c:
+    detect_extensions:
+    - .c
+    - .h
+    smells: *generic_smells
+  cpp:
+    detect_extensions:
+    - .cpp
+    - .cc
+    - .cxx
+    - .hpp
+    - .hh
+    - .hxx
+    smells: *generic_smells
+  python:
+    detect_extensions:
+    - .py
+    smells: *generic_smells

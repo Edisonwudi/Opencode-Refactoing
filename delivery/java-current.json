@@ -1,0 +1,56 @@
+{
+  "acceptance": {
+    "category_counts": {
+      "PASS": 409
+    },
+    "completed_plan_count": 409,
+    "dependency_failure_count": 0,
+    "isolation": "one_fresh_container_per_unique_execution_plan",
+    "missing_plan_count": 0,
+    "network": "none",
+    "project_count": 13,
+    "sample_count": 751,
+    "selection_mismatch_count": 0,
+    "unique_plan_count": 409
+  },
+  "accepted_at": "2026-07-30",
+  "archive": {
+    "bytes": 6151372449,
+    "path": "smell-refactor-env-java.tar.gz",
+    "sha256": "d08d9e2c87507da7ac51d6d74763494b20ef71d16da0eae8d15728a53b1a2c95"
+  },
+  "dataset": {
+    "refused_bequest": {
+      "path": "dataset/java/delivery_schema/refused_bequest.csv",
+      "row_count": 30,
+      "sha256": "1d86919e64a3be4a25a67ff8cf6191312a0e04c6424fd6df029e8759272ee7ae"
+    },
+    "snapshot": "main-20260730",
+    "source": "dataset/java/delivery_schema"
+  },
+  "derby_matrix": {
+    "jdk17_first": "PASS",
+    "jdk17_repeat": "PASS",
+    "jdk21": "PASS",
+    "network": "none"
+  },
+  "image": {
+    "dependency_closure_image_id": "sha256:aab34c8c9d1674ec062b1118906a401e4487ce5f7b8559bb060cd96f0f82cc40",
+    "dependency_source_image_id": "sha256:b687059dc04df30d8f5f224feb3d4a88371b878e7bd4e86f4c75687db7294430",
+    "idea_support": "absent",
+    "image_id": "sha256:64a7803b682d677afd237d9267144501ea65c502341382380ed1ade017735205",
+    "platform": "linux/amd64",
+    "source_mode": "mounted-readonly",
+    "tag": "opencode-java-refactor-env:0.1.1-rb-certified-no-idea-mounted-source-v2"
+  },
+  "schema_version": 2,
+  "static_integrity": {
+    "archives_checked": 5141,
+    "errors": 0,
+    "maven_last_updated_files": 0,
+    "maven_marker_entries": 4189,
+    "maven_marker_files": 1364,
+    "warnings": 1
+  },
+  "status": "accepted-local-edison"
+}

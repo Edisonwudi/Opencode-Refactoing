@@ -1,0 +1,1005 @@
+schema_version: 1
+# Canonical build/test commands for Python, C and C++ projects, plus targeted
+# Java test-environment overrides. Delivery images own project snapshots and
+# language runtimes; mounted Agent source owns the commands below.
+projects:
+  - root: /opt/projects/directory-kerby-2.1.1
+    test:
+      command: null
+      script: |
+        bash /agent-src/scripts/run_kerby_project_tests.sh "${project_root}"
+  - root: /opt/projects/python/airflow
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        /opt/python-envs/airflow/bin/python -m pip check
+        PYTHONPATH="scripts/ci/prek:airflow-core/src" \
+          /opt/python-envs/airflow/bin/python \
+          scripts/ci/prek/update_providers_dependencies.py
+        /opt/python-envs/airflow/bin/python -c \
+          'import hashlib, pathlib, tomllib; root=pathlib.Path("."); data=tomllib.loads((root/"pyproject.toml").read_text()); members=data["tool"]["uv"]["workspace"]["members"]; files=sorted(root/p/name for p in members if p.startswith("providers/") for name in ("pyproject.toml", "provider.yaml")); digest=hashlib.sha256(); [digest.update(p.read_bytes()) for p in files]; (root/"generated/provider_dependencies.json.sha256sum").write_text(digest.hexdigest())'
+        PYTHONPATH="airflow-core/src:devel-common/src:airflow-core/tests" \
+          /opt/python-envs/airflow/bin/python -m compileall -q -j "${SMELL_BUILD_JOBS:-1}" \
+          -x '(^|.*/)(tests?|test_[^/]*)/.*' \
+          airflow-core/src/airflow devel-common/src/tests_common
+    test:
+      command: null
+      script: |
+        cd "${project_root}"
+        PYTHONPATH="airflow-core/src:devel-common/src:airflow-core/tests" \
+          /opt/python-envs/airflow/bin/python -m pytest -q --noconftest \
+          airflow-core/tests/unit/utils/test_deprecation_tools.py \
+          airflow-core/tests/unit/utils/test_retries.py \
+          airflow-core/tests/unit/utils/log/test_stream_accumulator.py
+  - root: /opt/projects/python/dagster
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        /opt/python-envs/dagster/bin/python -m pip check
+        PYTHONPATH="python_modules/dagster:python_modules/dagster-graphql" \
+          /opt/python-envs/dagster/bin/python -m compileall -q -j "${SMELL_BUILD_JOBS:-1}" \
+          -x '(^|.*/)(tests?|test_[^/]*)/.*' \
+          python_modules/dagster/dagster \
+          python_modules/dagster-graphql/dagster_graphql
+    test:
+      command: null
+      script: |
+        cd "${project_root}"
+        PYTHONPATH="python_modules/dagster:python_modules/dagster-graphql" \
+          /opt/python-envs/dagster/bin/python -m pytest -q \
+          python_modules/dagster/dagster_tests/declarative_automation_tests/automation_condition_tests/fundamentals/test_automation_condition.py \
+          python_modules/dagster/dagster_tests/utils_tests/test_errors.py
+  - root: /opt/projects/python/dask
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        /opt/python-envs/dask/bin/python -m pip check
+        PYTHONPATH=. /opt/python-envs/dask/bin/python -m compileall -q -j "${SMELL_BUILD_JOBS:-1}" \
+          -x '(^|.*/)(tests?|test_[^/]*)/.*' dask
+    test:
+      command: null
+      script: |
+        cd "${project_root}"
+        PYTHONPATH=. /opt/python-envs/dask/bin/python -m pytest -q \
+          dask/tests/test_core.py dask/tests/test_utils.py
+  - root: /opt/projects/python/dbt-core
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        /opt/python-envs/dbt-core/bin/python -m pip check
+        PYTHONPATH=core /opt/python-envs/dbt-core/bin/python -m compileall -q -j "${SMELL_BUILD_JOBS:-1}" \
+          -x '(^|.*/)(tests?|test_[^/]*)/.*' core/dbt
+    test:
+      command: null
+      script: |
+        cd "${project_root}"
+        PYTHONPATH=core /opt/python-envs/dbt-core/bin/python -m pytest -q \
+          tests/unit/contracts/graph/test_manifest.py \
+          tests/unit/parser/test_manifest.py
+  - root: /opt/projects/python/django
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        /opt/python-envs/django/bin/python -m pip check
+        PYTHONPATH=. /opt/python-envs/django/bin/python -m compileall -q -j "${SMELL_BUILD_JOBS:-1}" \
+          -x '(^|.*/)(tests?|test_[^/]*)/.*' django
+    test:
+      command: null
+      script: |
+        cd "${project_root}"
+        PYTHONPATH=. /opt/python-envs/django/bin/python tests/runtests.py \
+          --verbosity 1 --parallel 1 \
+          migrations model_fields model_regress admin_changelist
+  - root: /opt/projects/python/fsspec
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        /opt/python-envs/fsspec/bin/python -m pip check
+        cp /opt/python-envs/fsspec/lib/python3.12/site-packages/fsspec/_version.py \
+          fsspec/_version.py
+        PYTHONPATH=. /opt/python-envs/fsspec/bin/python -m compileall -q -j "${SMELL_BUILD_JOBS:-1}" \
+          -x '(^|.*/)(tests?|test_[^/]*)/.*' fsspec
+    test:
+      command: null
+      script: |
+        cd "${project_root}"
+        PYTHONPATH=. /opt/python-envs/fsspec/bin/python -m pytest -q \
+          fsspec/tests/test_caches.py fsspec/tests/test_gui.py
+  - root: /opt/projects/python/luigi
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        /opt/python-envs/luigi/bin/python -m pip check
+        PYTHONPATH=. /opt/python-envs/luigi/bin/python -m compileall -q -j "${SMELL_BUILD_JOBS:-1}" \
+          -x '(^|.*/)(tests?|test_[^/]*)/.*' luigi
+    test:
+      command: null
+      script: |
+        cd "${project_root}"
+        PYTHONPATH=. /opt/python-envs/luigi/bin/python -m pytest -q \
+          test/task_test.py test/date_parameter_test.py
+  - root: /opt/projects/python/mlflow
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        /opt/python-envs/mlflow/bin/python -m pip check
+        PYTHONPATH=. /opt/python-envs/mlflow/bin/python -m compileall -q -j "${SMELL_BUILD_JOBS:-1}" \
+          -x '(^|.*/)(tests?|test_[^/]*)/.*' mlflow
+    test:
+      command: null
+      script: |
+        cd "${project_root}"
+        PYTHONPATH=. /opt/python-envs/mlflow/bin/python -m pytest -q \
+          -k 'not spark and not invalid_json_columns' \
+          tests/genai/evaluate/test_utils.py
+  - root: /opt/projects/python/poetry
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        /opt/python-envs/poetry/bin/python -m pip check
+        PYTHONPATH=src /opt/python-envs/poetry/bin/python -m compileall -q -j "${SMELL_BUILD_JOBS:-1}" \
+          -x '(^|.*/)(tests?|test_[^/]*)/.*' src/poetry
+    test:
+      command: null
+      script: |
+        cd "${project_root}"
+        PYTHONPATH=src /opt/python-envs/poetry/bin/python -m pytest -q \
+          tests/console/commands/test_show.py \
+          tests/repositories/test_http_repository.py \
+          tests/puzzle/test_solver.py
+  - root: /opt/projects/python/prefect
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        /opt/python-envs/prefect/bin/python -m pip check
+        cp /opt/python-envs/prefect/lib/python3.12/site-packages/prefect/_build_info.py \
+          src/prefect/_build_info.py
+        PYTHONPATH=src /opt/python-envs/prefect/bin/python -m compileall -q -j "${SMELL_BUILD_JOBS:-1}" \
+          -x '(^|.*/)(tests?|test_[^/]*)/.*' src/prefect
+    test:
+      command: null
+      script: |
+        cd "${project_root}"
+        PYTHONPATH=src /opt/python-envs/prefect/bin/python -m pytest -q \
+          --confcutdir=tests/client/schemas \
+          tests/client/schemas/test_concurrency.py \
+          tests/client/schemas/test_deployments.py \
+          tests/client/schemas/test_schedules.py \
+          tests/client/schemas/test_worker_channel.py
+  - root: /opt/projects/python/pytest
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        /opt/python-envs/pytest/bin/python -m pip check
+        cp /opt/python-envs/pytest/lib/python3.12/site-packages/_pytest/_version.py \
+          src/_pytest/_version.py
+        PYTHONPATH=src /opt/python-envs/pytest/bin/python -m compileall -q -j "${SMELL_BUILD_JOBS:-1}" \
+          -x '(^|.*/)(tests?|test_[^/]*)/.*' src/_pytest
+    test:
+      command: null
+      script: |
+        cd "${project_root}"
+        PYTHONPATH=src /opt/python-envs/pytest/bin/python -m pytest -q \
+          testing/io/test_pprint.py
+  - root: /opt/projects/python/ray
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        /opt/python-envs/ray/bin/python -m pip check
+        cp /opt/python-envs/ray/lib/python3.12/site-packages/ray/_raylet.so \
+          python/ray/_raylet.so
+        mkdir -p python/ray/core
+        cp /opt/python-envs/ray/lib/python3.12/site-packages/ray/core/libjemalloc.so \
+          python/ray/core/libjemalloc.so
+        cp -a /opt/python-envs/ray/lib/python3.12/site-packages/ray/core/generated \
+          python/ray/core/generated
+        cp -a /opt/python-envs/ray/lib/python3.12/site-packages/ray/thirdparty_files \
+          python/ray/thirdparty_files
+        PYTHONPATH=python /opt/python-envs/ray/bin/python -m compileall -q -j "${SMELL_BUILD_JOBS:-1}" \
+          -x '(^|.*/)(tests?|test_[^/]*)/.*' python/ray
+    test:
+      command: null
+      script: |
+        cd "${project_root}"
+        PYTHONPATH=python /opt/python-envs/ray/bin/python -m pytest -q \
+          --noconftest \
+          python/ray/_common/tests/test_signature.py \
+          python/ray/_common/tests/test_utils.py \
+          python/ray/_common/tests/test_retry.py \
+          python/ray/_common/tests/test_ray_option_utils.py
+  - root: /opt/projects/python/requests
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        /opt/python-envs/requests/bin/python -m pip check
+        PYTHONPATH=src /opt/python-envs/requests/bin/python -m compileall -q -j "${SMELL_BUILD_JOBS:-1}" \
+          -x '(^|.*/)(tests?|test_[^/]*)/.*' src/requests
+    test:
+      command: null
+      script: |
+        cd "${project_root}"
+        PYTHONPATH=src /opt/python-envs/requests/bin/python -m pytest -q \
+          -k 'not test_connect_timeout and not test_total_timeout_connect' \
+          tests/test_adapters.py tests/test_requests.py \
+          tests/test_utils.py tests/test_help.py
+  - root: /opt/projects/python/salt
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        /opt/python-envs/salt/bin/python -m pip check
+        PYTHONPATH=. /opt/python-envs/salt/bin/python -m compileall -q -j "${SMELL_BUILD_JOBS:-1}" \
+          -x '(^|.*/)(tests?|test_[^/]*)/.*' salt
+    test:
+      command: null
+      script: |
+        cd "${project_root}"
+        PYTHONPATH=. /opt/python-envs/salt/bin/python -m pytest -q \
+          tests/pytests/unit/beacons/test_log_beacon.py \
+          tests/pytests/unit/modules/test_aixpkg.py
+  - root: /opt/projects/python/scrapy
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        /opt/python-envs/scrapy/bin/python -m pip check
+        PYTHONPATH=. /opt/python-envs/scrapy/bin/python -m compileall -q -j "${SMELL_BUILD_JOBS:-1}" \
+          -x '(^|.*/)(tests?|test_[^/]*)/.*' scrapy
+    test:
+      command: null
+      script: |
+        cd "${project_root}"
+        PYTHONPATH=. /opt/python-envs/scrapy/bin/python -m pytest -q \
+          tests/test_engine.py tests/test_core_scraper.py \
+          tests/test_command_parse.py tests/test_downloader_handler_httpx.py \
+          tests/test_http_request.py tests/test_http_response.py \
+          tests/test_linkextractors.py tests/test_exporters.py
+  - root: /opt/projects/python/tornado
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        /opt/python-envs/tornado/bin/python -m pip check
+        PYTHONPATH=. /opt/python-envs/tornado/bin/python -m compileall -q -j "${SMELL_BUILD_JOBS:-1}" \
+          -x '(^|.*/)(tests?|test_[^/]*)/.*' tornado
+    test:
+      command: null
+      script: |
+        cd "${project_root}"
+        PYTHONPATH="." /opt/python-envs/tornado/bin/python -m pytest -q \
+          tornado/test/web_test.py tornado/test/iostream_test.py \
+          tornado/test/httpclient_test.py tornado/test/gen_test.py
+        /opt/python-envs/tornado/bin/python \
+          "/agent-src/scripts/verification_probes/tornado_http1_continue_ownership.py" \
+          "${project_root}"
+  - root: /opt/projects/python/yt-dlp
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        /opt/python-envs/yt-dlp/bin/python -m pip check
+        PYTHONPATH=. /opt/python-envs/yt-dlp/bin/python -m compileall -q -j "${SMELL_BUILD_JOBS:-1}" \
+          -x '(^|.*/)(tests?|test_[^/]*)/.*' yt_dlp
+    test:
+      command: null
+      script: |
+        cd "${project_root}"
+        PYTHONPATH=. /opt/python-envs/yt-dlp/bin/python -m pytest -q \
+          test/test_YoutubeDL.py test/test_utils.py
+  - root: /opt/projects/c/cJSON
+    shell_timeout: 1500
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        build_dir="${project_root}/build-refactoragent"
+        rm -rf "${build_dir}"
+        cmake -S "${project_root}" -B "${build_dir}" -G Ninja \
+          -DENABLE_CJSON_TEST=On \
+          -DENABLE_CJSON_UTILS=On \
+          -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+        cmake --build "${build_dir}" --parallel "${SMELL_BUILD_JOBS:-1}"
+    test:
+      command: null
+      script: |
+        cd "${project_root}"
+        report_dir="${project_root}/.smell-test-reports"
+        report="${report_dir}/TEST-cjson-ctest.xml"
+        mkdir -p "${report_dir}"
+        rm -f "${report}"
+        ctest --test-dir "${project_root}/build-refactoragent" \
+          --timeout 20 --output-on-failure --no-tests=error --output-junit "${report}"
+  - root: /opt/projects/c/git
+    shell_timeout: 1500
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        make clean 2>/dev/null || true
+        make -j"${SMELL_BUILD_JOBS:-1}" \
+          NO_GETTEXT=YesPlease NO_TCLTK=YesPlease NO_RUST=YesPlease all
+    test:
+      command: null
+      script: |
+        python3 /agent-src/scripts/run_git_project_tests.py \
+          --project-root "${project_root}"
+  - root: /opt/projects/c/rrdtool
+    shell_timeout: 1500
+    focused_preflight:
+      command: null
+      script: |
+        cd "${project_root}"
+        export CCACHE_DIR="${CCACHE_DIR:-/tmp/refactoragent-ccache}"
+        export CCACHE_BASEDIR="${project_root}"
+        export CC="ccache gcc"
+        export CXX="ccache g++"
+        if [ ! -f Makefile ]; then
+          autoreconf -fvi -I m4
+          configure_log="$(mktemp)"
+          trap 'rm -f "${configure_log}"' EXIT
+          ./configure --enable-libdbi \
+            --disable-docs --disable-python --disable-lua --disable-tcl \
+            --disable-ruby --disable-perl >"${configure_log}" 2>&1
+          cat "${configure_log}"
+          grep -Eq '^[[:space:]]*With libDBI: yes[[:space:]]*$' "${configure_log}"
+        fi
+        make -j"${SMELL_BUILD_JOBS:-1}"
+        test -s src/.libs/librrd_la-rrd_fetch_libdbi.o
+        python3 /agent-src/scripts/run_rrdtool_project_tests.py \
+          --project-root "${project_root}" \
+          --focused-libdbi-probe
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        export CCACHE_DIR="${CCACHE_DIR:-/tmp/refactoragent-ccache}"
+        export CCACHE_BASEDIR="${project_root}"
+        export CC="ccache gcc"
+        export CXX="ccache g++"
+        if [ ! -f Makefile ]; then
+          autoreconf -fvi -I m4
+          configure_log="$(mktemp)"
+          trap 'rm -f "${configure_log}"' EXIT
+          ./configure --enable-libdbi \
+            --disable-docs --disable-python --disable-lua --disable-tcl \
+            --disable-ruby --disable-perl >"${configure_log}" 2>&1
+          cat "${configure_log}"
+          grep -Eq '^[[:space:]]*With libDBI: yes[[:space:]]*$' "${configure_log}"
+        fi
+        make -j"${SMELL_BUILD_JOBS:-1}"
+        test -s src/.libs/librrd_la-rrd_fetch_libdbi.o
+    test:
+      command: null
+      script: |
+        python3 /agent-src/scripts/run_rrdtool_project_tests.py \
+          --project-root "${project_root}"
+  - root: /opt/projects/c/curl
+    shell_timeout: 1500
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        autoreconf -fi
+        ./configure --disable-shared --enable-debug --with-openssl
+        make -j"${SMELL_BUILD_JOBS:-1}"
+        make -C tests all -j"${SMELL_BUILD_JOBS:-1}"
+    test:
+      command: null
+      script: |
+        cd "${project_root}/tests"
+        ulimit -n 1024
+        perl "${project_root}/tests/runtests.pl" \
+          -a -p ~flaky ~timing-dependent -j1 --min=1
+  - root: /opt/projects/c/redis
+    shell_timeout: 1500
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        make clean
+        make -j"${SMELL_BUILD_JOBS:-1}" REDIS_CFLAGS=-DREDIS_TEST
+    test:
+      command: null
+      script: |
+        cd "${project_root}"
+        ./src/redis-server test all
+        python3 \
+          "/agent-src/scripts/verification_probes/redis_missing_geo_source_contract.py" \
+          "${project_root}"
+  - root: /opt/projects/c/libevent
+    shell_timeout: 1500
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        build_dir="${project_root}/build-refactoragent"
+        rm -rf "${build_dir}"
+        cmake -S "${project_root}" -B "${build_dir}" -G Ninja \
+          -DEVENT__DISABLE_TESTS=OFF \
+          -DEVENT__DISABLE_OPENSSL=ON \
+          -DEVENT__DISABLE_BENCHMARK=ON \
+          -DEVENT__DISABLE_SAMPLES=ON \
+          -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+          -DCMAKE_BUILD_TYPE=Release
+        cmake --build "${build_dir}" --parallel "${SMELL_BUILD_JOBS:-1}"
+    test:
+      command: null
+      script: |
+        cd "${project_root}"
+        report_dir="${project_root}/.smell-test-reports"
+        report="${report_dir}/TEST-libevent-selected.xml"
+        mkdir -p "${report_dir}"
+        rm -f "${report}"
+        ctest --test-dir "${project_root}/build-refactoragent" \
+          -R '^(test-(changelist|eof|closed|fdleak|init|time|weof|dumpevents)__(SELECT|POLL|KQUEUE)|test-ratelim__.*)$' \
+          --output-on-failure --no-tests=error --output-junit "${report}"
+  - root: /opt/projects/c/libssh2
+    shell_timeout: 1500
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        build_dir="${project_root}/build-refactoragent"
+        rm -rf "${build_dir}"
+        cmake -S "${project_root}" -B "${build_dir}" -G Ninja \
+          -DBUILD_TESTING=ON \
+          -DRUN_DOCKER_TESTS=OFF \
+          -DRUN_SSHD_TESTS=OFF
+        cmake --build "${build_dir}" --parallel "${SMELL_BUILD_JOBS:-1}"
+    test:
+      command: null
+      script: |
+        cd "${project_root}"
+        report_dir="${project_root}/.smell-test-reports"
+        report="${report_dir}/TEST-libssh2-ctest.xml"
+        mkdir -p "${report_dir}"
+        rm -f "${report}"
+        ctest --test-dir "${project_root}/build-refactoragent" \
+          --output-on-failure --output-junit "${report}"
+  - root: /opt/projects/c/libuv
+    shell_timeout: 1500
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        build_dir="${project_root}/build-refactoragent"
+        rm -rf "${build_dir}"
+        cmake -S "${project_root}" -B "${build_dir}" -G Ninja \
+          -DBUILD_TESTING=ON \
+          -DLIBUV_BUILD_TESTS=ON \
+          -DLIBUV_BUILD_BENCH=OFF \
+          -DCMAKE_BUILD_TYPE=Release
+        cmake --build "${build_dir}" --parallel "${SMELL_BUILD_JOBS:-1}"
+    test:
+      command: null
+      script: |
+        python3 /agent-src/scripts/run_libuv_project_tests.py \
+          --project-root "${project_root}" \
+          --build-dir build-refactoragent
+  - root: /opt/projects/c/tmux
+    shell_timeout: 1500
+    # input-keys.sh is environment-sensitive on the pinned image, and no one
+    # regression maps safely to every tmux target. Keep this phase compile-only.
+    focused_preflight:
+      command: null
+      script: |
+        cd "${project_root}"
+        export CCACHE_DIR="${CCACHE_DIR:-/tmp/refactoragent-ccache}"
+        export CCACHE_BASEDIR="${project_root}"
+        export CC="ccache gcc"
+        export CXX="ccache g++"
+        build_dir="${project_root}/build-refactoragent"
+        if [ ! -f "${project_root}/configure" ]; then
+          ./autogen.sh
+        fi
+        if [ ! -f "${build_dir}/Makefile" ]; then
+          mkdir -p "${build_dir}"
+          cd "${build_dir}"
+          "${project_root}/configure" --enable-debug
+        fi
+        make -C "${build_dir}" -j"${SMELL_BUILD_JOBS:-1}"
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        export CCACHE_DIR="${CCACHE_DIR:-/tmp/refactoragent-ccache}"
+        export CCACHE_BASEDIR="${project_root}"
+        export CC="ccache gcc"
+        export CXX="ccache g++"
+        build_dir="${project_root}/build-refactoragent"
+        if [ ! -f "${project_root}/configure" ]; then
+          ./autogen.sh
+        fi
+        if [ ! -f "${build_dir}/Makefile" ]; then
+          mkdir -p "${build_dir}"
+          cd "${build_dir}"
+          "${project_root}/configure" --enable-debug
+        fi
+        make -C "${build_dir}" -j"${SMELL_BUILD_JOBS:-1}"
+    test:
+      command: null
+      script: |
+        cd "${project_root}"
+        python3 /agent-src/scripts/run_tmux_project_tests.py \
+          --project-root "${project_root}" \
+          --timeout-per-test 180 \
+          --exclude utf8-test.sh
+  - root: /opt/projects/c/nginx
+    shell_timeout: 1500
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        if [ -f Makefile ]; then make clean; fi
+        ./auto/configure --with-debug
+        make -j"${SMELL_BUILD_JOBS:-1}"
+    test:
+      command: null
+      script: |
+        cd "${project_root}"
+        python3 /agent-src/scripts/run_nginx_project_tests.py \
+          --project-root "${project_root}" \
+          --fixture-root /agent-src/test-fixtures/nginx-tests
+  - root: /opt/projects/c/lua
+    shell_timeout: 1500
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        make clean 2>/dev/null || true
+        make -j"${SMELL_BUILD_JOBS:-1}" \
+          MYCFLAGS='-std=c99 -DLUA_USE_LINUX' MYLDFLAGS= MYLIBS=
+    test:
+      command: null
+      script: |
+        python3 /agent-src/scripts/run_lua_project_tests.py --project-root "${project_root}"
+  - root: /opt/projects/cpp/Catch2
+    shell_timeout: 1500
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        build_dir="${project_root}/build-refactoragent"
+        rm -rf "${build_dir}"
+        cmake -S "${project_root}" -B "${build_dir}" -G Ninja \
+          -DBUILD_TESTING=ON \
+          -DCATCH_DEVELOPMENT_BUILD=ON \
+          -DCATCH_BUILD_TESTING=ON \
+          -DCATCH_ENABLE_WERROR=OFF \
+          -DCMAKE_BUILD_TYPE=Release
+        cmake --build "${build_dir}" --parallel "${SMELL_BUILD_JOBS:-1}"
+        c++ -std=c++14 -I"${project_root}/extras" \
+          -c "${project_root}/extras/catch_amalgamated.cpp" \
+          -o "${build_dir}/catch_amalgamated.refactoragent.o"
+    test:
+      command: null
+      script: |
+        cd "${project_root}"
+        ctest --test-dir "${project_root}/build-refactoragent" \
+          -E '^ApprovalTests$' --output-on-failure --no-tests=error
+  - root: /opt/projects/cpp/CMake
+    shell_timeout: 1500
+    focused_preflight:
+      command: null
+      script: |
+        cd "${project_root}"
+        build_dir="${project_root}/build-refactoragent"
+        cmake -S "${project_root}" -B "${build_dir}" -G Ninja \
+          -DCMake_TEST_INSTALL=OFF \
+          -DBUILD_TESTING=ON \
+          -DCMAKE_USE_OPENSSL=OFF \
+          -DCMAKE_BUILD_TYPE=Release
+        python3 /agent-src/scripts/build_changed_cmake_objects.py \
+          --project-root "${project_root}" --build-dir "${build_dir}"
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        build_dir="${project_root}/build-refactoragent"
+        rm -rf "${build_dir}"
+        cmake -S "${project_root}" -B "${build_dir}" -G Ninja \
+          -DCMake_TEST_INSTALL=OFF \
+          -DBUILD_TESTING=ON \
+          -DCMAKE_USE_OPENSSL=OFF \
+          -DCMAKE_BUILD_TYPE=Release
+        cmake --build "${build_dir}" --target cmake ctest \
+          --parallel "${SMELL_BUILD_JOBS:-1}"
+    test:
+      command: null
+      script: |
+        cd "${project_root}"
+        report_dir="${project_root}/.smell-test-reports"
+        report="${report_dir}/TEST-cmake-selected.xml"
+        mkdir -p "${report_dir}"
+        rm -f "${report}"
+        ctest --test-dir "${project_root}/build-refactoragent" \
+          -R '^(CMake\.(Version|Message|String|Math|If|While|GetProperty|CMakeMinimumRequired))$' \
+          --output-on-failure --no-tests=error \
+          --output-junit "${report}"
+  - root: /opt/projects/cpp/aria2
+    shell_timeout: 1500
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        build_dir="${project_root}/build-refactoragent"
+        rm -rf "${build_dir}"
+        autoreconf -fi
+        mkdir -p "${build_dir}"
+        cd "${build_dir}"
+        "${project_root}/configure" \
+          --without-gnutls --with-openssl \
+          --without-libxml2 --without-libexpat --without-sqlite3 \
+          --without-libuv --disable-nls --disable-bittorrent
+        make -j"${SMELL_BUILD_JOBS:-1}"
+    test:
+      command: null
+      script: |
+        python3 /agent-src/scripts/run_aria2_project_tests.py \
+          --project-root "${project_root}" \
+          --build-dir build-refactoragent
+  - root: /opt/projects/cpp/fmt
+    shell_timeout: 1500
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        build_dir="${project_root}/build-refactoragent"
+        rm -rf "${build_dir}"
+        cmake -S "${project_root}" -B "${build_dir}" -G Ninja \
+          -DFMT_TEST=ON -DCMAKE_BUILD_TYPE=Release
+        cmake --build "${build_dir}" --parallel "${SMELL_BUILD_JOBS:-1}"
+    test:
+      command: null
+      script: |
+        cd "${project_root}"
+        ctest --test-dir "${project_root}/build-refactoragent" \
+          --output-on-failure --no-tests=error
+  - root: /opt/projects/cpp/json-3.11.3
+    shell_timeout: 1500
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        data_dir="/opt/buildenv/cache/json_test_data_v3.1.0"
+        data_tar="/opt/buildenv/cache/json_test_data_v3.1.0.tar.gz"
+        build_dir="${project_root}/build-refactoragent"
+        if [ ! -f "${data_dir}/README.md" ]; then
+          mkdir -p "${data_dir}"
+          tar -xzf "${data_tar}" -C "${data_dir}" --strip-components=1
+        fi
+        rm -rf "${build_dir}"
+        cmake -S "${project_root}" -B "${build_dir}" -G Ninja \
+          -DJSON_BuildTests=ON \
+          -DJSON_TestDataDirectory="${data_dir}" \
+          -DCMAKE_BUILD_TYPE=Release
+        cmake --build "${build_dir}" --parallel "${SMELL_BUILD_JOBS:-1}"
+    test:
+      command: null
+      script: |
+        cd "${project_root}"
+        ctest --test-dir "${project_root}/build-refactoragent" \
+          -LE 'git_required|not_reproducible' \
+          --output-on-failure --no-tests=error
+  - root: /opt/projects/cpp/poco-poco-1.14.2-release
+    shell_timeout: 1500
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        fixture_cache="/opt/buildenv/cache/poco-upstream-1.14.2"
+        if [ ! -f "${project_root}/cmake/cmake_uninstall.cmake.in" ]; then
+          mkdir -p "${project_root}/cmake"
+          cp \
+            /agent-src/test-fixtures/poco/cmake_uninstall.cmake.in \
+            "${project_root}/cmake/cmake_uninstall.cmake.in"
+        fi
+        if [ -d "${fixture_cache}" ]; then
+          for rel in \
+            Foundation/testsuite/data JSON/testsuite/data \
+            Zip/testsuite/data Zip/testsuite/testdir; do
+            if [ ! -e "${project_root}/${rel}" ] \
+              && [ -e "${fixture_cache}/${rel}" ]; then
+              mkdir -p "$(dirname "${project_root}/${rel}")"
+              cp -R "${fixture_cache}/${rel}" "${project_root}/${rel}"
+            fi
+          done
+          for rel in \
+            Zip/testsuite/testfile.txt Zip/testsuite/testfile2.txt \
+            Zip/testsuite/testfile3.txt; do
+            if [ ! -e "${project_root}/${rel}" ] \
+              && [ -f "${fixture_cache}/${rel}" ]; then
+              mkdir -p "$(dirname "${project_root}/${rel}")"
+              cp "${fixture_cache}/${rel}" "${project_root}/${rel}"
+            fi
+          done
+        fi
+        build_dir="${project_root}/build-refactoragent"
+        rm -rf "${build_dir}"
+        cmake -S "${project_root}" -B "${build_dir}" -G Ninja \
+          -DENABLE_TESTS=ON -DENABLE_SAMPLES=OFF \
+          -DENABLE_NETSSL=OFF -DENABLE_CRYPTO=OFF -DENABLE_JWT=OFF \
+          -DENABLE_APACHECONNECTOR=OFF -DENABLE_DATA=OFF \
+          -DENABLE_DATA_SQLITE=OFF -DENABLE_DATA_MYSQL=OFF \
+          -DENABLE_DATA_POSTGRESQL=OFF -DENABLE_DATA_ODBC=OFF \
+          -DENABLE_ACTIVERECORD=OFF -DENABLE_ACTIVERECORD_COMPILER=OFF \
+          -DENABLE_MONGODB=OFF -DENABLE_REDIS=OFF \
+          -DENABLE_PROMETHEUS=OFF -DENABLE_PDF=OFF \
+          -DCMAKE_BUILD_TYPE=Release
+        cmake --build "${build_dir}" \
+          --target Net Encodings-testrunner XML-testrunner \
+          JSON-testrunner Util-testrunner \
+          --parallel "${SMELL_BUILD_JOBS:-1}"
+    test:
+      command: null
+      script: |
+        cd "${project_root}"
+        ctest --test-dir "${project_root}/build-refactoragent" \
+          -R '^(Encodings|XML|JSON|Util)$' \
+          --output-on-failure --no-tests=error
+  - root: /opt/projects/cpp/protobuf-29.3
+    shell_timeout: 1800
+    # No safe test is narrower than the pinned lite/upb pair. This phase only
+    # compiles their targets; the following project_full CTest remains final.
+    focused_preflight:
+      command: null
+      script: |
+        project_root="${project_root}"
+        build_dir="${TMPDIR:-/tmp}/refactoragent-protobuf-29.3-build"
+        export CCACHE_DIR="${CCACHE_DIR:-/tmp/refactoragent-ccache}"
+        export CCACHE_BASEDIR="${project_root}"
+        cmake -S "${project_root}" -B "${build_dir}" -G Ninja \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+          -Dprotobuf_BUILD_TESTS=ON \
+          -Dprotobuf_BUILD_CONFORMANCE=OFF \
+          -Dprotobuf_BUILD_EXAMPLES=OFF \
+          -Dprotobuf_BUILD_SHARED_LIBS=OFF \
+          -Dprotobuf_ABSL_PROVIDER=module \
+          -Dprotobuf_JSONCPP_PROVIDER=module \
+          -Dprotobuf_INSTALL=OFF \
+          -DABSL_RANDOM_RANDEN_COPTS_WARNING=OFF
+        cmake --build "${build_dir}" \
+          --target protoc lite-test upb-test --parallel 1
+    build:
+      command: null
+      script: |
+        project_root="${project_root}"
+        build_dir="${TMPDIR:-/tmp}/refactoragent-protobuf-29.3-build"
+        export CCACHE_DIR="${CCACHE_DIR:-/tmp/refactoragent-ccache}"
+        export CCACHE_BASEDIR="${project_root}"
+        cmake -S "${project_root}" -B "${build_dir}" -G Ninja \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+          -Dprotobuf_BUILD_TESTS=ON \
+          -Dprotobuf_BUILD_CONFORMANCE=OFF \
+          -Dprotobuf_BUILD_EXAMPLES=OFF \
+          -Dprotobuf_BUILD_SHARED_LIBS=OFF \
+          -Dprotobuf_ABSL_PROVIDER=module \
+          -Dprotobuf_JSONCPP_PROVIDER=module \
+          -Dprotobuf_INSTALL=OFF \
+          -DABSL_RANDOM_RANDEN_COPTS_WARNING=OFF
+        cmake --build "${build_dir}" \
+          --target protoc lite-test upb-test --parallel 1
+    test:
+      command: null
+      script: |
+        project_root="${project_root}"
+        build_dir="${TMPDIR:-/tmp}/refactoragent-protobuf-29.3-build"
+        ctest --test-dir "${build_dir}" \
+          -R '^(lite-test|upb-test)$' \
+          --output-on-failure --parallel 1
+  - root: /opt/projects/cpp/spdlog-1.14.1
+    shell_timeout: 1500
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        catch_prefix="/opt/buildenv/cache/catch2-localpkg/install"
+        catch_build="/opt/buildenv/cache/catch2-localpkg/build"
+        catch_source="/opt/projects/cpp/Catch2"
+        if [ ! -f "${catch_prefix}/lib/cmake/Catch2/Catch2Config.cmake" ]; then
+          rm -rf "${catch_build}"
+          cmake -S "${catch_source}" -B "${catch_build}" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="${catch_prefix}" \
+            -DBUILD_TESTING=OFF -DCATCH_BUILD_TESTING=OFF
+          cmake --build "${catch_build}" --parallel "${SMELL_BUILD_JOBS:-1}"
+          cmake --install "${catch_build}"
+        fi
+        build_dir="${project_root}/build-refactoragent"
+        rm -rf "${build_dir}"
+        cmake -S "${project_root}" -B "${build_dir}" -G Ninja \
+          -DSPDLOG_BUILD_TESTS=ON \
+          -DCMAKE_PREFIX_PATH="${catch_prefix}" \
+          -DCMAKE_BUILD_TYPE=Release
+        cmake --build "${build_dir}" --parallel "${SMELL_BUILD_JOBS:-1}"
+    test:
+      command: null
+      script: |
+        cd "${project_root}"
+        ctest --test-dir "${project_root}/build-refactoragent" \
+          --output-on-failure --no-tests=error
+  - root: /opt/projects/cpp/yaml-cpp
+    shell_timeout: 1500
+    focused_preflight:
+      command: null
+      script: |
+        cd "${project_root}"
+        build_dir="${project_root}/build-refactoragent"
+        export CCACHE_DIR="${CCACHE_DIR:-/tmp/refactoragent-ccache}"
+        export CCACHE_BASEDIR="${project_root}"
+        cmake -S "${project_root}" -B "${build_dir}" -G Ninja \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+          -DYAML_CPP_BUILD_TESTS=ON \
+          -DYAML_CPP_BUILD_TOOLS=OFF \
+          -DYAML_BUILD_SHARED_LIBS=OFF
+        cmake --build "${build_dir}" --target yaml-cpp \
+          --parallel "${SMELL_BUILD_JOBS:-1}"
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        build_dir="${project_root}/build-refactoragent"
+        export CCACHE_DIR="${CCACHE_DIR:-/tmp/refactoragent-ccache}"
+        export CCACHE_BASEDIR="${project_root}"
+        cmake -S "${project_root}" -B "${build_dir}" -G Ninja \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+          -DYAML_CPP_BUILD_TESTS=ON \
+          -DYAML_CPP_BUILD_TOOLS=OFF \
+          -DYAML_BUILD_SHARED_LIBS=OFF
+        cmake --build "${build_dir}" --target yaml-cpp yaml-cpp-tests \
+          --parallel "${SMELL_BUILD_JOBS:-1}"
+    test:
+      command: null
+      script: |
+        cd "${project_root}"
+        report_dir="${project_root}/.smell-test-reports"
+        report="${report_dir}/TEST-yaml-cpp-ctest.xml"
+        mkdir -p "${report_dir}"
+        rm -f "${report}"
+        ctest --test-dir "${project_root}/build-refactoragent" \
+          --output-on-failure --no-tests=error --output-junit "${report}"
+  - root: /opt/projects/cpp/duckdb
+    shell_timeout: 1500
+    focused_preflight:
+      command: null
+      script: |
+        cd "${project_root}"
+        build_dir="${project_root}/build-refactoragent"
+        cxx_extra_debug=-g0
+        export CCACHE_DIR="${CCACHE_DIR:-/tmp/refactoragent-ccache}"
+        export CCACHE_BASEDIR="${project_root}"
+        export CMAKE_C_COMPILER_LAUNCHER=ccache
+        export CMAKE_CXX_COMPILER_LAUNCHER=ccache
+        # Unity sources contain absolute includes; keep __FILE__ stable across isolated roots.
+        cxx_extra_debug="${cxx_extra_debug} -ffile-prefix-map=${project_root}=."
+        cmake -S "${project_root}" -B "${build_dir}" -G Ninja \
+          -DBUILD_EXTENSIONS='' \
+          -DDUCKDB_EXTENSION_CONFIGS='' \
+          -DBUILD_UNITTESTS=ON \
+          -DENABLE_UNITTEST_CPP_TESTS=OFF \
+          -DBUILD_SHELL=OFF \
+          -DCMAKE_BUILD_TYPE=Debug \
+          -DCXX_EXTRA_DEBUG="${cxx_extra_debug}" \
+          -DENABLE_SANITIZER=FALSE \
+          -DENABLE_UBSAN=0
+        python3 /agent-src/scripts/build_changed_cmake_objects.py \
+          --project-root "${project_root}" --build-dir "${build_dir}"
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        build_dir="${project_root}/build-refactoragent"
+        revision="$(git rev-parse HEAD)"
+        ready_stamp="/tmp/refactoragent-duckdb-debug-nosan-${revision}.ready"
+        if [ ! -f "${ready_stamp}" ]; then
+          rm -rf "${build_dir}"
+        fi
+        cxx_extra_debug=-g0
+        export CCACHE_DIR="${CCACHE_DIR:-/tmp/refactoragent-ccache}"
+        export CCACHE_BASEDIR="${project_root}"
+        export CMAKE_C_COMPILER_LAUNCHER=ccache
+        export CMAKE_CXX_COMPILER_LAUNCHER=ccache
+        # Unity sources contain absolute includes; keep __FILE__ stable across isolated roots.
+        cxx_extra_debug="${cxx_extra_debug} -ffile-prefix-map=${project_root}=."
+        cmake -S "${project_root}" -B "${build_dir}" -G Ninja \
+          -DBUILD_EXTENSIONS='' \
+          -DDUCKDB_EXTENSION_CONFIGS='' \
+          -DBUILD_UNITTESTS=ON \
+          -DENABLE_UNITTEST_CPP_TESTS=OFF \
+          -DBUILD_SHELL=OFF \
+          -DCMAKE_BUILD_TYPE=Debug \
+          -DCXX_EXTRA_DEBUG="${cxx_extra_debug}" \
+          -DENABLE_SANITIZER=FALSE \
+          -DENABLE_UBSAN=0
+        cmake --build "${build_dir}" --target duckdb \
+          --parallel "${SMELL_BUILD_JOBS:-1}"
+        cmake --build "${build_dir}" --target unittest \
+          --parallel "${SMELL_BUILD_JOBS:-1}"
+        touch "${ready_stamp}"
+    test:
+      command: null
+      script: |
+        cd "${project_root}"
+        report_dir="${project_root}/.smell-test-reports"
+        report="${report_dir}/TEST-duckdb-smoke.xml"
+        mkdir -p "${report_dir}"
+        rm -f "${report}"
+        "${project_root}/build-refactoragent/test/unittest" \
+          -f "${project_root}/test/smoke_tests.list" \
+          --reporter junit \
+          --out "${report}"
+  - root: /opt/projects/cpp/rocksdb
+    shell_timeout: 1500
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        revision="$(git rev-parse HEAD)"
+        ready_stamp="/tmp/refactoragent-rocksdb-debug-o0-db-basic-${revision}.ready"
+        if [ ! -f "${ready_stamp}" ]; then
+          make clean
+        fi
+        make -j"${SMELL_BUILD_JOBS:-1}" static_lib \
+          DEBUG_LEVEL=2 LIB_MODE=static EXTRA_CXXFLAGS=-g0 \
+          DISABLE_WARNING_AS_ERROR=1
+        make -j"${SMELL_BUILD_JOBS:-1}" db_basic_test \
+          DEBUG_LEVEL=2 LIB_MODE=static EXTRA_CXXFLAGS=-g0 \
+          DISABLE_WARNING_AS_ERROR=1
+        touch "${ready_stamp}"
+    test:
+      command: null
+      script: |
+        cd "${project_root}"
+        report_dir="${project_root}/.smell-test-reports"
+        report="${report_dir}/TEST-rocksdb-db-basic.xml"
+        mkdir -p "${report_dir}"
+        rm -f "${report}"
+        "${project_root}/db_basic_test" \
+          --gtest_output="xml:${report}"
+  - root: /opt/projects/cpp/OpenTTD
+    shell_timeout: 1500
+    build:
+      command: null
+      script: |
+        cd "${project_root}"
+        build_dir="${project_root}/build-refactoragent"
+        rm -rf "${build_dir}"
+        cmake -S "${project_root}" -B "${build_dir}" -G Ninja \
+          -DOPTION_DEDICATED=ON \
+          -DOPTION_TOOLS_ONLY=OFF \
+          -DCMAKE_BUILD_TYPE=Release
+        cmake --build "${build_dir}" --target openttd_test \
+          --parallel "${SMELL_BUILD_JOBS:-1}"
+    test:
+      command: null
+      script: |
+        cd "${project_root}"
+        report_dir="${project_root}/.smell-test-reports"
+        report="${report_dir}/TEST-openttd-unit.xml"
+        mkdir -p "${report_dir}"
+        rm -f "${report}"
+        ctest --test-dir "${project_root}/build-refactoragent" \
+          -E '^regression_' \
+          --output-on-failure --no-tests=error \
+          --output-junit "${report}"

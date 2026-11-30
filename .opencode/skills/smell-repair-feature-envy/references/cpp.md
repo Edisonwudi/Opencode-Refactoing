@@ -1,0 +1,20 @@
+# C++ route
+
+- Before editing, inspect the envious operation, receiver aliases, accessed state, candidate owners, declarations and definitions, overloads, templates, base or derived overrides, callers, and relevant headers. Use this investigation to form a hypothesis; do not treat search output as an authoritative ownership graph.
+- Choose the smallest complete behavior-and-state interaction that can move to one legitimate owner without splitting an invariant.
+- Move the cohesive behavior to the class that owns the envied state, or keep it as a free workflow operation when no receiver is a legitimate semantic owner.
+- Prefer a real member operation over copying receiver state into a snapshot object merely to reduce access counts.
+- Preserve RAII lifetime, aliasing, move/copy behavior, overload resolution, exception safety, and the order of mutations and callbacks.
+- Migrate the complete internal call closure. Retain a forwarding entry only for a documented API or ABI need, not as an unneeded second implementation.
+- Check the migrated declaration and definition together before migrating another interaction; follow the check policy below.
+- Re-search the old foreign-access pattern, receiver aliases, forwarding bodies, declarations, and callers after editing; then call `smell_verify`; it owns the configured full project suite.
+
+- Size the complete receiver operation using the controller's numeric edit budget when supplied. If the Guard still reports the frozen finding, use the reported receiver and residual accesses to finish that operation, instead of repeatedly extracting small unrelated pieces or switching receivers. Do not invent a passing threshold when none is supplied.
+
+- Once the target, receiver owner, and affected declarations/callers are understood, make one cohesive edit and verify it before expanding the search. For a large function, move one complete branch or operation with its return paths and dependencies; avoid a long sequence of single-access edits and verification calls. If the same residual receiver accesses remain after an edit, inspect that residual block and change the operation boundary before repeating the same extraction.
+- In template code, keep parameter declarations in the declaration/definition and pass expressions at call sites. When introducing a helper type, make its member declarations visible to every calling translation unit; a forward declaration alone does not make static member calls valid. Recheck braces and the declaration/definition pair before verification, including modular and amalgamated headers when both are maintained by the project.
+- For dependent types and member templates, check where `typename` and `template` are required; use the receiver's actual const-qualified API and pointer/reference types. Check the helper's first call with `smell_verify` before repeating the migration across branches. Fix reported type errors on that candidate before expanding the edit; preserving ownership and lifetime matters more than replacing accesses with cached pointers.
+
+- Before moving a method, resolve every implicit member access to its original object and inspect how that field is initialized. A same-named field on the destination object can hold a different value: explicitly carry the original value or preserve its computation instead of silently rebinding it. A derived flag cannot be replaced by one of its input options. Preserve conditional resets and failure-recording paths as well as ordinary results.
+
+Check policy: In a controller-managed, checkpoint-required `project_full` session, use `smell_verify` after a coherent edit; it returns source Guard feedback and, for a repairable unresolved target with a configured focused preflight, compiler diagnostics. Once the Guard passes, it runs the configured build/tests. Do not invoke compilers or test runners manually there. Outside that protected session, run the nearest cheap compile or focused behavior check before `smell_verify`, following the frozen verification mode.

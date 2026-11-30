@@ -1,0 +1,14 @@
+import org.gradle.api.publish.maven.MavenPublication
+
+gradle.projectsEvaluated {
+    allprojects {
+        group = "com.github.Anuken.Arc"
+        version = System.getenv("ARC_JITPACK_VERSION")
+        plugins.withId("maven-publish") {
+            publishing.publications.withType(MavenPublication).configureEach {
+                groupId = "com.github.Anuken.Arc"
+                version = System.getenv("ARC_JITPACK_VERSION")
+            }
+        }
+    }
+}
