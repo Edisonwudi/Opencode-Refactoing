@@ -1,5 +1,11 @@
 # OpenCode 异味自动重构交付包
 
+## Java 验收版
+
+第一次使用时，请从 [v1 下载页](https://github.com/Edisonwudi/Opencode-Refactoing/releases/tag/acceptance-v1) 获取 `accept.py` 和中文验收说明。脚本会下载与验收镜像配套的源码，再提示你进入工具目录。接下来按[验收版使用指南](https://github.com/Edisonwudi/Opencode-Refactoing/blob/acceptance-v1/README.md)运行自检或试一个 Java 重构样本。
+
+**发布状态**：工具源码和准备脚本已发布。本版镜像尚未在 Docker Hub 公开发布；已有配套镜像或获得授权的离线包时，可以开始验收。
+
 面向 Java、Python、C、C++ 的单 Agent 自动重构系统。模型负责定位和修改代码，
 `smell_verify`、checkpoint 与 Target Guard 负责用冻结目标、生产源码 diff 和
 build/test 做独立验收。
