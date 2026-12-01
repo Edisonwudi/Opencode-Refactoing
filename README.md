@@ -1,16 +1,5 @@
 # OpenCode 异味自动重构交付包
 
-## Java 验收版
-
-首次使用，请在 Linux 或 WSL 2 的空目录运行以下两条命令。需要 Python 3.8+、Git、curl 及可运行 Linux/amd64 容器的本地 Docker。
-
-```bash
-curl -fL --retry 3 -o accept.py https://github.com/Edisonwudi/Opencode-Refactoing/releases/download/acceptance-v1/accept.py
-python3 accept.py --prepare --image-repository docker.io/edisonwd/autorefactor-java
-```
-
-脚本从 [GitHub 下载工具源码](https://github.com/Edisonwudi/Opencode-Refactoing/releases/tag/acceptance-v1)，从 [Docker Hub 拉取验收镜像](https://hub.docker.com/r/edisonwd/autorefactor-java/tags)。准备完成后，进入终端打印的源码目录，按[验收版 README](https://github.com/Edisonwudi/Opencode-Refactoing/blob/acceptance-v1/README.md)运行。离线自检使用 `python3 accept.py`；真实 Java 重构示例使用 `python3 scripts/try_java_sample.py`。
-
 面向 Java、Python、C、C++ 的单 Agent 自动重构系统。模型负责定位和修改代码，
 `smell_verify`、checkpoint 与 Target Guard 负责用冻结目标、生产源码 diff 和
 build/test 做独立验收。
